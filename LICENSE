@@ -1,16 +1,81 @@
+NexLevel Source-Available License (Review Only)
+Version 1.0
+
 Copyright (c) 2026 Forg3 Studios. All rights reserved.
 
-NexLevel and all files in this repository (source code, assets, documentation and build
-scripts) are the exclusive property of Forg3 Studios.
+NexLevel, including all source code, binaries (including any .geode file), assets, images,
+sounds, logos, documentation and build scripts in this repository (together, the "Software"),
+is the exclusive property of Forg3 Studios (the "Licensor"). The Software is licensed, not sold.
+The source code is published only so that anyone can check what NexLevel does. Publishing it
+does not make it open source and grants no rights other than those written below.
 
-No permission is granted to copy, modify, merge, publish, distribute, sublicense, sell, or
-create derivative works of this software or any part of it, in source or compiled form,
-without prior written permission from Forg3 Studios.
+1. WHAT YOU MAY DO
+   a) Review: read and inspect the source code, including to check it for viruses, malware,
+      privacy or security problems.
+   b) Verify: compile the source code on your own computer, only to check that it builds and
+      that it matches or behaves like the official release. Anything you build this way may be
+      used only for that check and must not be shared with anyone.
+   c) Use: download the official NexLevel release from the Licensor's official channels (the
+      GitHub Releases page of this repository, or the Geode mod index if NexLevel is listed
+      there) and use it in Geometry Dash for your own personal, non-commercial use.
+   d) Report: discuss the Software and report bugs, security issues or ideas, for example by
+      opening an issue in this repository.
 
-Players may download the official NexLevel release and use it for personal use in
-Geometry Dash. Redistributing the mod file (.geode), or uploading it or a modified version
-of it anywhere, is not permitted.
+2. WHAT YOU MAY NOT DO
+   Unless the Licensor has given you permission in writing, you may not:
+   a) copy, reproduce or publish the Software or any part of it, in source or compiled form,
+      except the temporary copies needed for section 1;
+   b) modify, translate, adapt, or create derivative works from the Software or any part of it,
+      including other mods, ports, "forks" released as a separate project, or tools based on it;
+   c) distribute, share, re-upload, mirror, sublicense, sell, rent or lend the Software or any
+      build of it, including the .geode file, whether original or modified, on any website,
+      mod index, server or chat;
+   d) use any part of the source code, assets or design in another project;
+   e) use the names "NexLevel" or "Forg3 Studios", the NexLevel logo, or any confusingly similar
+      name or logo, for any other project, or in a way that suggests endorsement by the Licensor;
+   f) remove or change any copyright, license or attribution notice;
+   g) use the Software or its source code to train, fine-tune or evaluate machine-learning or
+      AI models, or include it in datasets;
+   h) bypass or disable any protection in the Software, for example the rules that stop players
+      from saving or copying another person's room;
+   i) use the Software, or a modified version of it, to harm other players, the relay servers
+      or the Licensor (for example spam, attacks, cheating or collecting other players' data).
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED. IN NO
-EVENT SHALL FORG3 STUDIOS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY ARISING FROM
-THE USE OF THE SOFTWARE.
+3. FORKS ON GITHUB
+   GitHub's terms let users create a fork of a public repository on GitHub. Such a fork is
+   allowed only as far as GitHub's terms require. All other restrictions of this license still
+   apply to it: nothing in a fork may be published, distributed or used outside section 1.
+
+4. CONTRIBUTIONS
+   The Licensor is not required to accept contributions. If you send a contribution (for
+   example a pull request, patch, code snippet, asset, translation or idea), you confirm that
+   you have the right to send it, and you grant the Licensor a perpetual, worldwide,
+   irrevocable, royalty-free license to use, modify, publish, relicense and distribute it as
+   part of the Software or otherwise, without any obligation to you. Contributors whose work
+   is included may be credited, at the Licensor's discretion.
+
+5. TERMINATION
+   Your rights under this license end automatically if you break any of its terms. You must
+   then stop using the Software and delete every copy, including copies built from source.
+   The Licensor may also update this license for future versions of the Software.
+
+6. NO WARRANTY
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,
+   INCLUDING THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+   NON-INFRINGEMENT.
+
+7. LIMITATION OF LIABILITY
+   TO THE MAXIMUM EXTENT PERMITTED BY LAW, IN NO EVENT SHALL THE LICENSOR BE LIABLE FOR ANY
+   CLAIM, DAMAGES (INCLUDING LOSS OF DATA OR LEVELS) OR OTHER LIABILITY, WHETHER IN CONTRACT,
+   TORT OR OTHERWISE, ARISING FROM OR IN CONNECTION WITH THE SOFTWARE OR ITS USE.
+
+8. GOVERNING LAW
+   This license is governed by the laws of Italy. Nothing in it limits rights that cannot be
+   excluded under the law that applies to you.
+
+9. PERMISSIONS
+   For any use not allowed here, ask the Licensor for written permission by opening an issue
+   in this repository.
+
+Geometry Dash is a trademark of RobTop Games. NexLevel is an unofficial mod and is not
+affiliated with or endorsed by RobTop Games or the Geode team.
