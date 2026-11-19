@@ -126,7 +126,8 @@ Found a bug or have an idea? Open an [issue](../../issues), and include your Geo
 the code is public so anyone can check it is safe (read it, build it locally to verify), but it
 may not be copied, modified, redistributed or reused. Get NexLevel only from the official
 [Releases](../../releases). "NexLevel", "Forg3 Studios" and the NexLevel logo belong to
-Forg3 Studios. See [`LICENSE`](LICENSE) and [`CONTRIBUTING.md`](CONTRIBUTING.md).
+Forg3 Studios. Code contributions are not accepted; bug reports and ideas are welcome as issues.
+See [`LICENSE`](LICENSE).
 
 <div align="center">
 

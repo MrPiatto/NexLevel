@@ -44,15 +44,16 @@ does not make it open source and grants no rights other than those written below
 3. FORKS ON GITHUB
    GitHub's terms let users create a fork of a public repository on GitHub. Such a fork is
    allowed only as far as GitHub's terms require. All other restrictions of this license still
-   apply to it: nothing in a fork may be published, distributed or used outside section 1.
+   apply to it: nothing in a fork may be modified, published, distributed or used outside
+   section 1.
 
-4. CONTRIBUTIONS
-   The Licensor is not required to accept contributions. If you send a contribution (for
-   example a pull request, patch, code snippet, asset, translation or idea), you confirm that
-   you have the right to send it, and you grant the Licensor a perpetual, worldwide,
-   irrevocable, royalty-free license to use, modify, publish, relicense and distribute it as
-   part of the Software or otherwise, without any obligation to you. Contributors whose work
-   is included may be credited, at the Licensor's discretion.
+4. NO CONTRIBUTIONS
+   NexLevel does not accept code contributions: pull requests and patches are closed without
+   review. Bug reports and ideas sent as issues are welcome. If you nevertheless send anything
+   (for example a pull request, patch, code snippet, asset, translation or idea), you grant the
+   Licensor a perpetual, worldwide, irrevocable, royalty-free license to use, modify, publish
+   and distribute it in any way, without any obligation to you, and you gain no rights in the
+   Software.
 
 5. TERMINATION
    Your rights under this license end automatically if you break any of its terms. You must
