@@ -122,7 +122,11 @@ Found a bug or have an idea? Open an [issue](../../issues), and include your Geo
 
 ## 📄 License
 
-© 2026 Forg3 Studios. All rights reserved. See [`LICENSE`](LICENSE).
+© 2026 Forg3 Studios. All rights reserved. NexLevel is **source-available, not open source**:
+the code is public so anyone can check it is safe (read it, build it locally to verify), but it
+may not be copied, modified, redistributed or reused. Get NexLevel only from the official
+[Releases](../../releases). "NexLevel", "Forg3 Studios" and the NexLevel logo belong to
+Forg3 Studios. See [`LICENSE`](LICENSE) and [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
 <div align="center">
 
