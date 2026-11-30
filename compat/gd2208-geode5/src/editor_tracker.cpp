@@ -953,11 +953,19 @@ class $modify(NLEditorUI, EditorUI) {
         if (g_tracker) g_tracker->markDirty(object);
     }
 
+#if NEXLEVEL_GEODE_MAJOR >= 6
+    void rotateObjects(CCArray* objects, float rotation, CCPoint pivotPoint, bool lock) {
+        if (g_tracker) forEachObject(objects, [](GameObject* o) { g_tracker->snapshotIfUnknown(o); });
+        EditorUI::rotateObjects(objects, rotation, pivotPoint, lock);
+        if (g_tracker) forEachObject(objects, [](GameObject* o) { g_tracker->markDirty(o); });
+    }
+#else
     void rotateObjects(CCArray* objects, float rotation, CCPoint pivotPoint) {
         if (g_tracker) forEachObject(objects, [](GameObject* o) { g_tracker->snapshotIfUnknown(o); });
         EditorUI::rotateObjects(objects, rotation, pivotPoint);
         if (g_tracker) forEachObject(objects, [](GameObject* o) { g_tracker->markDirty(o); });
     }
+#endif
 
     void scaleObjects(CCArray* objects, float scaleX, float scaleY, CCPoint pivotPoint, ObjectScaleType type, bool lockMove) {
         if (g_tracker) forEachObject(objects, [](GameObject* o) { g_tracker->snapshotIfUnknown(o); });

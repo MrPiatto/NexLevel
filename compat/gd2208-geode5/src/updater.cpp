@@ -1,6 +1,7 @@
 // Update notice + one-click install from the official GitHub release, and the welcome screen after
 // an update. Same look as the NexLevel menu.
 #include "session_manager.hpp"
+#include "geode_compat.hpp"
 #include "ui_kit.hpp"
 
 #include <Geode/modify/MenuLayer.hpp>
@@ -120,7 +121,7 @@ private:
         setStatus("Downloading NexLevel " + m_version + "...", kit::kTeal);
         Ref<UpdatePanel> self = this;
         m_download = geode::async::spawn(
-            web::WebRequest().followRedirects(true).timeout(std::chrono::seconds(60)).header("User-Agent", "NexLevel-mod").get(m_url),
+            web::WebRequest().followRedirects(true).timeout(nexlevel::mod::compat::seconds(60)).header("User-Agent", "NexLevel-mod").get(m_url),
             [self](web::WebResponse res) {
                 if (!res.ok() || res.data().size() < 1024) {
                     log::warn("NexLevel: update download failed (HTTP {})", res.code());
@@ -191,7 +192,7 @@ arc::TaskHandle<void> g_check;
 void checkForUpdate() {
     if (!Mod::get()->getSettingValue<bool>("check-updates")) return;
     g_check = geode::async::spawn(
-        web::WebRequest().timeout(std::chrono::seconds(10)).header("User-Agent", "NexLevel-mod").get(kLatestReleaseApi),
+        web::WebRequest().timeout(nexlevel::mod::compat::seconds(10)).header("User-Agent", "NexLevel-mod").get(kLatestReleaseApi),
         [](web::WebResponse res) {
             if (!res.ok()) {
                 log::info("NexLevel: update check skipped (HTTP {})", res.code());

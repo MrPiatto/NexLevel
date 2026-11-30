@@ -1,4 +1,5 @@
 #include "session_manager.hpp"
+#include "geode_compat.hpp"
 #include "toast.hpp"
 #include "loading_screen.hpp"
 
@@ -155,10 +156,10 @@ bool SessionManager::makeHostCopy(std::string* error) {
     copy->m_songID = original->m_songID;
     copy->m_songIDs = original->m_songIDs;
     copy->m_sfxIDs = original->m_sfxIDs;
-    copy->m_levelString = ZipUtils::compressString(m_editor->levelString(), false, 0);
+    copy->m_levelString = nexlevel::mod::compat::compressLevel(m_editor->levelString());
     copy->retain();  // the editor now holds it
     m_editor->switchLevel(copy);
-    LocalLevelManager::sharedState()->save();
+    nexlevel::mod::compat::saveLocalLevels();
     log::info("NexLevel: hosting on a copy '{}' (original '{}' untouched)", std::string(copy->m_levelName), std::string(original->m_levelName));
     notify("Hosting on a copy: \"" + std::string(copy->m_levelName) + "\" - your original is untouched", NotificationIcon::Info);
     return true;
@@ -192,7 +193,7 @@ void SessionManager::openMenuJoinEditor() {
     const auto& list = m_client->peers();
     level->m_levelName = ("NL - " + (list.empty() ? std::string("room") : list.front().name)).substr(0, 20);
     level->m_levelDesc = "NexLevel collab room";
-    level->m_levelString = ZipUtils::compressString(sync::buildLevelString(*room, ""), false, 0);
+    level->m_levelString = nexlevel::mod::compat::compressLevel(sync::buildLevelString(*room, ""));
     if (const auto* settings = room->find(sync::kLevelSettingsId)) {
         auto song = sync::propsToLevelSettings(settings->props).song;
         level->m_audioTrack = song.audioTrack;
@@ -498,7 +499,7 @@ void SessionManager::detachEditor(IEditorBridge* bridge) {
     if (m_host) {
         // In memory now (the editor may be torn down because GD is closing); to disk on the next frame.
         saveNow(false, "host left the editor");
-        geode::queueInMainThread([] { if (auto* lm = LocalLevelManager::sharedState()) lm->save(); });
+        geode::queueInMainThread([] { nexlevel::mod::compat::saveLocalLevels(); });
         notify("Room still open - players can keep building. Autosave is on.", NotificationIcon::Info);
     } else if (m_client) {
         leave();

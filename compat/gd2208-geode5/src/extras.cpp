@@ -231,7 +231,7 @@ bool SessionManager::openRestorePoint(const RestorePoint& point, std::string* na
         level->m_songIDs = m_roomLevel->m_songIDs;
         level->m_sfxIDs = m_roomLevel->m_sfxIDs;
     }
-    LocalLevelManager::sharedState()->save();
+    nexlevel::mod::compat::saveLocalLevels();
     if (name) *name = std::string(level->m_levelName);
     return true;
 }

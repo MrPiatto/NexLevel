@@ -1065,10 +1065,12 @@ class $modify(NLEditorPauseLayer, EditorPauseLayer) {
         sm->sendAlert(nexlevel::session::AlertKind::CopyAttempt);
         return true;
     }
+#if NEXLEVEL_GEODE_MAJOR < 6  // inlined in GD 2.2091 (not hookable): the Save buttons below cover it
     void saveLevel() {
         if (blocked()) return;
         EditorPauseLayer::saveLevel();
     }
+#endif
     void onSave(CCObject* sender) {
         if (blocked()) return;
         EditorPauseLayer::onSave(sender);

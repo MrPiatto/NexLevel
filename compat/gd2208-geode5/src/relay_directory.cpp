@@ -1,6 +1,7 @@
 // Geode APIs: utils::web::WebRequest::get + geode::async::spawn (v5), matjson::Value::parse,
 // Mod::getSettingValue / getSavedValue / setSavedValue.
 #include "relay_directory.hpp"
+#include "geode_compat.hpp"
 
 #include <Geode/Geode.hpp>
 #include <Geode/utils/async.hpp>
@@ -60,7 +61,7 @@ std::vector<relay::RelayEndpoint> relayDirectory() {
 void refreshRelayDirectory() {
     const auto url = Mod::get()->getSettingValue<std::string>("relay-directory");
     if (url.empty()) return;
-    static arc::TaskHandle<void> handle = geode::async::spawn(web::WebRequest().timeout(std::chrono::seconds(10)).get(url),
+    static arc::TaskHandle<void> handle = geode::async::spawn(web::WebRequest().timeout(nexlevel::mod::compat::seconds(10)).get(url),
         [](web::WebResponse res) {
             if (!res.ok()) {
                 log::warn("NexLevel: relay directory not reachable (HTTP {})", res.code());

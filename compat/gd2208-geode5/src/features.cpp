@@ -87,7 +87,7 @@ void SessionManager::cleanupTempLevel() {
     GameLevelManager::sharedState()->deleteLevel(m_tempLevel);
     m_tempLevel->release();
     m_tempLevel = nullptr;
-    LocalLevelManager::sharedState()->save();
+    nexlevel::mod::compat::saveLocalLevels();
     log::info("NexLevel: removed the temporary room level");
 }
 
@@ -409,7 +409,7 @@ class $modify(NLCrashPromptMenuLayer, MenuLayer) {
                 if (l && std::string(l->m_levelDesc) == "NexLevel room (temporary)") leftovers.push_back(l);
             }
             for (auto* l : leftovers) GameLevelManager::sharedState()->deleteLevel(l);
-            if (!leftovers.empty()) LocalLevelManager::sharedState()->save();
+            if (!leftovers.empty()) nexlevel::mod::compat::saveLocalLevels();
         }
         std::error_code ec;
         const auto marker = nexlevel::mod::compat::stdPath(Mod::get()->getSaveDir()) / "in-room.marker";

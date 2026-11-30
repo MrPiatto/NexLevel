@@ -1,4 +1,5 @@
 #include "community_stats.hpp"
+#include "geode_compat.hpp"
 
 #include "relay_directory.hpp"
 
@@ -41,7 +42,7 @@ void refreshCommunityStats() {
 
     // Downloads of the official .geode on GitHub (every release).
     g_github = geode::async::spawn(
-        web::WebRequest().timeout(std::chrono::seconds(10)).header("User-Agent", "NexLevel-mod")
+        web::WebRequest().timeout(nexlevel::mod::compat::seconds(10)).header("User-Agent", "NexLevel-mod")
             .get("https://api.github.com/repos/MrPiatto/NexLevel/releases?per_page=100"),
         [](web::WebResponse res) {
             if (!res.ok()) return;
@@ -65,7 +66,7 @@ void refreshCommunityStats() {
         });
     // Downloads through the Geode index (once the mod is listed there).
     g_index = geode::async::spawn(
-        web::WebRequest().timeout(std::chrono::seconds(10)).get("https://api.geode-sdk.org/v1/mods/forg3studios.nexlevel"),
+        web::WebRequest().timeout(nexlevel::mod::compat::seconds(10)).get("https://api.geode-sdk.org/v1/mods/forg3studios.nexlevel"),
         [](web::WebResponse res) {
             if (!res.ok()) return;
             auto json = res.json();
