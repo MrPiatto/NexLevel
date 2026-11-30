@@ -3,6 +3,7 @@
 #include "loading_screen.hpp"
 
 #include "session_manager.hpp"
+#include "geode_compat.hpp"
 #include "ui_kit.hpp"
 
 #include <Geode/ui/OverlayManager.hpp>
@@ -27,11 +28,11 @@ constexpr float kFeather = 110.f;  // soft edge on both sides, so the moving scr
 void whoosh(const char* file) {
     if (!Mod::get()->getSettingValue<bool>("toast-sound")) return;
     std::error_code ec;
-    auto dir = Mod::get()->getResourcesDir();
+    auto dir = compat::stdPath(Mod::get()->getResourcesDir());
     auto path = dir / file;
     if (!std::filesystem::exists(path, ec)) path = dir / (std::string(GEODE_MOD_ID) + "." + file);
     if (!std::filesystem::exists(path, ec)) return;
-    if (auto* audio = FMODAudioEngine::sharedEngine()) audio->playEffect(geode::utils::string::pathToString(path), 1.f, 0.f, .7f);
+    if (auto* audio = FMODAudioEngine::sharedEngine()) audio->playEffect(path.string(), 1.f, 0.f, .7f);
 }
 
 class JoinLoading : public CCLayerColor {

@@ -1,3 +1,8 @@
+# v1.0.8
+- **Geometry Dash 2.2091 support** (Geode v6). There are now two NexLevel files, one for GD 2.2081 and one for GD 2.2091: the update notice installs the right one. Rooms work between players on the same GD version.
+- The chat box on GD 2.2091 accepts accents, other alphabets and emoji.
+- New license: the code stays public so anyone can check it is safe, but it can't be copied, modified or redistributed.
+
 # v1.0.7
 - **Start positions:** still personal by default (everyone tests from where they like), now on purpose: the new setting "Share start positions" shares them with the room. Fixed the log filling up with warnings about them, which could slow the game down.
 - **Fixed duplicated blocks:** when an editor was matched to a room (joining, or the host coming back into the editor), objects far from the camera could stay in place while the room's copy was created again, leaving two blocks on top of each other.

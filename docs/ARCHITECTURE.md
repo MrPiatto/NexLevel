@@ -20,6 +20,7 @@ and the level stays identical for all players.
 |---|---|
 | `core/` | The engine: networking, sync, encryption, relay. **It knows nothing about Geometry Dash**: plain C++20, built and tested on its own. |
 | `compat/gd2208-geode5/` | The actual mod for GD 2.2081 / Geode v5: editor hooks, UI, saving. Uses the core. |
+| `compat/gd2209-geode6/` | The GD 2.2091 / Geode v6 build: same code and resources as gd2208-geode5 (copied in at configure time), only the versions differ. |
 | `deploy/relay/` | Scripts to install the relay server on a VPS (systemd service). |
 | `tools/` | PowerShell scripts: build, tests, test bot, relay upload. |
 | `docs/` | Guides (setup, online play, relay, this file). |

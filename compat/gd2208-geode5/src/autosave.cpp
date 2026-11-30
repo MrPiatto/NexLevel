@@ -6,6 +6,7 @@
 //  - Players: nothing is saved. The room belongs to the host (see features.cpp: saving is locked for
 //    players, and the level used to open a room from the main menu is deleted afterwards).
 #include "session_manager.hpp"
+#include "geode_compat.hpp"
 
 #include <Geode/modify/AppDelegate.hpp>
 #include <Geode/modify/MenuLayer.hpp>
@@ -25,7 +26,7 @@ constexpr std::size_t kBigLevelBytes = 4u << 20;
 std::size_t g_lastSaveBytes = 0;
 bool g_saving = false;
 
-std::string plainLevelString(const gd::string& stored) {
+std::string plainLevelString(const compat::GdString& stored) {
     std::string s = stored;
     if (s.rfind("H4sI", 0) == 0) return std::string(ZipUtils::decompressString(stored, false, 0));
     return s;

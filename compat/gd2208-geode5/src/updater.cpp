@@ -16,7 +16,13 @@ namespace nexlevel::mod {
 namespace {
 
 constexpr const char* kLatestReleaseApi = "https://api.github.com/repos/MrPiatto/NexLevel/releases/latest";
+// Release files: one per Geometry Dash version (the 2.2081 one keeps the original name, which is
+// what older NexLevel versions look for).
+#if NEXLEVEL_TARGET == 3
+constexpr const char* kPackageName = "forg3studios.nexlevel-2.2091.geode";
+#else
 constexpr const char* kPackageName = "forg3studios.nexlevel.geode";
+#endif
 constexpr float kW = 380.f, kH = 270.f;
 
 // A panel in the NexLevel style: title, subtitle, markdown body, up to two buttons.

@@ -14,6 +14,7 @@
 #include <nexlevel/core/sync/object_props.hpp>
 
 #include "editor_bar.hpp"
+#include "geode_compat.hpp"
 #include "level_settings_adapter.hpp"
 #include "nexmenu.hpp"
 #include "ping_hud.hpp"
@@ -961,7 +962,7 @@ class $modify(NLLevelEditorLayer, LevelEditorLayer) {
         return obj;
     }
 
-    CCArray* createObjectsFromString(gd::string const& str, bool noUndo, bool noLimit) {
+    CCArray* createObjectsFromString(nexlevel::mod::compat::GdString const& str, bool noUndo, bool noLimit) {
         auto objs = LevelEditorLayer::createObjectsFromString(str, noUndo, noLimit);
         if (g_tracker) forEachObject(objs, [](GameObject* o) { g_tracker->onCreated(o, "createObjectsFromString"); });
         return objs;

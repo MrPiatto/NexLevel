@@ -3,6 +3,7 @@
 #include "community_stats.hpp"
 #include "presence_overlay.hpp"
 #include "session_manager.hpp"
+#include "geode_compat.hpp"
 #include "ui_common.hpp"
 #include "ban_list.hpp"
 #include "toast.hpp"
@@ -474,7 +475,7 @@ void NexMenu::buildSettings() {
     add(kit::card({250.f, 18.f}, 7.f, kit::rgba(12, 14, 30, 1.f), kit::rgba(kit::kTeal, .4f), .6f), 32.f + 125.f, y - 22.f);
     m_relayInput = TextInput::create(240.f, "host or host:port (empty = official relays)", "chatFont.fnt");
     m_relayInput->hideBG();
-    m_relayInput->setTextAlign(TextInputAlign::Left);
+    compat::alignLeft(m_relayInput);
     m_relayInput->setFilter("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-:");
     m_relayInput->setMaxCharCount(64);
     m_relayInput->setString(Mod::get()->getSettingValue<std::string>("relay-server"));
@@ -660,9 +661,9 @@ void NexMenu::buildChat() {
     constexpr float kChatScale = 1.35f;
     m_chatInput = TextInput::create(326.f / kChatScale, "Message...  (@Name to mention, /mute Name)", "chatFont.fnt");
     m_chatInput->setScale(kChatScale);
-    m_chatInput->setTextAlign(TextInputAlign::Left);
+    compat::alignLeft(m_chatInput);
     m_chatInput->hideBG();
-    m_chatInput->setCommonFilter(CommonFilter::Any);
+    m_chatInput->setCommonFilter(compat::kChatFilter);
     m_chatInput->setMaxCharCount(static_cast<int>(session::kMaxChatLen));
     add(m_chatInput, 16.f + 170.f, 26.f);
     addButton(kit::button("Send", {72.f, 24.f}, kit::Style::Primary, this, menu_selector(NexMenu::onSendChat), 9.f), 404.f, 26.f);

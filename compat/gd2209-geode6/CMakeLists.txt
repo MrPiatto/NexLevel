@@ -1,0 +1,58 @@
+cmake_minimum_required(VERSION 3.21)
+# NexLevel build for GD 2.2091 (Geode v6). The code, resources, texts and settings are the ones of
+# compat/gd2208-geode5 (one source for both games); only the Geode/GD versions differ. At configure
+# time this folder gets a copy of them, with mod.json rewritten for Geode v6 / GD 2.2091.
+set(CMAKE_CXX_STANDARD 23)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+if ("${CMAKE_SYSTEM_NAME}" STREQUAL "iOS" OR IOS)
+    set(CMAKE_OSX_ARCHITECTURES "arm64")
+else()
+    set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64")
+endif()
+set(CMAKE_CXX_VISIBILITY_PRESET hidden)
+
+project(NexLevel VERSION 0.1.0)
+
+set(NEXLEVEL_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/../..)
+set(NEXLEVEL_MOD ${NEXLEVEL_ROOT}/compat/gd2208-geode5)
+set(NEXLEVEL_GEODE_VERSION "6.1.0")
+set(NEXLEVEL_GD_VERSION "2.2091")
+
+# mod.json: the 2.2081 one with this target's Geode and GD versions.
+file(READ ${NEXLEVEL_MOD}/mod.json NEXLEVEL_MOD_JSON)
+string(REGEX REPLACE "\"geode\": \"[^\"]*\"" "\"geode\": \"${NEXLEVEL_GEODE_VERSION}\"" NEXLEVEL_MOD_JSON "${NEXLEVEL_MOD_JSON}")
+string(REGEX REPLACE "\"win\": \"[^\"]*\"" "\"win\": \"${NEXLEVEL_GD_VERSION}\"" NEXLEVEL_MOD_JSON "${NEXLEVEL_MOD_JSON}")
+file(WRITE ${CMAKE_CURRENT_SOURCE_DIR}/mod.json "${NEXLEVEL_MOD_JSON}")
+# Mod page, changelog, logo and resources (textures, sounds).
+foreach(item about.md changelog.md logo.png)
+    configure_file(${NEXLEVEL_MOD}/${item} ${CMAKE_CURRENT_SOURCE_DIR}/${item} COPYONLY)
+endforeach()
+file(REMOVE_RECURSE ${CMAKE_CURRENT_SOURCE_DIR}/resources)
+file(COPY ${NEXLEVEL_MOD}/resources DESTINATION ${CMAKE_CURRENT_SOURCE_DIR})
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${NEXLEVEL_MOD}/mod.json)
+
+file(GLOB_RECURSE SOURCES CONFIGURE_DEPENDS
+    ${NEXLEVEL_MOD}/src/*.cpp
+    ${NEXLEVEL_ROOT}/shared-geode/src/*.cpp)
+
+add_library(${PROJECT_NAME} SHARED ${SOURCES})
+target_include_directories(${PROJECT_NAME} PRIVATE ${NEXLEVEL_MOD}/src)
+target_compile_definitions(${PROJECT_NAME} PRIVATE
+    NEXLEVEL_TARGET=3
+    NEXLEVEL_GEODE_MAJOR=6)
+
+# Shared Geode-free core.
+set(NEXLEVEL_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+add_subdirectory(${NEXLEVEL_ROOT}/core ${CMAKE_CURRENT_BINARY_DIR}/nexlevel_core)
+
+if (NOT DEFINED ENV{GEODE_SDK})
+    message(FATAL_ERROR "Unable to find Geode SDK! Use tools/build.ps1, or set GEODE_SDK to deps/geode-sdk/<tag> for this target")
+else()
+    message(STATUS "Found Geode: $ENV{GEODE_SDK}")
+endif()
+
+add_subdirectory($ENV{GEODE_SDK} ${CMAKE_CURRENT_BINARY_DIR}/geode)
+
+setup_geode_mod(${PROJECT_NAME})
+
+target_link_libraries(${PROJECT_NAME} nexlevel_core)

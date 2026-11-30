@@ -2,6 +2,7 @@
 // end-of-session summary and the host's restore points (kept in the mod's own folder, never in
 // "My Levels" unless the host opens one).
 #include "session_manager.hpp"
+#include "geode_compat.hpp"
 #include "toast.hpp"
 
 #include <algorithm>
@@ -44,7 +45,7 @@ std::filesystem::path restoreDir(const std::string& levelName) {
     std::string safe;
     for (char c : levelName) safe += std::isalnum(static_cast<unsigned char>(c)) ? c : '_';
     if (safe.empty()) safe = "level";
-    return Mod::get()->getSaveDir() / "restore-points" / safe;
+    return compat::stdPath(Mod::get()->getSaveDir()) / "restore-points" / safe;
 }
 
 } // namespace

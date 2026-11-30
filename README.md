@@ -18,7 +18,7 @@ by **Forg3 Studios**
 
 </div>
 
-> **Status:** v1.0.7. If something doesn't work, please [open an issue](../../issues).
+> **Status:** v1.0.8. If something doesn't work, please [open an issue](../../issues).
 
 ---
 

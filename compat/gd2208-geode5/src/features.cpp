@@ -1,5 +1,6 @@
 // Collaboration extras: room chat, view-only players and the "GD closed during a room" report prompt.
 #include "session_manager.hpp"
+#include "geode_compat.hpp"
 #include "toast.hpp"
 #include "join_request.hpp"
 #include "relay_directory.hpp"
@@ -29,7 +30,7 @@ bool g_markerOn = false;
 
 // Present while this game is in a room; removed when the room ends normally or GD saves on exit.
 // Still there at the next start = GD closed unexpectedly during a room.
-std::filesystem::path sessionMarker() { return Mod::get()->getSaveDir() / "in-room.marker"; }
+std::filesystem::path sessionMarker() { return compat::stdPath(Mod::get()->getSaveDir()) / "in-room.marker"; }
 
 void setMarker(bool on) {
     if (on == g_markerOn) return;
@@ -409,7 +410,7 @@ class $modify(NLCrashPromptMenuLayer, MenuLayer) {
             if (!leftovers.empty()) LocalLevelManager::sharedState()->save();
         }
         std::error_code ec;
-        const auto marker = Mod::get()->getSaveDir() / "in-room.marker";
+        const auto marker = nexlevel::mod::compat::stdPath(Mod::get()->getSaveDir()) / "in-room.marker";
         if (!std::filesystem::exists(marker, ec)) return true;
         std::filesystem::remove(marker, ec);
         geode::queueInMainThread([] {

@@ -1,0 +1,6 @@
+# Copied from compat/gd2208-geode5 at configure time (see CMakeLists.txt)
+/about.md
+/changelog.md
+/logo.png
+/resources/
+/build/
