@@ -26,7 +26,7 @@ std::filesystem::path stdPath(const P& p) {
     return r ? std::move(r).unwrap() : std::filesystem::path{};
 }
 // v6: compressString takes an encryption key too (unused without encryption).
-inline std::string compressLevel(const std::string& s) { return ZipUtils::compressString(s, false, 0, 11); }
+inline std::string compressLevel(const std::string& s) { return cocos2d::ZipUtils::compressString(s, false, 0, 11); }
 // v6: GManager::save(async). NexLevel always saves right away.
 inline void saveLocalLevels() { if (auto* lm = LocalLevelManager::sharedState()) lm->save(false); }
 // v6: web timeouts are asp::Duration.
@@ -37,7 +37,7 @@ inline constexpr auto kChatFilter = geode::CommonFilter::Text;
 #else
 using GdString = gd::string;
 inline std::filesystem::path stdPath(const std::filesystem::path& p) { return p; }
-inline std::string compressLevel(const std::string& s) { return std::string(ZipUtils::compressString(s, false, 0)); }
+inline std::string compressLevel(const std::string& s) { return std::string(cocos2d::ZipUtils::compressString(s, false, 0)); }
 inline void saveLocalLevels() { if (auto* lm = LocalLevelManager::sharedState()) lm->save(); }
 inline auto seconds(int s) { return std::chrono::seconds(s); }
 inline void alignLeft(geode::TextInput* input) { input->setTextAlign(geode::TextInputAlign::Left); }
