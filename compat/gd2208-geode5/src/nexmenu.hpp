@@ -84,6 +84,8 @@ protected:
     void onSendChat(cocos2d::CCObject*);
     void onGoTo(cocos2d::CCObject* sender);
     void onToggleViewOnly(cocos2d::CCObject* sender);
+    void onToggleSpectator(cocos2d::CCObject* sender);
+    void onTimelapse(cocos2d::CCObject*);
 
 
     Tab m_tab = Tab::Room;
@@ -100,6 +102,7 @@ protected:
     geode::TextInput* m_codeInput = nullptr;
     geode::TextInput* m_relayInput = nullptr;
     geode::TextInput* m_chatInput = nullptr;
+    geode::TextInput* m_roomNameInput = nullptr;
     cocos2d::CCLabelTTF* m_communityText = nullptr;  // main menu: downloads / online / rooms
     std::vector<SessionManager::PublicRoomEntry> m_shownRooms;  // rooms behind the list's Join / Ask buttons
     cocos2d::CCLabelTTF* m_codeText = nullptr;

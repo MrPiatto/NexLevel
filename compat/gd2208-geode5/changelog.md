@@ -1,4 +1,13 @@
 # v1.0.8
+- **Live mouse pointers:** see where the other players' mouse is, with their name (setting "Show mouse pointers").
+- **"Editing" outlines:** the objects someone has selected are outlined in their colour with "Name editing", so you see who is working on what.
+- **Object locks:** select objects and tap **Lock** on the NexLevel bar: only you (and the host) can change them; the others see a padlock. Tap Lock again to unlock. Locks go away when their owner leaves.
+- **Co-hosts:** the host can make a player co-host (Players > Manage > Permissions). Co-hosts can turn editing off for players, kick and ban.
+- **Spectators:** "Join as spectator" in the Join card: watch a room without editing. Spectators don't take a player slot.
+- **Room name:** the host can name the room (Room tab); the name shows in the room list instead of the level name.
+- **Session timelapse:** History > Timelapse replays every change of the session in 15 seconds, coloured by player. Also available after the room ends.
+- Undo and redo stay personal: they only undo your own changes, never the others'.
+- Rooms need everyone on NexLevel v1.0.8 (new room protocol).
 - **Geometry Dash 2.2091 support** (Geode v6). There are now two NexLevel files, one for GD 2.2081 and one for GD 2.2091: the update notice installs the right one. Rooms work between players on the same GD version.
 - The chat box on GD 2.2091 accepts accents, other alphabets and emoji.
 - New license: the code stays public so anyone can check it is safe, but it can't be copied, modified or redistributed.

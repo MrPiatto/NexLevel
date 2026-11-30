@@ -69,6 +69,12 @@ struct SessionClient::Impl {
     std::vector<Marker> markerInbox;
     std::vector<Alert> alertInbox;
     std::map<sync::PeerId, OpTally> opTally;
+    bool spectator = false;
+    std::map<sync::PeerId, std::vector<sync::NetId>> selections;
+    std::unordered_map<sync::NetId, sync::PeerId, sync::NetIdHash> locks;
+    std::vector<TimelineOp> timeline;
+    std::optional<std::vector<sync::NetId>> lastSelection;
+    Clock::time_point lastSelectionSent{};
     RttTracker rtt;
     std::map<sync::PeerId, std::uint16_t> pingTable;
     std::map<sync::PeerId, PlayTrail> trails;
@@ -359,7 +365,10 @@ std::vector<sync::NetId> SessionClient::pump() {
                 m->via = e.via;
                 m->keys = crypto::generateKeyPair();
                 if (!m->keys) { m->error = "no secure random source"; disconnect(); break; }
-                m->send(MsgType::Hello, encode(Hello{m->target, m->roomKey, m->resumeToken, m->name, m->keys->publicKey, m->accountId}));
+                m->selections.clear();  // the host sends the current ones again after the join
+                m->locks.clear();
+                m->lastSelection.reset();
+                m->send(MsgType::Hello, encode(Hello{m->target, m->roomKey, m->resumeToken, m->name, m->keys->publicKey, m->accountId, m->spectator}));
                 break;
             case Impl::Event::ConnectFailed:
             case Impl::Event::Closed:
@@ -423,6 +432,11 @@ std::vector<sync::NetId> SessionClient::pump() {
                             for (auto& peer : m->peers) present = present || peer.id == it->first;
                             it = present ? std::next(it) : m->trails.erase(it);
                         }
+                        for (auto it = m->selections.begin(); it != m->selections.end();) {
+                            bool present = false;
+                            for (auto& peer : m->peers) present = present || peer.id == it->first;
+                            it = present ? std::next(it) : m->selections.erase(it);
+                        }
                     }
                 } else if (type == MsgType::PlayerState) {
                     if (auto st = decodePlayerState(e.frame.payload)) {
@@ -445,6 +459,19 @@ std::vector<sync::NetId> SessionClient::pump() {
                     if (auto mk = decodeMarker(e.frame.payload)) m->markerInbox.push_back(*mk);
                 } else if (type == MsgType::Alert) {
                     if (auto a = decodeAlert(e.frame.payload)) m->alertInbox.push_back(*a);
+                } else if (type == MsgType::Selection) {
+                    if (auto sel = decodeSelection(e.frame.payload)) {
+                        if (m->replica && sel->peer == m->replica->self()) {
+                        } else if (sel->ids.empty()) m->selections.erase(sel->peer);
+                        else m->selections[sel->peer] = std::move(sel->ids);
+                    }
+                } else if (type == MsgType::Locks) {
+                    if (auto lc = decodeLockChange(e.frame.payload)) {
+                        for (auto id : lc->ids) {
+                            if (lc->lock) m->locks[id] = lc->owner;
+                            else m->locks.erase(id);
+                        }
+                    }
                 } else if (type == MsgType::Chat) {
                     if (auto msg = decodeChat(e.frame.payload)) m->chatInbox.push_back(std::move(*msg));
                 } else if (type == MsgType::Kicked) {
@@ -460,6 +487,8 @@ std::vector<sync::NetId> SessionClient::pump() {
                     if (op->kind == sync::OpKind::Create) ++t.created;
                     else if (op->kind == sync::OpKind::Delete) ++t.deleted;
                     else ++t.edited;
+                    recordTimeline(m->timeline, *op);
+                    if (op->kind == sync::OpKind::Delete) m->locks.erase(op->target);
                     auto c = m->replica->onSequenced(*op);
                     changed.insert(changed.end(), c.begin(), c.end());
                 } else if (m->state == ClientState::Joined && type == MsgType::Rejected) {
@@ -502,9 +531,14 @@ void SessionClient::setLocalPlayerState(PlayerState st) {
 
 const std::map<sync::PeerId, PlayTrail>& SessionClient::playTrails() const noexcept { return m->trails; }
 
-void SessionClient::setLocalPresence(float x, float y, float zoom) {
+void SessionClient::setLocalPresence(float x, float y, float zoom, std::optional<std::pair<float, float>> cursor) {
     if (m->state != ClientState::Joined) return;
     Presence pr{0, x, y, zoom};
+    if (cursor) {
+        pr.cursor = true;
+        pr.cx = cursor->first;
+        pr.cy = cursor->second;
+    }
     if (!validPresence(pr) || (m->lastSentPresence && *m->lastSentPresence == pr)) return;
     const auto now = Clock::now();
     if (now - m->lastPresenceSent < std::chrono::milliseconds(100)) return;
@@ -532,6 +566,33 @@ void SessionClient::sendAlert(AlertKind kind, std::uint32_t count, sync::PeerId 
 }
 std::vector<Alert> SessionClient::takeAlerts() { return std::exchange(m->alertInbox, {}); }
 std::map<sync::PeerId, OpTally> SessionClient::takeOpTally() { return std::exchange(m->opTally, {}); }
+
+void SessionClient::setSpectator(bool on) { m->spectator = on; }
+void SessionClient::sendSelection(const std::vector<sync::NetId>& ids) {
+    if (m->state != ClientState::Joined) return;
+    Selection sel{0, ids};
+    if (sel.ids.size() > kMaxSelection) sel.ids.resize(kMaxSelection);
+    if (m->lastSelection && *m->lastSelection == sel.ids) return;
+    const auto now = Clock::now();
+    if (now - m->lastSelectionSent < std::chrono::milliseconds(200)) return;  // the caller retries next frame
+    m->lastSelectionSent = now;
+    m->lastSelection = sel.ids;
+    m->send(MsgType::Selection, encode(sel));
+}
+const std::map<sync::PeerId, std::vector<sync::NetId>>& SessionClient::selections() const noexcept { return m->selections; }
+void SessionClient::requestLock(const std::vector<sync::NetId>& ids, bool lock) {
+    if (m->state != ClientState::Joined) return;
+    if (ids.empty()) return;
+    // One batch per request (the host takes one request every 200 ms).
+    LockChange lc{0, lock, std::vector<sync::NetId>(ids.begin(), ids.begin() + std::min(ids.size(), kMaxLockBatch))};
+    m->send(MsgType::LockRequest, encode(lc));
+}
+const std::unordered_map<sync::NetId, sync::PeerId, sync::NetIdHash>& SessionClient::locks() const noexcept { return m->locks; }
+void SessionClient::sendManage(ManageAction action, sync::PeerId target) {
+    if (m->state != ClientState::Joined) return;
+    m->send(MsgType::Manage, encode(ManageRequest{action, target}));
+}
+std::vector<TimelineOp> SessionClient::takeTimeline() { return std::exchange(m->timeline, {}); }
 
 std::vector<Presence> SessionClient::presences() const {
     std::vector<Presence> out;

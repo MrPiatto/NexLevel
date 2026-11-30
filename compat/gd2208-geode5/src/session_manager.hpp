@@ -67,7 +67,8 @@ public:
     std::string displayName() const;
 
     // Editor presence: where this player is looking, and where the others are.
-    void setLocalPresence(float x, float y, float zoom);
+    // cursor: where this player's mouse is over the level (shown to the others as a pointer).
+    void setLocalPresence(float x, float y, float zoom, std::optional<std::pair<float, float>> cursor = std::nullopt);
     std::vector<session::Presence> presences() const;
     std::string peerName(sync::PeerId peer) const;
 
@@ -212,9 +213,51 @@ public:
     void shutdownForQuit();
     bool quitting() const { return m_quitting; }
     bool hosting() const { return m_host != nullptr; }
+
+    // ---- Collaboration extras (collab.cpp) ----
+    // What this player has selected; sent to the others (at most 5 times per second, on change).
+    void setLocalSelection(const std::vector<sync::NetId>& ids);
+    const std::map<sync::PeerId, std::vector<sync::NetId>>& selections() const;
+    // Object locks: locked objects can only be changed by whoever locked them (and the host).
+    void lockObjects(const std::vector<sync::NetId>& ids, bool lock);
+    std::optional<sync::PeerId> lockOwner(sync::NetId id) const;
+    bool lockedForMe(sync::NetId id) const;  // locked by someone else (always false for the host)
+    std::vector<std::pair<sync::NetId, sync::PeerId>> locksList() const;
+    // Roles: co-hosts can turn editing off, kick and ban players; spectators only watch.
+    bool isCoHost(sync::PeerId peer) const;
+    bool isSpectator(sync::PeerId peer) const;
+    bool selfCoHost() const;
+    bool selfSpectator() const;
+    void setCoHost(sync::PeerId peer, bool on);  // host only
+    // Host: does it; co-host: asks the host. False if this player can't.
+    bool manage(session::ManageAction action, sync::PeerId peer);
+    static bool joinAsSpectator();
+    static void setJoinAsSpectator(bool on);
+    // Room name shown in the room list (host; empty = the level's name).
+    static std::string roomName();
+    void setRoomName(const std::string& name);
+    // Timelapse: every change in the room since it opened / was joined, with when and where.
+    struct TimelineEntry {
+        float t = 0;  // seconds since the room started
+        sync::PeerId peer = 0;
+        std::uint8_t kind = 0;  // sync::OpKind
+        float x = 0, y = 0;
+        bool hasPos = false;
+        std::uint64_t target = 0;  // sync::NetId value
+    };
+    const std::vector<TimelineEntry>& timeline() const { return m_timeline; }
     std::size_t playerCount() const;  // others in the room (not counting this player)
 
 private:
+    void collabTick();
+    void resetCollab();
+    std::vector<TimelineEntry> m_timeline;
+    bool m_wasCoHost = false;
+    std::optional<std::vector<sync::NetId>> m_pendingSelection;
+    std::vector<sync::NetId> m_sentSelection;
+    std::chrono::steady_clock::time_point m_lastSelectionSent{};
+    std::vector<sync::NetId> m_revert;  // local edits to objects locked by others, undone next tick
+    std::chrono::steady_clock::time_point m_lastLockNotice{};
     void autosaveTick();
     void featuresTick();
     std::deque<ChatLine> m_chatLog;

@@ -82,6 +82,7 @@ bool SessionManager::hostRoom(std::string* error, bool onCopy) {
         return false;
     }
     m_host = std::move(host);
+    resetCollab();
     m_mapper = std::make_unique<net::PortMapper>();
     m_mapper->start(m_host->port());
     startBestRelay();
@@ -114,6 +115,8 @@ bool SessionManager::join(const std::string& roomCode, std::string* error) {
         }
     }
     m_client = std::make_unique<session::SessionClient>(static_cast<GameTarget>(NEXLEVEL_TARGET), displayName());
+    resetCollab();
+    m_client->setSpectator(joinAsSpectator());
     m_client->setRelayDirectory(directory);
     if (custom) m_client->setRelayServer(custom->first, custom->second);
     m_client->setAccountId(static_cast<std::uint32_t>(std::max(0, GJAccountManager::sharedState()->m_accountID)));
@@ -247,11 +250,11 @@ std::optional<sync::PeerId> SessionManager::selfId() const {
     return std::nullopt;
 }
 
-void SessionManager::setLocalPresence(float x, float y, float zoom) {
+void SessionManager::setLocalPresence(float x, float y, float zoom, std::optional<std::pair<float, float>> cursor) {
     m_localX = x;
     m_localY = y;
-    if (m_host) m_host->setLocalPresence(x, y, zoom);
-    else if (m_client) m_client->setLocalPresence(x, y, zoom);
+    if (m_host) m_host->setLocalPresence(x, y, zoom, cursor);
+    else if (m_client) m_client->setLocalPresence(x, y, zoom, cursor);
 }
 
 std::vector<session::Presence> SessionManager::presences() const {
@@ -521,6 +524,11 @@ void SessionManager::submitLocal(sync::Op op) {
         m_lastSettingsAlert = now;
         sendAlert(session::AlertKind::SettingsChanged);
     }
+    // Locked by someone else: not sent, and undone in this editor next frame.
+    if (op.kind != sync::OpKind::Create && lockedForMe(op.target)) {
+        m_revert.push_back(op.target);
+        return;
+    }
     if (m_host) m_host->submitLocal(std::move(op));
     else if (m_client) m_client->submitLocal(std::move(op));
 }
@@ -552,6 +560,7 @@ void SessionManager::tick(float dt) {
     }
     autosaveTick();
     featuresTick();
+    collabTick();
     // Log and announce players joining/leaving (host and client).
     auto now = peers();
     if (now != m_lastPeers) {

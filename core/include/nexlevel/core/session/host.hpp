@@ -9,6 +9,7 @@
 #include <nexlevel/core/sync/host_sequencer.hpp>
 
 #include <map>
+#include <unordered_map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -72,7 +73,8 @@ public:
     const std::map<sync::PeerId, PlayTrail>& playTrails() const noexcept;
 
     // Editor presence (where each player is looking). Sent at most ~10 times per second.
-    void setLocalPresence(float x, float y, float zoom);
+    // cursor: where the host's mouse is over the level (nullopt = not over it).
+    void setLocalPresence(float x, float y, float zoom, std::optional<std::pair<float, float>> cursor = std::nullopt);
     std::vector<Presence> presences() const;  // other players only
 
     // Remove a player: they get a Kicked notice and are disconnected. Returns false if not found.
@@ -96,6 +98,17 @@ public:
     std::vector<BanEntry> bans() const;
     void setBans(std::vector<BanEntry> list);
     bool unban(const BanEntry& entry);
+    // Co-hosts may kick, ban and turn editing off for players (not for the host or other co-hosts).
+    void setCoHost(sync::PeerId peer, bool on);
+    bool isCoHost(sync::PeerId peer) const;
+    // Selected objects: this host's (sent to everyone) and the others' (latest per player).
+    void sendSelection(const std::vector<sync::NetId>& ids);
+    const std::map<sync::PeerId, std::vector<sync::NetId>>& selections() const;
+    // Object locks. The host may lock/unlock anything; locks of a player who leaves are released.
+    void lockObjects(const std::vector<sync::NetId>& ids, bool lock);
+    const std::unordered_map<sync::NetId, sync::PeerId, sync::NetIdHash>& locks() const;
+    // Every op sequenced since the last call, in order (for the session timelapse).
+    std::vector<TimelineOp> takeTimeline();
     // Public room list on the relay (relay::encodeListing; nullopt = not listed). Sent within a second.
     void setPublicListing(std::optional<std::array<std::uint8_t, relay::kListingSize>> listing);
     // Private listed rooms: players asking to join through the relay. answerJoinRequest() gives an

@@ -61,6 +61,9 @@ struct SessionHost::Impl {
         Clock::time_point lastChat{};
         Clock::time_point lastMarker{};
         Clock::time_point lastAlert{};
+        Clock::time_point lastSelection{};
+        Clock::time_point lastLockRequest{};
+        PeerRole role = PeerRole::Player;  // Spectator from Hello; co-hosts are in coHosts
     };
     struct Identity {  // survives the connection, for reconnects
         sync::PeerId id = 0;
@@ -337,19 +340,28 @@ struct SessionHost::Impl {
         if (op.kind == sync::OpKind::Create) ++t.created;
         else if (op.kind == sync::OpKind::Delete) ++t.deleted;
         else ++t.edited;
+        recordTimeline(timeline, op);
+        if (op.kind == sync::OpKind::Delete && locks.erase(op.target)) {}  // a deleted object is no longer locked
         auto payload = encodeOpMsg(op);
         for (auto& [conn, p] : peers) {
             if (p.joined) sendTo(conn, MsgType::Sequenced, payload);
         }
     }
     std::vector<PeerInfo> roster() const {
-        std::vector<PeerInfo> out{{kHostPeer, hostName, hostAccountId, false}};
+        std::vector<PeerInfo> out{{kHostPeer, hostName, hostAccountId, false, PeerRole::Player}};
         for (auto& [_, p] : peers) {
-            if (p.joined) out.push_back({p.id, p.name, p.accountId, viewOnly.contains(p.id)});
+            if (!p.joined) continue;
+            const auto role = p.role == PeerRole::Spectator ? PeerRole::Spectator : coHosts.contains(p.id) ? PeerRole::CoHost : PeerRole::Player;
+            out.push_back({p.id, p.name, p.accountId, viewOnly.contains(p.id) || role == PeerRole::Spectator, role});
         }
         return out;
     }
     std::set<sync::PeerId> viewOnly;   // players the host turned editing off for
+    std::set<sync::PeerId> coHosts;
+    std::map<sync::PeerId, std::vector<sync::NetId>> selections;
+    std::vector<sync::NetId> hostSelection;
+    std::unordered_map<sync::NetId, sync::PeerId, sync::NetIdHash> locks;
+    std::vector<TimelineOp> timeline;
     std::vector<SessionHost::BanEntry> banList;  // GD account, or the name for players without one
     std::map<sync::PeerId, OpTally> opTally;
     bool isBanned(std::uint32_t accountId, const std::string& name) const {
@@ -432,10 +444,72 @@ struct SessionHost::Impl {
             if (p.joined) sendTo(conn, MsgType::Roster, payload);
         }
     }
-    std::size_t joinedCount() const {
+    std::size_t joinedCount() const {  // players counted in max players (spectators are not)
         std::size_t n = 0;
-        for (auto& [_, p] : peers) n += p.joined ? 1 : 0;
+        for (auto& [_, p] : peers) n += (p.joined && p.role != PeerRole::Spectator) ? 1 : 0;
         return n;
+    }
+
+    // ---- selections, locks, co-host actions ----
+    void broadcastExcept(MsgType type, const std::vector<std::uint8_t>& payload, std::uint32_t exceptConn) {
+        for (auto& [conn, p] : peers) {
+            if (p.joined && conn != exceptConn) sendTo(conn, type, payload);
+        }
+    }
+    // Locks (or unlocks) what `owner` may; tells everyone what changed.
+    void applyLock(sync::PeerId owner, bool lock, const std::vector<sync::NetId>& ids) {
+        LockChange done{owner, lock, {}};
+        for (auto id : ids) {
+            if (done.ids.size() >= kMaxLockBatch) break;
+            auto it = locks.find(id);
+            if (lock) {
+                if (it != locks.end() || !sequencer.state().find(id)) continue;  // already locked / not an object
+                locks.emplace(id, owner);
+                done.ids.push_back(id);
+            } else if (it != locks.end() && (it->second == owner || owner == kHostPeer)) {
+                locks.erase(it);
+                done.ids.push_back(id);
+            }
+        }
+        if (!done.ids.empty()) broadcastExcept(MsgType::Locks, encode(done), 0);
+    }
+    void releaseLocksOf(sync::PeerId owner) {
+        std::vector<sync::NetId> ids;
+        for (auto& [id, who] : locks) if (who == owner) ids.push_back(id);
+        for (std::size_t i = 0; i < ids.size(); i += kMaxLockBatch) {
+            std::vector<sync::NetId> part(ids.begin() + i, ids.begin() + std::min(ids.size(), i + kMaxLockBatch));
+            for (auto id : part) locks.erase(id);
+            broadcastExcept(MsgType::Locks, encode(LockChange{owner, false, part}), 0);
+        }
+    }
+    void forgetPeer(sync::PeerId id) {
+        if (selections.erase(id)) broadcastExcept(MsgType::Selection, encode(Selection{id, {}}), 0);
+        releaseLocksOf(id);
+        coHosts.erase(id);
+    }
+    bool kickPeer(sync::PeerId peer) {
+        for (auto it = peers.begin(); it != peers.end(); ++it) {
+            if (it->second.joined && it->second.id == peer) {
+                identities.erase(it->second.token);  // a kicked player cannot "reconnect"
+                sendTo(it->first, MsgType::Kicked, {}, true);
+                trails.erase(it->second.id);
+                viewOnly.erase(it->second.id);
+                peers.erase(it);
+                forgetPeer(peer);
+                broadcastRoster();
+                return true;
+            }
+        }
+        return false;
+    }
+    bool banPeer(sync::PeerId peer) {
+        for (auto& [_, p] : peers) {
+            if (!p.joined || p.id != peer) continue;
+            SessionHost::BanEntry entry{p.accountId, p.name};
+            if (std::find(banList.begin(), banList.end(), entry) == banList.end()) banList.push_back(entry);
+            return kickPeer(peer);
+        }
+        return false;
     }
 
     // Welcome + the whole level in chunks + end marker. Runs on the main thread, so the snapshot is
@@ -479,7 +553,7 @@ struct SessionHost::Impl {
                 sendTo(conn, MsgType::Refuse, encode(Refuse{RefuseReason::Banned, target}), true);
                 return;
             }
-            if (joinedCount() >= maxPlayers) {
+            if (!hello->spectator && joinedCount() >= maxPlayers) {
                 sendTo(conn, MsgType::Refuse, encode(Refuse{RefuseReason::SessionFull, target}), true);
                 return;
             }
@@ -489,6 +563,7 @@ struct SessionHost::Impl {
             identities[p.token] = Identity{p.id, p.name, true, {}};
         }
         p.accountId = hello->accountId;
+        p.role = hello->spectator ? PeerRole::Spectator : PeerRole::Player;
         // Key exchange: our key goes out in the clear, everything after it is encrypted.
         auto keys = crypto::generateKeyPair();
         auto channel = keys ? crypto::SecureChannel::establish(crypto::Side::Host, *keys, hello->publicKey) : std::nullopt;
@@ -507,6 +582,17 @@ struct SessionHost::Impl {
         if (hostPresence) sendTo(conn, MsgType::Presence, encode(*hostPresence));
         for (auto& [c, other] : peers) {
             if (c != conn && other.joined && other.presence) sendTo(conn, MsgType::Presence, encode(*other.presence));
+        }
+        // What everyone has selected, and every lock, grouped by owner.
+        for (auto& [peer, ids] : selections) sendTo(conn, MsgType::Selection, encode(Selection{peer, ids}));
+        if (!hostSelection.empty()) sendTo(conn, MsgType::Selection, encode(Selection{kHostPeer, hostSelection}));
+        std::map<sync::PeerId, std::vector<sync::NetId>> byOwner;
+        for (auto& [id, owner] : locks) byOwner[owner].push_back(id);
+        for (auto& [owner, ids] : byOwner) {
+            for (std::size_t i = 0; i < ids.size(); i += kMaxLockBatch) {
+                std::vector<sync::NetId> part(ids.begin() + i, ids.begin() + std::min(ids.size(), i + kMaxLockBatch));
+                sendTo(conn, MsgType::Locks, encode(LockChange{owner, true, part}));
+            }
         }
     }
 
@@ -574,6 +660,44 @@ struct SessionHost::Impl {
             broadcastMarker(*mk, conn);
             return;
         }
+        if (static_cast<MsgType>(f.type) == MsgType::Selection) {
+            auto sel = decodeSelection(f.payload);
+            if (!sel) return;
+            const auto now = Clock::now();
+            if (now - p.lastSelection < std::chrono::milliseconds(150)) return;  // rate limit
+            p.lastSelection = now;
+            sel->peer = p.id;
+            if (sel->ids.empty()) selections.erase(p.id);
+            else selections[p.id] = sel->ids;
+            broadcastExcept(MsgType::Selection, encode(*sel), conn);
+            return;
+        }
+        if (static_cast<MsgType>(f.type) == MsgType::LockRequest) {
+            auto lc = decodeLockChange(f.payload);
+            if (!lc) return;
+            const auto now = Clock::now();
+            if (now - p.lastLockRequest < std::chrono::milliseconds(200)) return;
+            p.lastLockRequest = now;
+            if (p.role == PeerRole::Spectator || viewOnly.contains(p.id)) return;
+            applyLock(p.id, lc->lock, lc->ids);
+            return;
+        }
+        if (static_cast<MsgType>(f.type) == MsgType::Manage) {
+            auto req = decodeManage(f.payload);
+            if (!req || !coHosts.contains(p.id)) return;  // only co-hosts
+            if (req->target == kHostPeer || coHosts.contains(req->target) || req->target == p.id) return;
+            switch (req->action) {
+                case ManageAction::Kick: kickPeer(req->target); break;
+                case ManageAction::Ban: banPeer(req->target); break;
+                case ManageAction::ViewOnlyOn:
+                    if (viewOnly.insert(req->target).second) broadcastRoster();
+                    break;
+                case ManageAction::ViewOnlyOff:
+                    if (viewOnly.erase(req->target) > 0) broadcastRoster();
+                    break;
+            }
+            return;
+        }
         if (static_cast<MsgType>(f.type) == MsgType::Alert) {
             auto a = decodeAlert(f.payload);
             if (!a) return;
@@ -616,10 +740,17 @@ struct SessionHost::Impl {
             return;
         }
         const auto clientSeq = op->clientSeq;
-        if (viewOnly.contains(p.id) || (settingsLocked && op->target == sync::kLevelSettingsId)) {
+        if (p.role == PeerRole::Spectator || viewOnly.contains(p.id) || (settingsLocked && op->target == sync::kLevelSettingsId)) {
             // Editing (or level settings) turned off by the host: undo it on that player's side.
             sendTo(conn, MsgType::Rejected, encode(Rejected{clientSeq, 2}));
             return;
+        }
+        if (op->kind != sync::OpKind::Create) {  // locked by someone else: refused, undone on that side
+            auto lock = locks.find(op->target);
+            if (lock != locks.end() && lock->second != p.id) {
+                sendTo(conn, MsgType::Rejected, encode(Rejected{clientSeq, 3}));
+                return;
+            }
         }
         op->author = p.id;  // identity comes from the connection, never from the payload
         auto res = sequencer.submit(std::move(*op));
@@ -735,8 +866,12 @@ std::vector<sync::NetId> SessionHost::pump() {
                     }
                 }
                 m->trails.erase(it->second.id);
+                const auto leftId = it->second.id;
                 m->peers.erase(it);
-                if (wasJoined) m->broadcastRoster();
+                if (wasJoined) {
+                    m->forgetPeer(leftId);
+                    m->broadcastRoster();
+                }
                 break;
             }
             case Impl::Event::FrameIn: {
@@ -791,8 +926,13 @@ void SessionHost::setLocalPlayerState(PlayerState st) {
 
 const std::map<sync::PeerId, PlayTrail>& SessionHost::playTrails() const noexcept { return m->trails; }
 
-void SessionHost::setLocalPresence(float x, float y, float zoom) {
+void SessionHost::setLocalPresence(float x, float y, float zoom, std::optional<std::pair<float, float>> cursor) {
     Presence pr{kHostPeer, x, y, zoom};
+    if (cursor) {
+        pr.cursor = true;
+        pr.cx = cursor->first;
+        pr.cy = cursor->second;
+    }
     if (!validPresence(pr) || (m->hostPresence && *m->hostPresence == pr)) return;
     const auto now = Clock::now();
     if (now - m->lastHostPresence < std::chrono::milliseconds(100)) return;
@@ -852,15 +992,7 @@ std::size_t SessionHost::maxPlayers() const { return m->maxPlayers; }
 void SessionHost::setSettingsLocked(bool on) { m->settingsLocked = on; }
 bool SessionHost::settingsLocked() const { return m->settingsLocked; }
 
-bool SessionHost::ban(sync::PeerId peer) {
-    for (auto& [_, p] : m->peers) {
-        if (!p.joined || p.id != peer) continue;
-        BanEntry entry{p.accountId, p.name};
-        if (std::find(m->banList.begin(), m->banList.end(), entry) == m->banList.end()) m->banList.push_back(entry);
-        return kick(peer);
-    }
-    return false;
-}
+bool SessionHost::ban(sync::PeerId peer) { return m->banPeer(peer); }
 
 void SessionHost::sendChat(const std::string& text) {
     ChatMessage msg{kHostPeer, cleanChatText(text)};
@@ -879,19 +1011,27 @@ void SessionHost::sendAlert(AlertKind kind, std::uint32_t count, sync::PeerId su
 }
 std::vector<Alert> SessionHost::takeAlerts() { return std::exchange(m->alertInbox, {}); }
 
-bool SessionHost::kick(sync::PeerId peer) {
-    for (auto it = m->peers.begin(); it != m->peers.end(); ++it) {
-        if (it->second.joined && it->second.id == peer) {
-            m->identities.erase(it->second.token);  // a kicked player cannot "reconnect"
-            m->sendTo(it->first, MsgType::Kicked, {}, true);
-            m->trails.erase(it->second.id);
-            m->viewOnly.erase(it->second.id);
-            m->peers.erase(it);
-            m->broadcastRoster();
-            return true;
-        }
-    }
-    return false;
+bool SessionHost::kick(sync::PeerId peer) { return m->kickPeer(peer); }
+
+void SessionHost::setCoHost(sync::PeerId peer, bool on) {
+    if (peer == kHostPeer) return;
+    const bool changed = on ? m->coHosts.insert(peer).second : m->coHosts.erase(peer) > 0;
+    if (changed) m->broadcastRoster();
 }
+bool SessionHost::isCoHost(sync::PeerId peer) const { return m->coHosts.contains(peer); }
+void SessionHost::sendSelection(const std::vector<sync::NetId>& ids) {
+    Selection sel{kHostPeer, ids};
+    if (sel.ids.size() > kMaxSelection) sel.ids.resize(kMaxSelection);
+    m->hostSelection = sel.ids;
+    m->broadcastExcept(MsgType::Selection, encode(sel), 0);
+}
+const std::map<sync::PeerId, std::vector<sync::NetId>>& SessionHost::selections() const { return m->selections; }
+void SessionHost::lockObjects(const std::vector<sync::NetId>& ids, bool lock) {
+    for (std::size_t i = 0; i < ids.size(); i += kMaxLockBatch) {
+        m->applyLock(kHostPeer, lock, std::vector<sync::NetId>(ids.begin() + i, ids.begin() + std::min(ids.size(), i + kMaxLockBatch)));
+    }
+}
+const std::unordered_map<sync::NetId, sync::PeerId, sync::NetIdHash>& SessionHost::locks() const { return m->locks; }
+std::vector<TimelineOp> SessionHost::takeTimeline() { return std::exchange(m->timeline, {}); }
 
 } // namespace nexlevel::session

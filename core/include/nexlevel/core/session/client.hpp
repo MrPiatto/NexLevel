@@ -8,6 +8,7 @@
 #include <nexlevel/core/sync/client_replica.hpp>
 
 #include <map>
+#include <unordered_map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -69,7 +70,8 @@ public:
     const std::map<sync::PeerId, PlayTrail>& playTrails() const noexcept;
 
     // Editor presence (where each player is looking). Sent at most ~10 times per second.
-    void setLocalPresence(float x, float y, float zoom);
+    // cursor: where this player's mouse is over the level (nullopt = not over it).
+    void setLocalPresence(float x, float y, float zoom, std::optional<std::pair<float, float>> cursor = std::nullopt);
     std::vector<Presence> presences() const;  // other players only
     // Room chat. takeChat(): lines received since the last call (this player's own included).
     void sendChat(const std::string& text);
@@ -81,6 +83,18 @@ public:
     std::vector<Alert> takeAlerts();
     // Ops sequenced since the last call, counted per author (the local player's included).
     std::map<sync::PeerId, OpTally> takeOpTally();
+    // Join only to watch (set before connecting): never edits, does not take a player slot.
+    void setSpectator(bool on);
+    // What this player has selected (sent to everyone) and the others' selections.
+    void sendSelection(const std::vector<sync::NetId>& ids);
+    const std::map<sync::PeerId, std::vector<sync::NetId>>& selections() const noexcept;
+    // Object locks: ask the host to lock/unlock objects; every lock in the room, by owner.
+    void requestLock(const std::vector<sync::NetId>& ids, bool lock);
+    const std::unordered_map<sync::NetId, sync::PeerId, sync::NetIdHash>& locks() const noexcept;
+    // Co-hosts only: kick / ban / editing on-off for a player (the host checks).
+    void sendManage(ManageAction action, sync::PeerId target);
+    // Every op sequenced since the last call (for the session timelapse).
+    std::vector<TimelineOp> takeTimeline();
 
     ClientState state() const noexcept;
     const std::string& lastError() const noexcept;

@@ -9,6 +9,7 @@
 #include <functional>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <thread>
 
 using namespace nexlevel;
@@ -189,9 +190,158 @@ void testChatAndViewOnly() {
     host.stop();
 }
 
+std::optional<PeerInfo> peerOf(const std::vector<PeerInfo>& peers, sync::PeerId id) {
+    for (auto& p : peers) if (p.id == id) return p;
+    return std::nullopt;
+}
+
+// Protocol v11: cursors, selections, spectators, co-hosts, object locks, timeline.
+void testCollaborationExtras() {
+    SessionHost host(GameTarget::GD2208, "Host");
+    auto port = host.start(0, true);
+    CHECK(port.has_value());
+    if (!port) return;
+    host.setMaxPlayers(2);
+    SessionClient a(GameTarget::GD2208, "A");
+    SessionClient b(GameTarget::GD2208, "B");
+    SessionClient s(GameTarget::GD2208, "S");
+    s.setSpectator(true);
+    a.connect("127.0.0.1", *port, host.roomKey());
+    b.connect("127.0.0.1", *port, host.roomKey());
+    auto pumpAll = [&] { host.pump(); a.pump(); b.pump(); s.pump(); };
+    CHECK(waitFor(pumpAll, [&] { return a.state() == ClientState::Joined && b.state() == ClientState::Joined; }, 3000));
+    // A spectator still gets in when the room is full, and is shown as one (view only).
+    s.connect("127.0.0.1", *port, host.roomKey());
+    CHECK(waitFor(pumpAll, [&] { return s.state() == ClientState::Joined && peerOf(a.peers(), *s.peerId()); }, 3000));
+    {
+        auto sp = peerOf(a.peers(), *s.peerId());
+        CHECK(sp && sp->role == PeerRole::Spectator && sp->viewOnly);
+    }
+    // A spectator's edit is refused and undone.
+    auto sid = s.newId();
+    if (sid) s.submitLocal(sync::Op::create(*sid, sync::PropMap{{1, "1"}}));
+    CHECK(waitFor(pumpAll, [&] { return s.replica() && s.replica()->pending().empty() && s.replica()->view().find(*sid) == nullptr; }, 3000));
+    CHECK(host.state().find(*sid) == nullptr);
+
+    // Cursor travels with presence.
+    std::vector<Presence> tmp;
+    a.setLocalPresence(10.f, 20.f, 1.f, std::pair{33.f, 44.f});
+    host.setLocalPresence(0.f, 0.f, 1.f, std::pair{-5.f, 6.f});
+    CHECK(waitFor(pumpAll, [&] {
+        auto p = find(b.presences(), *a.peerId(), tmp);
+        if (!p || !p->cursor || p->cx != 33.f || p->cy != 44.f) return false;
+        auto h = find(a.presences(), SessionHost::kHostPeer, tmp);
+        return h && h->cursor && h->cx == -5.f;
+    }, 3000));
+
+    // Objects to work with.
+    auto o1 = host.newId(), o2 = host.newId();
+    host.submitLocal(sync::Op::create(o1, sync::PropMap{{1, "1"}, {2, "15"}, {3, "45"}}));
+    host.submitLocal(sync::Op::create(o2, sync::PropMap{{1, "1"}, {2, "75"}, {3, "15"}}));
+    CHECK(waitFor(pumpAll, [&] { return a.replica() && a.replica()->view().find(o2) && b.replica() && b.replica()->view().find(o2); }, 3000));
+
+    // Selections: A's reaches the host, B and the spectator, not echoed back; leaving clears it.
+    a.sendSelection({o1, o2});
+    host.sendSelection({o2});
+    CHECK(waitFor(pumpAll, [&] {
+        auto bs = b.selections().find(*a.peerId());
+        auto hs = host.selections().find(*a.peerId());
+        auto ah = a.selections().find(SessionHost::kHostPeer);
+        return bs != b.selections().end() && bs->second.size() == 2 && hs != host.selections().end() && ah != a.selections().end() && s.selections().contains(*a.peerId());
+    }, 3000));
+    CHECK(!a.selections().contains(*a.peerId()));
+    // Clearing a selection is sent too.
+    std::this_thread::sleep_for(std::chrono::milliseconds(250));
+    a.sendSelection({});
+    CHECK(waitFor(pumpAll, [&] { return !b.selections().contains(*a.peerId()); }, 3000));
+
+    // Locks: A locks o1; B's change to it is refused and undone; B can still change o2.
+    a.requestLock({o1}, true);
+    CHECK(waitFor(pumpAll, [&] {
+        auto it = b.locks().find(o1);
+        return it != b.locks().end() && it->second == *a.peerId() && host.locks().contains(o1);
+    }, 3000));
+    {
+        sync::PropDiff d;
+        d.changed.push_back({2, "999"});
+        b.submitLocal(sync::Op::setProps(o1, d));
+        b.submitLocal(sync::Op::setProps(o2, d));
+    }
+    CHECK(waitFor(pumpAll, [&] { return b.replica()->pending().empty(); }, 3000));
+    CHECK(host.state().find(o1) && host.state().find(o1)->props.at(2) == "15");
+    CHECK(host.state().find(o2) && host.state().find(o2)->props.at(2) == "999");
+    CHECK(b.replica()->view().find(o1) && b.replica()->view().find(o1)->props.at(2) == "15");
+    // The owner may still edit; B cannot unlock it; locking an unknown id does nothing.
+    {
+        sync::PropDiff d;
+        d.changed.push_back({2, "30"});
+        a.submitLocal(sync::Op::setProps(o1, d));
+    }
+    CHECK(waitFor(pumpAll, [&] { return host.state().find(o1)->props.at(2) == "30"; }, 3000));
+    b.requestLock({o1, sync::NetId::make(999, 999)}, false);
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    pumpAll();
+    CHECK(host.locks().contains(o1) && host.locks().size() == 1);
+    // A late joiner gets current locks and selections.
+    host.setMaxPlayers(4);
+    host.sendSelection({o1});
+    SessionClient c(GameTarget::GD2208, "C");
+    c.connect("127.0.0.1", *port, host.roomKey());
+    auto pump5 = [&] { pumpAll(); c.pump(); };
+    CHECK(waitFor(pump5, [&] { return c.state() == ClientState::Joined && c.locks().contains(o1) && c.selections().contains(SessionHost::kHostPeer); }, 3000));
+    // A leaving releases their locks for everyone.
+    const auto aId = *a.peerId();
+    a.disconnect();
+    CHECK(waitFor([&] { host.pump(); b.pump(); c.pump(); s.pump(); }, [&] {
+        return host.locks().empty() && b.locks().empty() && c.locks().empty() && !b.selections().contains(aId);
+    }, 3000));
+    // The host may lock anything and unlock anyone's.
+    host.lockObjects({o2}, true);
+    CHECK(waitFor([&] { host.pump(); b.pump(); c.pump(); }, [&] { return b.locks().contains(o2) && b.locks().at(o2) == SessionHost::kHostPeer; }, 3000));
+    host.lockObjects({o2}, false);
+    CHECK(waitFor([&] { host.pump(); b.pump(); c.pump(); }, [&] { return !b.locks().contains(o2); }, 3000));
+
+    // Co-host: only a co-host's Manage works, and never against the host or another co-host.
+    const auto bId = *b.peerId(), cId = *c.peerId();
+    auto pumpBC = [&] { host.pump(); b.pump(); c.pump(); s.pump(); };
+    c.sendManage(ManageAction::ViewOnlyOn, bId);  // C is not a co-host
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    pumpBC();
+    CHECK(!peerOf(host.peers(), bId)->viewOnly);
+    host.setCoHost(bId, true);
+    CHECK(host.isCoHost(bId));
+    CHECK(waitFor(pumpBC, [&] { auto p = peerOf(c.peers(), bId); return p && p->role == PeerRole::CoHost; }, 3000));
+    b.sendManage(ManageAction::Kick, SessionHost::kHostPeer);  // ignored
+    b.sendManage(ManageAction::ViewOnlyOn, cId);
+    CHECK(waitFor(pumpBC, [&] { auto p = peerOf(c.peers(), cId); return p && p->viewOnly; }, 3000));
+    b.sendManage(ManageAction::ViewOnlyOff, cId);
+    CHECK(waitFor(pumpBC, [&] { auto p = peerOf(c.peers(), cId); return p && !p->viewOnly; }, 3000));
+    b.sendManage(ManageAction::Kick, *s.peerId());
+    CHECK(waitFor(pumpBC, [&] { return s.state() == ClientState::Kicked; }, 3000));
+    CHECK(host.state().find(o1) != nullptr);
+
+    // Timeline: every side records the sequenced ops in order, with positions.
+    {
+        auto th = host.takeTimeline();
+        auto tb = b.takeTimeline();
+        CHECK(th.size() >= 4);
+        CHECK(!th.empty() && th[0].target == o1 && th[0].hasPos && th[0].x == 15.f && th[0].y == 45.f);
+        CHECK(tb.size() >= 3);
+        CHECK(host.takeTimeline().empty());
+        std::vector<TimelineOp> cap;
+        for (std::size_t i = 0; i < kMaxTimeline + 5; ++i) recordTimeline(cap, sync::Op::erase(o1));
+        CHECK(cap.size() <= kMaxTimeline);
+    }
+    // Malformed v11 messages are rejected.
+    CHECK(!decodeManage(std::vector<std::uint8_t>{9, 0, 1}).has_value());
+    CHECK(!decodeSelection(std::vector<std::uint8_t>{1}).has_value());
+    host.stop();
+}
+
 } // namespace
 
 void runPresenceTests() {
     testPresence();
     testChatAndViewOnly();
+    testCollaborationExtras();
 }

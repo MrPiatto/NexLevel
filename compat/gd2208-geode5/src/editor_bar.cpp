@@ -2,6 +2,7 @@
 #include "editor_bar.hpp"
 
 #include "nexmenu.hpp"
+#include "presence_overlay.hpp"
 #include "session_manager.hpp"
 #include "toast.hpp"
 #include "ui_common.hpp"
@@ -20,7 +21,7 @@ namespace {
 
 constexpr float kTabW = 84.f, kTabH = 13.f;
 constexpr GLubyte kFaded = 90;  // tab opacity while the mouse is elsewhere
-constexpr float kPanelW = 330.f, kPanelH = 34.f;
+constexpr float kPanelW = 390.f, kPanelH = 34.f;
 
 // True if any popup (NexLevel's or GD's) is open over the editor.
 bool popupOpen() {
@@ -190,7 +191,7 @@ private:
         m_statusLabel = kit::text(statusText(), 7.f, sm->inSession() ? kit::kText : kit::kMuted, 1);
         m_statusLabel->setAnchorPoint({0.f, .5f});
         m_statusLabel->setPosition({-kPanelW / 2.f + 10.f, 0.f});
-        if (m_statusLabel->getContentSize().width > 120.f) m_statusLabel->setScale(120.f / m_statusLabel->getContentSize().width);
+        if (m_statusLabel->getContentSize().width > 90.f) m_statusLabel->setScale(90.f / m_statusLabel->getContentSize().width);
         m_panel->addChild(m_statusLabel);
         auto* menu = CCMenu::create();
         menu->setPosition({0.f, 0.f});
@@ -200,6 +201,9 @@ private:
             addPanelButton(menu, "Join", kit::Style::Secondary, menu_selector(EditorBar::onMenu), right - 58.f);
             addPanelButton(menu, "Host", kit::Style::Primary, menu_selector(EditorBar::onMenu), right);
             return;
+        }
+        if (auto self = sm->selfId(); self && !sm->isViewOnly(*self)) {
+            addPanelButton(menu, "Lock", kit::Style::Ghost, menu_selector(EditorBar::onLock), right - 232.f);
         }
         addPanelButton(menu, "Look here", kit::Style::Secondary, menu_selector(EditorBar::onLookHere), right - 174.f);
         addPanelButton(menu, "Players", kit::Style::Secondary, menu_selector(EditorBar::onPlayers), right - 116.f);
@@ -251,6 +255,31 @@ private:
     void onLookHere(CCObject*) {
         close(true);
         SessionManager::get()->sendMarker();
+    }
+    // Locks the selected objects (or unlocks them if they are all already locked by this player).
+    void onLock(CCObject*) {
+        close(true);
+        auto* sm = SessionManager::get();
+        const auto ids = selectedNetIds();
+        if (ids.empty()) {
+            toast("Lock", "Select the objects to lock first", ToastKind::Info);
+            return;
+        }
+        const auto self = sm->selfId();
+        bool allMine = true, someoneElse = false;
+        for (auto id : ids) {
+            auto owner = sm->lockOwner(id);
+            allMine = allMine && owner && owner == self;
+            someoneElse = someoneElse || (owner && owner != self);
+        }
+        if (someoneElse && !sm->hosting()) {
+            toast("Lock", "Some of these are locked by someone else", ToastKind::Warning);
+            return;
+        }
+        sm->lockObjects(ids, !allMine);
+        toast(allMine ? "Unlocked" : "Locked",
+              std::to_string(ids.size()) + (ids.size() == 1 ? " object" : " objects") + (allMine ? " - everyone can edit again" : " - only you can edit them"),
+              ToastKind::Success);
     }
 };
 

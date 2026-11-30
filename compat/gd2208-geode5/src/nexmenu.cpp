@@ -7,6 +7,7 @@
 #include "ui_common.hpp"
 #include "ban_list.hpp"
 #include "toast.hpp"
+#include "timelapse.hpp"
 
 #include <Geode/modify/EditorPauseLayer.hpp>
 #include <Geode/modify/MenuLayer.hpp>
@@ -124,7 +125,7 @@ void NexMenu::buildTab() {
     std::string typedChat = m_chatInput ? std::string(m_chatInput->getString()) : std::string();
     for (auto* n : m_dynamic) n->removeFromParent();
     m_dynamic.clear();
-    m_codeInput = m_relayInput = m_chatInput = nullptr;
+    m_codeInput = m_relayInput = m_chatInput = m_roomNameInput = nullptr;
     m_communityText = nullptr;
     m_shownRooms.clear();
     m_restorePoints.clear();
@@ -256,8 +257,16 @@ void NexMenu::buildRoom() {
         add(m_codeInput, 238.f + 103.f, 132.f);
         addButton(kit::button("Paste", {60.f, 22.f}, kit::Style::Secondary, this, menu_selector(NexMenu::onPaste), 8.f), 286.f, 100.f);
         addButton(kit::button("Join", {100.f, 22.f}, kit::Style::Primary, this, menu_selector(NexMenu::onJoin), 9.f), 380.f, 100.f);
-        if (m_fromEditor) addText("Joining replaces the level open in your editor", 6.8f, 238.f + 103.f, 66.f, kit::kDanger, 0, {.5f, .5f});
-        else addText("Opens the room in a new level - your levels are safe", 6.8f, 238.f + 103.f, 66.f, kit::kGood, 0, {.5f, .5f});
+        // Join only to watch: no player slot, never edits.
+        addText("Join as spectator", 8.f, 252.f, 76.f, kit::kText, 1);
+        addText("Watch only, doesn't take a slot", 6.f, 252.f, 66.f, kit::kMuted);
+        {
+            auto* spec = CCMenuItemSpriteExtra::create(kit::Toggle::create(SessionManager::joinAsSpectator()), this,
+                                                       menu_selector(NexMenu::onToggleSpectator));
+            addButton(spec, 416.f, 72.f);
+        }
+        if (m_fromEditor) addText("Joining replaces the level open in your editor", 6.8f, 238.f + 103.f, 48.f, kit::kDanger, 0, {.5f, .5f});
+        else addText("Opens the room in a new level - your levels are safe", 6.8f, 238.f + 103.f, 48.f, kit::kGood, 0, {.5f, .5f});
         if (m_fromEditor) {
             addText("Everyone needs the same Geometry Dash version", 7.f, W / 2.f, 12.f, kit::kMuted, 0, {.5f, .5f});
         } else {
@@ -271,6 +280,18 @@ void NexMenu::buildRoom() {
     add(kit::card({428.f, 74.f}, 12.f, glass, edge, .8f), W / 2.f, kContentTop - 37.f);
     if (host) {
         addText("ROOM CODE", 7.f, 32.f, kContentTop - 16.f, kit::kMuted, 1);
+        // Name shown in the room list (empty = the level's name).
+        addText("NAME", 6.5f, 196.f, kContentTop - 16.f, kit::kMuted, 1);
+        add(kit::card({118.f, 16.f}, 6.f, kit::rgba(12, 14, 30, 1.f), kit::rgba(kit::kTeal, .4f), .6f), 286.f, kContentTop - 16.f);
+        m_roomNameInput = TextInput::create(140.f, "Level name", "chatFont.fnt");
+        m_roomNameInput->hideBG();
+        compat::alignLeft(m_roomNameInput);
+        m_roomNameInput->setFilter(" !#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[]^_abcdefghijklmnopqrstuvwxyz{|}~");
+        m_roomNameInput->setMaxCharCount(21);
+        m_roomNameInput->setString(SessionManager::roomName());
+        m_roomNameInput->setCallback([](std::string const& text) { SessionManager::get()->setRoomName(text); });
+        m_roomNameInput->setScale(.8f);
+        add(m_roomNameInput, 286.f, kContentTop - 16.f);
         m_codeText = addText("Preparing...", 19.f, 32.f, kContentTop - 37.f, kit::kText, 1);
         m_onlineText = addText("", 7.5f, 32.f, kContentTop - 59.f, kit::kMuted);
         addButton(kit::button("Copy", {84.f, 26.f}, kit::Style::Primary, this, menu_selector(NexMenu::onCopy), 9.5f),
@@ -347,7 +368,9 @@ void NexMenu::buildPlayers() {
         };
         if (p.id == session::SessionHost::kHostPeer) addChip("HOST", kit::kViolet);
         if (self && p.id == *self) addChip("YOU", kit::kTeal);
-        if (p.viewOnly) addChip("VIEW ONLY", kit::kWarn);
+        if (p.role == session::PeerRole::CoHost) addChip("CO-HOST", kit::kTeal);
+        if (p.role == session::PeerRole::Spectator) addChip("SPECTATOR", kit::kMuted);
+        else if (p.viewOnly) addChip("VIEW ONLY", kit::kWarn);
         if (auto it = placed.find(p.id); it != placed.end()) addChip(std::to_string(it->second) + " obj", kit::kMuted);
         const bool isSelf = self && p.id == *self;
         if (m_fromEditor && !isSelf) {
@@ -376,7 +399,10 @@ void NexMenu::buildPlayers() {
             b->setTag(static_cast<int>(p.accountId));
             addButton(b, 346.f, y);
         }
-        if (host && p.id != session::SessionHost::kHostPeer) {
+        // Host: everyone; co-host: players who are not the host or another co-host.
+        const bool canManage = host ? p.id != session::SessionHost::kHostPeer
+                                    : sm->selfCoHost() && !isSelf && p.id != session::SessionHost::kHostPeer && p.role != session::PeerRole::CoHost;
+        if (canManage) {
             auto* b = kit::button("Manage", {52.f, 17.f}, kit::Style::Danger, this, menu_selector(NexMenu::onManage), 6.5f);
             b->setTag(p.id);
             addButton(b, 412.f, y);
@@ -675,6 +701,10 @@ void NexMenu::buildHistory() {
     if (!sm->inSession()) {
         addText("No room yet", 12.f, W / 2.f, 140.f, kit::kText, 1, {.5f, .5f});
         addText("Who placed, deleted and edited what shows up here.", 8.f, W / 2.f, 122.f, kit::kMuted, 0, {.5f, .5f});
+        if (!sm->timeline().empty()) {  // the last session can still be replayed
+            addButton(kit::button("Last session's timelapse", {150.f, 24.f}, kit::Style::Secondary, this, menu_selector(NexMenu::onTimelapse), 8.f),
+                      W / 2.f, 88.f);
+        }
         return;
     }
     const bool host = sm->role() == Role::Host;
@@ -682,6 +712,8 @@ void NexMenu::buildHistory() {
     const float listX = 16.f + listW / 2.f;
     add(kit::card({listW, 176.f}, 10.f, kit::rgba(30, 34, 66, .85f), kit::rgba(kit::kViolet, .3f), .8f), listX, kContentTop - 92.f);
     addText("HISTORY", 7.f, 26.f, kContentTop - 12.f, kit::kMuted, 1);
+    addButton(kit::button("Timelapse", {62.f, 15.f}, kit::Style::Ghost, this, menu_selector(NexMenu::onTimelapse), 6.5f),
+              16.f + listW - 40.f, kContentTop - 12.f);
     const auto& log = sm->history();
     if (log.empty()) addText("Nothing changed yet", 8.f, listX, kContentTop - 92.f, kit::kMuted, 0, {.5f, .5f});
     constexpr std::size_t kLines = 10;
@@ -718,6 +750,12 @@ void NexMenu::buildHistory() {
 }
 
 void NexMenu::onBans(CCObject*) { showBanList(); }
+void NexMenu::onTimelapse(CCObject*) { showTimelapse(); }
+void NexMenu::onToggleSpectator(CCObject* sender) {
+    const bool on = !SessionManager::joinAsSpectator();
+    SessionManager::setJoinAsSpectator(on);
+    if (auto* t = typeinfo_cast<kit::Toggle*>(static_cast<CCMenuItemSpriteExtra*>(sender)->getNormalImage())) t->setOn(on);
+}
 
 namespace {
 std::string urlEncode(const std::string& s) {
@@ -869,38 +907,78 @@ void NexMenu::onManage(CCObject* sender) {
     const auto peer = static_cast<sync::PeerId>(static_cast<CCNode*>(sender)->getTag());
     auto* sm = SessionManager::get();
     const std::string name = sm->peerName(peer);
-    const bool viewOnly = sm->isViewOnly(peer);
+    const bool host = sm->hosting();
     Ref<NexMenu> self = this;
     auto refresh = [self] { if (self->getParent()) self->buildTab(); };
-    geode::createQuickPopup(("Manage " + name).c_str(),
-        std::string(viewOnly ? "<cy>Allow editing</c>: let them build again." : "<cy>View only</c>: they can watch but not edit.") +
-            "\n<cr>Remove...</c>: undo their work, kick or ban.",
-        viewOnly ? "Allow editing" : "View only", "Remove...", 360.f,
-        [peer, name, viewOnly, refresh](FLAlertLayer*, bool remove) {
-            auto* sm = SessionManager::get();
-            if (!remove) {
-                sm->setViewOnly(peer, !viewOnly);
+    // Kick / ban, shared by host and co-hosts.
+    auto kickBan = [peer, name, refresh] {
+        geode::createQuickPopup(("Kick or ban " + name + "?").c_str(),
+            "<cy>Kick</c>: they can join again.\n<cr>Ban</c>: never in this room again.", "Kick", "Ban",
+            [peer, refresh](FLAlertLayer*, bool ban) {
+                auto* sm = SessionManager::get();
+                if (sm->manage(ban ? session::ManageAction::Ban : session::ManageAction::Kick, peer)) {
+                    notify(ban ? "Player banned" : "Player removed", NotificationIcon::Info);
+                }
                 refresh();
+            },
+            true, true);
+    };
+    auto toggleViewOnly = [peer, refresh] {
+        auto* sm = SessionManager::get();
+        const bool viewOnly = sm->isViewOnly(peer);
+        sm->manage(viewOnly ? session::ManageAction::ViewOnlyOff : session::ManageAction::ViewOnlyOn, peer);
+        refresh();
+    };
+    const bool viewOnly = sm->isViewOnly(peer);
+    const bool spectator = sm->isSpectator(peer);
+    if (!host) {  // co-host: editing on/off, kick, ban
+        geode::createQuickPopup(("Manage " + name).c_str(),
+            std::string(viewOnly ? "<cy>Allow editing</c>: let them build again." : "<cy>View only</c>: they can watch but not edit.") +
+                "\n<cr>Kick / Ban</c>: remove them from the room.",
+            viewOnly ? "Allow editing" : "View only", "Kick / Ban", 360.f,
+            [toggleViewOnly, kickBan](FLAlertLayer*, bool remove) {
+                if (remove) kickBan();
+                else toggleViewOnly();
+            },
+            true, true);
+        return;
+    }
+    const bool coHost = sm->isCoHost(peer);
+    geode::createQuickPopup(("Manage " + name).c_str(),
+        std::string("<cy>Permissions</c>: editing on/off, co-host.\n<cr>Remove...</c>: undo their work, kick or ban."),
+        "Permissions", "Remove...", 360.f,
+        [peer, name, viewOnly, coHost, spectator, refresh, toggleViewOnly, kickBan](FLAlertLayer*, bool remove) {
+            if (!remove) {
+                if (spectator) {  // spectators never edit: only removing makes sense
+                    notify(name + " is a spectator - they only watch", NotificationIcon::Info);
+                    return;
+                }
+                geode::createQuickPopup(("Permissions: " + name).c_str(),
+                    std::string(viewOnly ? "<cy>Allow editing</c>: let them build again." : "<cy>View only</c>: they can watch but not edit.") +
+                        (coHost ? "\n<co>Remove co-host</c>: back to a normal player." : "\n<co>Make co-host</c>: they can turn editing off, kick and ban players."),
+                    viewOnly ? "Allow editing" : "View only", coHost ? "Remove co-host" : "Make co-host", 360.f,
+                    [peer, coHost, refresh, toggleViewOnly](FLAlertLayer*, bool co) {
+                        if (co) {
+                            SessionManager::get()->setCoHost(peer, !coHost);
+                            refresh();
+                        } else {
+                            toggleViewOnly();
+                        }
+                    },
+                    true, true);
                 return;
             }
             geode::createQuickPopup(("Remove " + name).c_str(),
                 "<co>Undo work</c>: delete every object they placed, for everyone.\n<cr>Kick / Ban</c>: remove them from the room.",
                 "Undo work", "Kick / Ban", 360.f,
-                [peer, name, refresh](FLAlertLayer*, bool kickBan) {
-                    if (!kickBan) {
-                        const auto n = SessionManager::get()->undoPlayer(peer);
-                        notify("Removed " + std::to_string(n) + " objects placed by " + name, NotificationIcon::Success);
-                        refresh();
+                [peer, name, refresh, kickBan](FLAlertLayer*, bool kb) {
+                    if (kb) {
+                        kickBan();
                         return;
                     }
-                    geode::createQuickPopup(("Kick or ban " + name + "?").c_str(),
-                        "<cy>Kick</c>: they can join again.\n<cr>Ban</c>: never in this room again.", "Kick", "Ban",
-                        [peer, refresh](FLAlertLayer*, bool ban) {
-                            auto* sm = SessionManager::get();
-                            if (ban ? sm->ban(peer) : sm->kick(peer)) notify(ban ? "Player banned" : "Player removed", NotificationIcon::Info);
-                            refresh();
-                        },
-                        true, true);
+                    const auto n = SessionManager::get()->undoPlayer(peer);
+                    notify("Removed " + std::to_string(n) + " objects placed by " + name, NotificationIcon::Success);
+                    refresh();
                 },
                 true, true);
         },

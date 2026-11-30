@@ -372,6 +372,8 @@ public:
                 if (auto it = m_objToId.find(only); it != m_objToId.end()) creator = it->second.peer();
             }
             nexlevel::mod::setSelectionCreator(creator);
+            // Shown to the others as "editing" outlines.
+            if (linked() && !m_paused) SessionManager::get()->setLocalSelection(selectedIds(selected, single));
         }
         // Following another player's view: the camera stays on them until you touch the editor.
         if (auto follow = SessionManager::get()->following(); follow && linked() && !m_paused) {
@@ -391,6 +393,22 @@ public:
     }
 
     void detach() { SessionManager::get()->detachEditor(this); }
+
+    std::vector<nls::NetId> selectedIds(CCArray* selected, GameObject* single, std::size_t max = nexlevel::session::kMaxSelection) {
+        std::vector<nls::NetId> ids;
+        auto add = [&](GameObject* o) {
+            if (ids.size() >= max) return;
+            if (auto it = m_objToId.find(o); it != m_objToId.end()) ids.push_back(it->second);
+        };
+        if (single) add(single);
+        forEachObject(selected, [&](GameObject* o) { if (o != single) add(o); });
+        return ids;
+    }
+    std::optional<CCRect> rectOf(nls::NetId id) {
+        auto it = m_idToObj.find(id);
+        if (it == m_idToObj.end() || !it->second || !it->second->getParent()) return std::nullopt;
+        return it->second->getObjectRect();
+    }
 
     // Safety net for edits made by paths no hook sees (some tools, triggers' settings screens,
     // other mods): a few objects per frame are re-read and compared, and after each full pass
@@ -848,6 +866,16 @@ EditorTracker* g_tracker = nullptr;
 namespace nexlevel::mod {
 // The local player is in the middle of an edit (touch/click held, swipe, Shift building).
 bool editorInUse() { return editorBusy(EditorUI::get()); }
+
+std::optional<cocos2d::CCRect> objectRectOf(sync::NetId id) {
+    if (!g_tracker || !SessionManager::get()->isAttached(g_tracker)) return std::nullopt;
+    return g_tracker->rectOf(id);
+}
+std::vector<sync::NetId> selectedNetIds() {
+    auto* ui = EditorUI::get();
+    if (!g_tracker || !ui || !SessionManager::get()->isAttached(g_tracker)) return {};
+    return g_tracker->selectedIds(ui->getSelectedObjects(), ui->m_selectedObject, session::kMaxLockBatch);
+}
 } // namespace nexlevel::mod
 
 class $modify(NLEditorUI, EditorUI) {

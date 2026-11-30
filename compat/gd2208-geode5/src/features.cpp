@@ -307,7 +307,8 @@ void SessionManager::featuresTick() {
     // Public listing on the relay (host), refreshed every few seconds with the player count.
     if (m_host && m_visibility != Visibility::Hidden && nowT - m_lastListing > std::chrono::seconds(5)) {
         m_lastListing = nowT;
-        std::string level = m_roomLevel ? std::string(m_roomLevel->m_levelName) : std::string("Level");
+        std::string level = roomName();
+        if (level.empty()) level = m_roomLevel ? std::string(m_roomLevel->m_levelName) : std::string("Level");
         const auto others = static_cast<std::uint8_t>(std::min<std::size_t>(playerCount(), 255));
         m_host->setPublicListing(relay::encodeListing(true, static_cast<std::uint8_t>(others + 1),
                                                       static_cast<std::uint8_t>(maxPlayers() + 1), m_host->roomKey(),
@@ -344,7 +345,8 @@ void SessionManager::featuresTick() {
         const bool viewOnly = isViewOnly(*self);
         if (viewOnly != m_wasViewOnly) {
             m_wasViewOnly = viewOnly;
-            notify(viewOnly ? "The host turned off editing for you - you can still watch" : "You can edit again",
+            if (selfSpectator()) notify("Watching as a spectator", NotificationIcon::Info);
+            else notify(viewOnly ? "The host turned off editing for you - you can still watch" : "You can edit again",
                    viewOnly ? NotificationIcon::Warning : NotificationIcon::Success);
         }
     }

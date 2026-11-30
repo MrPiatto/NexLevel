@@ -35,17 +35,23 @@ enum class MsgType : std::uint16_t {
     Chat = 22,            // client -> host: a chat line; host -> others: who said it + the line
     Marker = 23,          // either way: "look here" at a level position (relayed by the host)
     Alert = 24,           // either way: a risky action someone did (mass delete, copy attempt...), shown to everyone
+    Selection = 25,       // either way: the objects a player has selected right now (relayed by the host)
+    Manage = 26,          // co-host -> host: kick / ban / view-only a player
+    LockRequest = 27,     // client -> host: lock or unlock objects
+    Locks = 28,           // host -> all: objects locked or unlocked, and by whom
      // host -> joining client: SnapshotChunk, compressed (u32 raw size + LZ block)
     Sealed = 20,       // encrypted envelope around any of the above (see crypto/secure_channel.hpp)
 };
 
 enum class RefuseReason : std::uint8_t { WrongGameVersion = 1, SessionFull = 2, BadHello = 3, WrongRoomCode = 4, Banned = 5 };
 
+enum class PeerRole : std::uint8_t { Player = 0, CoHost = 1, Spectator = 2 };
 struct PeerInfo {
     sync::PeerId id = 0;
     std::string name;
     std::uint32_t accountId = 0;  // GD account (for the profile button); self-reported, 0 = none
     bool viewOnly = false;        // the host turned off editing for this player
+    PeerRole role = PeerRole::Player;
     bool operator==(const PeerInfo&) const = default;
 };
 struct Roster {
@@ -60,6 +66,7 @@ struct Hello {
     std::string displayName;
     std::array<std::uint8_t, 32> publicKey{};  // client's X25519 key for this connection
     std::uint32_t accountId = 0;
+    bool spectator = false;  // only watching: never edits, not counted in max players
 };
 struct Secure {
     std::array<std::uint8_t, 32> publicKey{};  // host's X25519 key for this connection
@@ -105,6 +112,37 @@ struct Alert {
 struct OpTally {
     std::uint32_t created = 0, deleted = 0, edited = 0;
 };
+// Objects a player has selected (at most kMaxSelection; more is sent as the first ones).
+inline constexpr std::size_t kMaxSelection = 64;
+struct Selection {
+    sync::PeerId peer = 0;  // filled in by the host
+    std::vector<sync::NetId> ids;
+};
+// A co-host asks the host to act on a player.
+enum class ManageAction : std::uint8_t { Kick = 1, Ban = 2, ViewOnlyOn = 3, ViewOnlyOff = 4 };
+struct ManageRequest {
+    ManageAction action = ManageAction::Kick;
+    sync::PeerId target = 0;
+};
+// Locked objects can be changed or deleted only by the player who locked them (and the host).
+inline constexpr std::size_t kMaxLockBatch = 512;
+struct LockChange {
+    sync::PeerId owner = 0;  // who locked (lock) or unlocked them; filled in by the host
+    bool lock = true;
+    std::vector<sync::NetId> ids;
+};
+// One sequenced op, as the room's timeline sees it (not sent on the wire).
+struct TimelineOp {
+    sync::PeerId author = 0;
+    std::uint8_t kind = 0;  // sync::OpKind
+    sync::NetId target;
+    bool hasPos = false;
+    float x = 0, y = 0;
+};
+// Appends one sequenced op to a timelapse buffer (position read from keys 2/3 when present).
+// The buffer is capped (kMaxTimeline); older entries are dropped first.
+inline constexpr std::size_t kMaxTimeline = 200000;
+void recordTimeline(std::vector<TimelineOp>& out, const sync::Op& op);
 struct Rejected {
     std::uint32_t clientSeq = 0;
     std::uint8_t reason = 0;
@@ -114,6 +152,8 @@ struct Rejected {
 struct Presence {
     sync::PeerId peer = 0;  // ignored in PresenceUpdate (the host fills it from the connection)
     float x = 0, y = 0, zoom = 1;
+    bool cursor = false;  // the mouse pointer is over the level, at (cx, cy)
+    float cx = 0, cy = 0;
     bool operator==(const Presence&) const = default;
 };
 bool validPresence(const Presence& p) noexcept;
@@ -188,6 +228,12 @@ std::vector<std::uint8_t> encode(const Marker& m);
 std::optional<Marker> decodeMarker(std::span<const std::uint8_t> p);
 std::optional<ChatMessage> decodeChat(std::span<const std::uint8_t> p);
 std::vector<std::uint8_t> encode(const Alert& m);
+std::vector<std::uint8_t> encode(const Selection& m);
+std::optional<Selection> decodeSelection(std::span<const std::uint8_t> p);
+std::vector<std::uint8_t> encode(const ManageRequest& m);
+std::optional<ManageRequest> decodeManage(std::span<const std::uint8_t> p);
+std::vector<std::uint8_t> encode(const LockChange& m);
+std::optional<LockChange> decodeLockChange(std::span<const std::uint8_t> p);
 std::optional<Alert> decodeAlert(std::span<const std::uint8_t> p);
 // Chat text as shown: printable characters only, trimmed, at most kMaxChatLen.
 std::string cleanChatText(std::string_view text);

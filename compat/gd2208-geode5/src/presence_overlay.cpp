@@ -5,6 +5,7 @@
 
 #include "session_manager.hpp"
 #include "ui_common.hpp"
+#include "ui_kit.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -59,7 +60,125 @@ public:
         this->addChild(m_frameLayer, 1);
         m_draw = CCDrawNode::create();
         m_frameLayer->addChild(m_draw);
+        m_collabLayer = CCNode::create();
+        this->addChild(m_collabLayer, 2);
+        m_collabDraw = CCDrawNode::create();
+        m_collabLayer->addChild(m_collabDraw, 0);
         return true;
+    }
+
+    // Others' selections ("editing" outlines), object locks and mouse pointers.
+    void redrawCollab(float myZoom, bool showCursors) {
+        auto* sm = SessionManager::get();
+        m_collabDraw->clear();
+        const auto win = CCDirector::sharedDirector()->getWinSize();
+        // What this player can see, in level coordinates (generous margin).
+        CCRect view;
+        if (auto* parent = this->getParent()) {
+            auto a = this->convertToNodeSpace(CCPoint{-60.f, -60.f});
+            auto b = this->convertToNodeSpace(CCPoint{win.width + 60.f, win.height + 60.f});
+            view = CCRect(std::min(a.x, b.x), std::min(a.y, b.y), std::abs(b.x - a.x), std::abs(b.y - a.y));
+            (void)parent;
+        }
+        const float px = 1.f / myZoom;
+        auto rgba = [](ccColor3B c, float a) { return ccColor4F{c.r / 255.f, c.g / 255.f, c.b / 255.f, a}; };
+        auto drawRect = [&](const CCRect& r, ccColor4F fill, ccColor4F line, float width) {
+            CCPoint v[4] = {{r.getMinX(), r.getMinY()}, {r.getMaxX(), r.getMinY()}, {r.getMaxX(), r.getMaxY()}, {r.getMinX(), r.getMaxY()}};
+            m_collabDraw->drawPolygon(v, 4, fill, width, line);
+        };
+
+        // Selections: an outline in the player's colour, their name over the first object.
+        std::map<sync::PeerId, bool> labelled;
+        for (const auto& [peer, ids] : sm->selections()) {
+            const auto c = colorFor(peer);
+            std::optional<CCRect> first;
+            for (auto id : ids) {
+                auto r = objectRectOf(id);
+                if (!r || !view.intersectsRect(*r)) continue;
+                const CCRect grown(r->origin.x - 1.5f * px, r->origin.y - 1.5f * px, r->size.width + 3.f * px, r->size.height + 3.f * px);
+                drawRect(grown, rgba(c, .10f), rgba(c, .95f), 1.f * px);
+                if (!first) first = grown;
+            }
+            if (!first) continue;
+            labelled[peer] = true;
+            auto*& label = m_editLabels[peer];
+            if (!label) {
+                label = CCLabelBMFont::create((sm->peerName(peer) + " editing").c_str(), "bigFont.fnt");
+                label->setAnchorPoint({0.f, 0.f});
+                label->setColor(c);
+                m_collabLayer->addChild(label, 2);
+            }
+            label->setVisible(true);
+            label->setScale(.26f * px);
+            label->setPosition({first->getMinX(), first->getMaxY() + 1.f * px});
+        }
+        for (auto& [peer, label] : m_editLabels) {
+            if (!labelled.contains(peer)) label->setVisible(false);
+        }
+
+        // Locks: a dimmed box in the owner's colour and a padlock (only on screen, at most 120).
+        std::size_t lockShown = 0;
+        const auto self = sm->selfId();
+        for (const auto& [id, owner] : sm->locksList()) {
+            if (lockShown >= 120) break;
+            auto r = objectRectOf(id);
+            if (!r || !view.intersectsRect(*r)) continue;
+            const auto c = colorFor(owner);
+            const bool mine = self && owner == *self;
+            drawRect(*r, rgba(c, mine ? .08f : .22f), rgba(c, .7f), .7f * px);
+            if (lockShown >= m_lockIcons.size()) {
+                auto* icon = kit::icon("lock", 8.f, {255, 255, 255});
+                if (!icon) break;
+                m_collabLayer->addChild(icon, 3);
+                m_lockIcons.push_back(icon);
+            }
+            auto* icon = m_lockIcons[lockShown++];
+            icon->setVisible(true);
+            icon->setColor(c);
+            if (icon->getContentSize().width > 0.f) icon->setScale(7.f * px / icon->getContentSize().width);
+            icon->setPosition({r->getMaxX(), r->getMaxY()});
+        }
+        for (std::size_t i = lockShown; i < m_lockIcons.size(); ++i) m_lockIcons[i]->setVisible(false);
+
+        // Mouse pointers: a small arrow in the player's colour with their name.
+        std::map<sync::PeerId, bool> pointed;
+        if (showCursors) {
+            const auto& trails = sm->playTrails();
+            const auto now = std::chrono::steady_clock::now();
+            for (const auto& p : sm->presences()) {
+                if (!p.cursor) continue;
+                if (auto t = trails.find(p.peer); t != trails.end() && t->second.last.playing() &&
+                                                  now - t->second.updated < std::chrono::milliseconds(1500)) {
+                    continue;
+                }
+                auto& s = m_cursorShown[p.peer];
+                if (!s.init) s = {p.cx, p.cy, 1.f, true};
+                s.x += (p.cx - s.x) * .4f;
+                s.y += (p.cy - s.y) * .4f;
+                if (!view.containsPoint({s.x, s.y})) continue;
+                pointed[p.peer] = true;
+                const auto c = colorFor(p.peer);
+                const float k = 12.f * px;
+                CCPoint arrow[4] = {{s.x, s.y}, {s.x + .30f * k, s.y - 1.f * k}, {s.x + .48f * k, s.y - .58f * k}, {s.x + .9f * k, s.y - .52f * k}};
+                m_collabDraw->drawPolygon(arrow, 4, rgba(c, 1.f), .9f * px, ccColor4F{0.f, 0.f, 0.f, .85f});
+                auto*& label = m_cursorLabels[p.peer];
+                if (!label) {
+                    label = CCLabelBMFont::create(sm->peerName(p.peer).c_str(), "bigFont.fnt");
+                    label->setAnchorPoint({0.f, 1.f});
+                    label->setColor(c);
+                    m_collabLayer->addChild(label, 4);
+                }
+                label->setVisible(true);
+                label->setScale(.26f * px);
+                label->setPosition({s.x + .8f * k, s.y - .9f * k});
+            }
+        }
+        for (auto it = m_cursorLabels.begin(); it != m_cursorLabels.end(); ++it) {
+            if (!pointed.contains(it->first)) it->second->setVisible(false);
+        }
+        for (auto it = m_cursorShown.begin(); it != m_cursorShown.end();) {
+            it = pointed.contains(it->first) ? std::next(it) : m_cursorShown.erase(it);
+        }
     }
 
     void showFrames(bool on) { m_frameLayer->setVisible(on); }
@@ -227,6 +346,12 @@ private:
     CCNode* m_frameLayer = nullptr;
     std::map<sync::PeerId, TrailView> m_trails;
     CCDrawNode* m_draw = nullptr;
+    CCNode* m_collabLayer = nullptr;
+    CCDrawNode* m_collabDraw = nullptr;
+    std::map<sync::PeerId, CCLabelBMFont*> m_editLabels;
+    std::map<sync::PeerId, CCLabelBMFont*> m_cursorLabels;
+    std::map<sync::PeerId, Shown> m_cursorShown;
+    std::vector<CCSprite*> m_lockIcons;
     std::map<sync::PeerId, CCLabelBMFont*> m_labels;
     std::map<sync::PeerId, Shown> m_shown;
 };
@@ -292,7 +417,15 @@ void updatePresence(LevelEditorLayer* layer, bool paused, bool linked) {
     if (!paused) {
         const auto win = CCDirector::sharedDirector()->getWinSize();
         auto centre = objectLayer->convertToNodeSpace(CCPoint{win.width / 2.f, win.height / 2.f});
-        sm->setLocalPresence(centre.x, centre.y, zoom);
+        // The mouse pointer, while it is over the level (not over the editor's bottom toolbar).
+        std::optional<std::pair<float, float>> cursor;
+        const auto mouse = geode::cocos::getMousePos();
+        const float toolbar = layer->m_editorUI ? layer->m_editorUI->m_toolbarHeight : 0.f;
+        if (mouse.x >= 0.f && mouse.y > toolbar && mouse.x <= win.width && mouse.y <= win.height) {
+            auto at = objectLayer->convertToNodeSpace(mouse);
+            cursor = std::pair{at.x, at.y};
+        }
+        sm->setLocalPresence(centre.x, centre.y, zoom, cursor);
     }
     if (!overlay) {
         overlay = PresenceOverlay::create();
@@ -309,6 +442,7 @@ void updatePresence(LevelEditorLayer* layer, bool paused, bool linked) {
     overlay->showFrames(showFrames);
     overlay->showTrails(showTrails);
     if (showFrames) overlay->redraw(z);
+    overlay->redrawCollab(z, Mod::get()->getSettingValue<bool>("show-cursors"));
     overlay->redrawPlaytests(z);  // keeps trails complete even while hidden
 }
 

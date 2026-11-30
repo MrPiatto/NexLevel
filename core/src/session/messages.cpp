@@ -1,3 +1,4 @@
+#include <cmath>
 #include <nexlevel/core/session/messages.hpp>
 
 #include <nexlevel/core/compress.hpp>
@@ -35,11 +36,12 @@ std::vector<std::uint8_t> encode(const Hello& m) {
     w.str(m.displayName.substr(0, kMaxDisplayName));
     w.bytes(m.publicKey);
     w.u32(m.accountId);
+    w.u8(m.spectator ? 1 : 0);
     return w.take();
 }
 bool validPresence(const Presence& p) noexcept {
     auto ok = [](float v, float lim) { return v == v && v > -lim && v < lim; };  // v == v: not NaN
-    return ok(p.x, 1e7f) && ok(p.y, 1e7f) && p.zoom > 0.01f && p.zoom < 100.f;
+    return ok(p.x, 1e7f) && ok(p.y, 1e7f) && p.zoom > 0.01f && p.zoom < 100.f && (!p.cursor || (ok(p.cx, 1e7f) && ok(p.cy, 1e7f)));
 }
 std::vector<std::uint8_t> encode(const Presence& m) {
     ByteWriter w;
@@ -47,6 +49,9 @@ std::vector<std::uint8_t> encode(const Presence& m) {
     w.f32(m.x);
     w.f32(m.y);
     w.f32(m.zoom);
+    w.u8(m.cursor ? 1 : 0);
+    w.f32(m.cursor ? m.cx : 0.f);
+    w.f32(m.cursor ? m.cy : 0.f);
     return w.take();
 }
 std::vector<std::uint8_t> encode(const Secure& m) {
@@ -89,6 +94,7 @@ std::vector<std::uint8_t> encode(const Roster& m) {
         w.str(p.name.substr(0, kMaxDisplayName));
         w.u32(p.accountId);
         w.u8(p.viewOnly ? 1 : 0);
+        w.u8(static_cast<std::uint8_t>(p.role));
     }
     return w.take();
 }
@@ -177,7 +183,8 @@ std::optional<Hello> decodeHello(std::span<const std::uint8_t> p) {
     m.displayName = r.str(kMaxDisplayName);
     auto pk = r.bytes(32);
     m.accountId = r.u32();
-    if (!r.atEnd()) return std::nullopt;
+    m.spectator = r.u8() != 0;
+    if (!r.ok() || !r.atEnd()) return std::nullopt;
     std::copy(pk.begin(), pk.end(), m.publicKey.begin());
     return m;
 }
@@ -275,7 +282,10 @@ std::optional<Presence> decodePresence(std::span<const std::uint8_t> p) {
     m.x = r.f32();
     m.y = r.f32();
     m.zoom = r.f32();
-    if (!r.atEnd() || !validPresence(m)) return std::nullopt;
+    m.cursor = r.u8() != 0;
+    m.cx = r.f32();
+    m.cy = r.f32();
+    if (!r.ok() || !r.atEnd() || !validPresence(m)) return std::nullopt;
     return m;
 }
 std::optional<Secure> decodeSecure(std::span<const std::uint8_t> p) {
@@ -404,6 +414,64 @@ std::optional<Alert> decodeAlert(std::span<const std::uint8_t> p) {
     m.kind = static_cast<AlertKind>(kind);
     return m;
 }
+namespace {
+void putIds(ByteWriter& w, const std::vector<sync::NetId>& ids, std::size_t max) {
+    const auto n = std::min(ids.size(), max);
+    w.u16(static_cast<std::uint16_t>(n));
+    for (std::size_t i = 0; i < n; ++i) w.u64(ids[i].value);
+}
+bool getIds(ByteReader& r, std::vector<sync::NetId>& ids, std::size_t max) {
+    const auto n = r.u16();
+    if (!r.ok() || n > max) return false;
+    ids.reserve(n);
+    for (std::uint16_t i = 0; i < n; ++i) ids.push_back(sync::NetId{r.u64()});
+    return r.ok();
+}
+} // namespace
+std::vector<std::uint8_t> encode(const Selection& m) {
+    ByteWriter w;
+    w.u16(m.peer);
+    putIds(w, m.ids, kMaxSelection);
+    return w.take();
+}
+std::optional<Selection> decodeSelection(std::span<const std::uint8_t> p) {
+    ByteReader r(p);
+    Selection m;
+    m.peer = r.u16();
+    if (!getIds(r, m.ids, kMaxSelection) || !r.atEnd()) return std::nullopt;
+    return m;
+}
+std::vector<std::uint8_t> encode(const ManageRequest& m) {
+    ByteWriter w;
+    w.u8(static_cast<std::uint8_t>(m.action));
+    w.u16(m.target);
+    return w.take();
+}
+std::optional<ManageRequest> decodeManage(std::span<const std::uint8_t> p) {
+    ByteReader r(p);
+    ManageRequest m;
+    const auto a = r.u8();
+    m.target = r.u16();
+    if (!r.ok() || !r.atEnd() || a < 1 || a > 4) return std::nullopt;
+    m.action = static_cast<ManageAction>(a);
+    return m;
+}
+std::vector<std::uint8_t> encode(const LockChange& m) {
+    ByteWriter w;
+    w.u16(m.owner);
+    w.u8(m.lock ? 1 : 0);
+    putIds(w, m.ids, kMaxLockBatch);
+    return w.take();
+}
+std::optional<LockChange> decodeLockChange(std::span<const std::uint8_t> p) {
+    ByteReader r(p);
+    LockChange m;
+    m.owner = r.u16();
+    const auto l = r.u8();
+    if (!r.ok() || l > 1 || !getIds(r, m.ids, kMaxLockBatch) || !r.atEnd()) return std::nullopt;
+    m.lock = l == 1;
+    return m;
+}
 std::optional<Roster> decodeRoster(std::span<const std::uint8_t> p) {
     ByteReader r(p);
     Roster m;
@@ -415,7 +483,9 @@ std::optional<Roster> decodeRoster(std::span<const std::uint8_t> p) {
         pi.name = r.str(kMaxDisplayName);
         pi.accountId = r.u32();
         pi.viewOnly = r.u8() != 0;
-        if (!r.ok()) return std::nullopt;
+        const auto role = r.u8();
+        if (!r.ok() || role > 2) return std::nullopt;
+        pi.role = static_cast<PeerRole>(role);
         m.peers.push_back(std::move(pi));
     }
     if (!r.atEnd()) return std::nullopt;
@@ -428,4 +498,20 @@ std::optional<sync::Op> decodeOpMsg(std::span<const std::uint8_t> p) {
     return op;
 }
 
+
+void recordTimeline(std::vector<TimelineOp>& out, const sync::Op& op) {
+    TimelineOp t;
+    t.author = op.author;
+    t.kind = static_cast<std::uint8_t>(op.kind);
+    t.target = op.target;
+    auto num = [&](int key, float& v) {
+        auto it = op.props.find(key);
+        if (it == op.props.end()) return false;
+        try { v = std::stof(it->second); } catch (...) { return false; }
+        return std::isfinite(v);
+    };
+    t.hasPos = num(2, t.x) && num(3, t.y);
+    if (out.size() >= kMaxTimeline) out.erase(out.begin(), out.begin() + kMaxTimeline / 4);
+    out.push_back(t);
+}
 } // namespace nexlevel::session
