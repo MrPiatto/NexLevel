@@ -24,6 +24,14 @@ namespace nexlevel::mod {
 
 inline constexpr std::uint16_t kDefaultPort = 47777;
 
+// The v1.0.8 collaboration features (mouse pointers, "editing" outlines, locks, co-hosts, spectators,
+// room name, timelapse) are only in the GD 2.2091 build; the GD 2.2081 build stays as it was.
+#if NEXLEVEL_TARGET == 3
+inline constexpr bool kCollabFeatures = true;
+#else
+inline constexpr bool kCollabFeatures = false;
+#endif
+
 enum class Role { None, Host, Client };
 
 // Implemented by the editor adapter of the active editor.

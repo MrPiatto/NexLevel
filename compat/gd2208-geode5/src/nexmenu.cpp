@@ -258,15 +258,15 @@ void NexMenu::buildRoom() {
         addButton(kit::button("Paste", {60.f, 22.f}, kit::Style::Secondary, this, menu_selector(NexMenu::onPaste), 8.f), 286.f, 100.f);
         addButton(kit::button("Join", {100.f, 22.f}, kit::Style::Primary, this, menu_selector(NexMenu::onJoin), 9.f), 380.f, 100.f);
         // Join only to watch: no player slot, never edits.
-        addText("Join as spectator", 8.f, 252.f, 76.f, kit::kText, 1);
-        addText("Watch only, doesn't take a slot", 6.f, 252.f, 66.f, kit::kMuted);
-        {
+        if (kCollabFeatures) {
+            addText("Join as spectator", 8.f, 252.f, 76.f, kit::kText, 1);
+            addText("Watch only, doesn't take a slot", 6.f, 252.f, 66.f, kit::kMuted);
             auto* spec = CCMenuItemSpriteExtra::create(kit::Toggle::create(SessionManager::joinAsSpectator()), this,
                                                        menu_selector(NexMenu::onToggleSpectator));
             addButton(spec, 416.f, 72.f);
         }
-        if (m_fromEditor) addText("Joining replaces the level open in your editor", 6.8f, 238.f + 103.f, 48.f, kit::kDanger, 0, {.5f, .5f});
-        else addText("Opens the room in a new level - your levels are safe", 6.8f, 238.f + 103.f, 48.f, kit::kGood, 0, {.5f, .5f});
+        if (m_fromEditor) addText("Joining replaces the level open in your editor", 6.8f, 238.f + 103.f, kCollabFeatures ? 48.f : 66.f, kit::kDanger, 0, {.5f, .5f});
+        else addText("Opens the room in a new level - your levels are safe", 6.8f, 238.f + 103.f, kCollabFeatures ? 48.f : 66.f, kit::kGood, 0, {.5f, .5f});
         if (m_fromEditor) {
             addText("Everyone needs the same Geometry Dash version", 7.f, W / 2.f, 12.f, kit::kMuted, 0, {.5f, .5f});
         } else {
@@ -281,6 +281,7 @@ void NexMenu::buildRoom() {
     if (host) {
         addText("ROOM CODE", 7.f, 32.f, kContentTop - 16.f, kit::kMuted, 1);
         // Name shown in the room list (empty = the level's name).
+        if (kCollabFeatures) {
         addText("NAME", 6.5f, 196.f, kContentTop - 16.f, kit::kMuted, 1);
         add(kit::card({118.f, 16.f}, 6.f, kit::rgba(12, 14, 30, 1.f), kit::rgba(kit::kTeal, .4f), .6f), 286.f, kContentTop - 16.f);
         m_roomNameInput = TextInput::create(140.f, "Level name", "chatFont.fnt");
@@ -292,6 +293,7 @@ void NexMenu::buildRoom() {
         m_roomNameInput->setCallback([](std::string const& text) { SessionManager::get()->setRoomName(text); });
         m_roomNameInput->setScale(.8f);
         add(m_roomNameInput, 286.f, kContentTop - 16.f);
+        }
         m_codeText = addText("Preparing...", 19.f, 32.f, kContentTop - 37.f, kit::kText, 1);
         m_onlineText = addText("", 7.5f, 32.f, kContentTop - 59.f, kit::kMuted);
         addButton(kit::button("Copy", {84.f, 26.f}, kit::Style::Primary, this, menu_selector(NexMenu::onCopy), 9.5f),
@@ -701,7 +703,7 @@ void NexMenu::buildHistory() {
     if (!sm->inSession()) {
         addText("No room yet", 12.f, W / 2.f, 140.f, kit::kText, 1, {.5f, .5f});
         addText("Who placed, deleted and edited what shows up here.", 8.f, W / 2.f, 122.f, kit::kMuted, 0, {.5f, .5f});
-        if (!sm->timeline().empty()) {  // the last session can still be replayed
+        if (kCollabFeatures && !sm->timeline().empty()) {  // the last session can still be replayed
             addButton(kit::button("Last session's timelapse", {150.f, 24.f}, kit::Style::Secondary, this, menu_selector(NexMenu::onTimelapse), 8.f),
                       W / 2.f, 88.f);
         }
@@ -712,7 +714,7 @@ void NexMenu::buildHistory() {
     const float listX = 16.f + listW / 2.f;
     add(kit::card({listW, 176.f}, 10.f, kit::rgba(30, 34, 66, .85f), kit::rgba(kit::kViolet, .3f), .8f), listX, kContentTop - 92.f);
     addText("HISTORY", 7.f, 26.f, kContentTop - 12.f, kit::kMuted, 1);
-    addButton(kit::button("Timelapse", {62.f, 15.f}, kit::Style::Ghost, this, menu_selector(NexMenu::onTimelapse), 6.5f),
+    if (kCollabFeatures) addButton(kit::button("Timelapse", {62.f, 15.f}, kit::Style::Ghost, this, menu_selector(NexMenu::onTimelapse), 6.5f),
               16.f + listW - 40.f, kContentTop - 12.f);
     const auto& log = sm->history();
     if (log.empty()) addText("Nothing changed yet", 8.f, listX, kContentTop - 92.f, kit::kMuted, 0, {.5f, .5f});
@@ -945,10 +947,16 @@ void NexMenu::onManage(CCObject* sender) {
     }
     const bool coHost = sm->isCoHost(peer);
     geode::createQuickPopup(("Manage " + name).c_str(),
-        std::string("<cy>Permissions</c>: editing on/off, co-host.\n<cr>Remove...</c>: undo their work, kick or ban."),
-        "Permissions", "Remove...", 360.f,
+        kCollabFeatures ? std::string("<cy>Permissions</c>: editing on/off, co-host.\n<cr>Remove...</c>: undo their work, kick or ban.")
+                        : std::string(viewOnly ? "<cy>Allow editing</c>: let them build again." : "<cy>View only</c>: they can watch but not edit.") +
+                              "\n<cr>Remove...</c>: undo their work, kick or ban.",
+        kCollabFeatures ? "Permissions" : (viewOnly ? "Allow editing" : "View only"), "Remove...", 360.f,
         [peer, name, viewOnly, coHost, spectator, refresh, toggleViewOnly, kickBan](FLAlertLayer*, bool remove) {
             if (!remove) {
+                if (!kCollabFeatures) {  // GD 2.2081 build: no co-hosts, just editing on/off
+                    toggleViewOnly();
+                    return;
+                }
                 if (spectator) {  // spectators never edit: only removing makes sense
                     notify(name + " is a spectator - they only watch", NotificationIcon::Info);
                     return;

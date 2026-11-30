@@ -21,7 +21,7 @@ namespace {
 
 constexpr float kTabW = 84.f, kTabH = 13.f;
 constexpr GLubyte kFaded = 90;  // tab opacity while the mouse is elsewhere
-constexpr float kPanelW = 390.f, kPanelH = 34.f;
+constexpr float kPanelW = kCollabFeatures ? 390.f : 330.f, kPanelH = 34.f;
 
 // True if any popup (NexLevel's or GD's) is open over the editor.
 bool popupOpen() {
@@ -191,7 +191,8 @@ private:
         m_statusLabel = kit::text(statusText(), 7.f, sm->inSession() ? kit::kText : kit::kMuted, 1);
         m_statusLabel->setAnchorPoint({0.f, .5f});
         m_statusLabel->setPosition({-kPanelW / 2.f + 10.f, 0.f});
-        if (m_statusLabel->getContentSize().width > 90.f) m_statusLabel->setScale(90.f / m_statusLabel->getContentSize().width);
+        const float maxW = kCollabFeatures ? 90.f : 120.f;  // the Lock button needs the room
+        if (m_statusLabel->getContentSize().width > maxW) m_statusLabel->setScale(maxW / m_statusLabel->getContentSize().width);
         m_panel->addChild(m_statusLabel);
         auto* menu = CCMenu::create();
         menu->setPosition({0.f, 0.f});
@@ -202,7 +203,7 @@ private:
             addPanelButton(menu, "Host", kit::Style::Primary, menu_selector(EditorBar::onMenu), right);
             return;
         }
-        if (auto self = sm->selfId(); self && !sm->isViewOnly(*self)) {
+        if (auto self = sm->selfId(); kCollabFeatures && self && !sm->isViewOnly(*self)) {
             addPanelButton(menu, "Lock", kit::Style::Ghost, menu_selector(EditorBar::onLock), right - 232.f);
         }
         addPanelButton(menu, "Look here", kit::Style::Secondary, menu_selector(EditorBar::onLookHere), right - 174.f);

@@ -77,12 +77,6 @@
 			"name": "Show playtests",
 			"description": "When someone playtests, watch their icon play in your editor and see the trail they leave, in their colour.",
 			"default": true
-		},
-		"show-cursors": {
-			"type": "bool",
-			"name": "Show mouse pointers",
-			"description": "See where the other players' mouse is, with their name.",
-			"default": true
 		}
 	},
 	"resources": {

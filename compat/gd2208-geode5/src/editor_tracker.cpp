@@ -373,7 +373,7 @@ public:
             }
             nexlevel::mod::setSelectionCreator(creator);
             // Shown to the others as "editing" outlines.
-            if (linked() && !m_paused) SessionManager::get()->setLocalSelection(selectedIds(selected, single));
+            if (nexlevel::mod::kCollabFeatures && linked() && !m_paused) SessionManager::get()->setLocalSelection(selectedIds(selected, single));
         }
         // Following another player's view: the camera stays on them until you touch the editor.
         if (auto follow = SessionManager::get()->following(); follow && linked() && !m_paused) {

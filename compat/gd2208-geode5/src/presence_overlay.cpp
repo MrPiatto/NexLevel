@@ -421,7 +421,7 @@ void updatePresence(LevelEditorLayer* layer, bool paused, bool linked) {
         std::optional<std::pair<float, float>> cursor;
         const auto mouse = geode::cocos::getMousePos();
         const float toolbar = layer->m_editorUI ? layer->m_editorUI->m_toolbarHeight : 0.f;
-        if (mouse.x >= 0.f && mouse.y > toolbar && mouse.x <= win.width && mouse.y <= win.height) {
+        if (kCollabFeatures && mouse.x >= 0.f && mouse.y > toolbar && mouse.x <= win.width && mouse.y <= win.height) {
             auto at = objectLayer->convertToNodeSpace(mouse);
             cursor = std::pair{at.x, at.y};
         }
@@ -442,7 +442,7 @@ void updatePresence(LevelEditorLayer* layer, bool paused, bool linked) {
     overlay->showFrames(showFrames);
     overlay->showTrails(showTrails);
     if (showFrames) overlay->redraw(z);
-    overlay->redrawCollab(z, Mod::get()->getSettingValue<bool>("show-cursors"));
+    if constexpr (kCollabFeatures) overlay->redrawCollab(z, Mod::get()->getSettingValue<bool>("show-cursors"));
     overlay->redrawPlaytests(z);  // keeps trails complete even while hidden
 }
 

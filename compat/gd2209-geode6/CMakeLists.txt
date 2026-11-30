@@ -1,6 +1,7 @@
 cmake_minimum_required(VERSION 3.21)
 # NexLevel build for GD 2.2091 (Geode v6). The code, resources, texts and settings are the ones of
-# compat/gd2208-geode5 (one source for both games); only the Geode/GD versions differ. At configure
+# compat/gd2208-geode5 (one source for both games); the Geode/GD versions differ, and this build
+# also has the v1.0.8 collaboration features (kCollabFeatures, with its own texts/ and settings). At configure
 # time this folder gets a copy of them, with mod.json rewritten for Geode v6 / GD 2.2091.
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -22,10 +23,19 @@ set(NEXLEVEL_GD_VERSION "2.2091")
 file(READ ${NEXLEVEL_MOD}/mod.json NEXLEVEL_MOD_JSON)
 string(REGEX REPLACE "\"geode\": \"[^\"]*\"" "\"geode\": \"${NEXLEVEL_GEODE_VERSION}\"" NEXLEVEL_MOD_JSON "${NEXLEVEL_MOD_JSON}")
 string(REGEX REPLACE "\"win\": \"[^\"]*\"" "\"win\": \"${NEXLEVEL_GD_VERSION}\"" NEXLEVEL_MOD_JSON "${NEXLEVEL_MOD_JSON}")
+# Settings only this build has (its features are not in the GD 2.2081 build).
+string(REPLACE "\"settings\": {" "\"settings\": {
+		\"show-cursors\": {
+			\"type\": \"bool\",
+			\"name\": \"Show mouse pointers\",
+			\"description\": \"See where the other players' mouse is, with their name.\",
+			\"default\": true
+		}," NEXLEVEL_MOD_JSON "${NEXLEVEL_MOD_JSON}")
 file(WRITE ${CMAKE_CURRENT_SOURCE_DIR}/mod.json "${NEXLEVEL_MOD_JSON}")
-# Mod page, changelog, logo and resources (textures, sounds).
-foreach(item about.md changelog.md logo.png)
-    configure_file(${NEXLEVEL_MOD}/${item} ${CMAKE_CURRENT_SOURCE_DIR}/${item} COPYONLY)
+# Logo from the 2.2081 build; mod page and changelog of its own (texts/), since it has more features.
+configure_file(${NEXLEVEL_MOD}/logo.png ${CMAKE_CURRENT_SOURCE_DIR}/logo.png COPYONLY)
+foreach(item about.md changelog.md)
+    configure_file(${CMAKE_CURRENT_SOURCE_DIR}/texts/${item} ${CMAKE_CURRENT_SOURCE_DIR}/${item} COPYONLY)
 endforeach()
 file(REMOVE_RECURSE ${CMAKE_CURRENT_SOURCE_DIR}/resources)
 file(COPY ${NEXLEVEL_MOD}/resources DESTINATION ${CMAKE_CURRENT_SOURCE_DIR})

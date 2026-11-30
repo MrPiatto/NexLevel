@@ -162,7 +162,7 @@ void SessionManager::sessionSummary() {
     }
     std::string text = std::to_string(minutes) + " min, you placed " + std::to_string(mine) + " objects";
     if (best > 0) text += ". Top builder: " + peerName(top) + " (" + std::to_string(best) + ")";
-    if (!m_timeline.empty()) text += ". Replay it: History > Timelapse";
+    if (kCollabFeatures && !m_timeline.empty()) text += ". Replay it: History > Timelapse";
     toast("Session over", text, ToastKind::Success);
     m_sessionPlaced.clear();
     m_history.clear();

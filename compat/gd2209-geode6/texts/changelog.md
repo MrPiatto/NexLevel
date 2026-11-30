@@ -1,0 +1,103 @@
+# v1.0.8
+- **Live mouse pointers:** see where the other players' mouse is, with their name (setting "Show mouse pointers").
+- **"Editing" outlines:** the objects someone has selected are outlined in their colour with "Name editing", so you see who is working on what.
+- **Object locks:** select objects and tap **Lock** on the NexLevel bar: only you (and the host) can change them; the others see a padlock. Tap Lock again to unlock. Locks go away when their owner leaves.
+- **Co-hosts:** the host can make a player co-host (Players > Manage > Permissions). Co-hosts can turn editing off for players, kick and ban.
+- **Spectators:** "Join as spectator" in the Join card: watch a room without editing. Spectators don't take a player slot.
+- **Room name:** the host can name the room (Room tab); the name shows in the room list instead of the level name.
+- **Session timelapse:** History > Timelapse replays every change of the session in 15 seconds, coloured by player. Also available after the room ends.
+- Undo and redo stay personal: they only undo your own changes, never the others'.
+- Rooms need everyone on NexLevel v1.0.8 (new room protocol).
+- **Geometry Dash 2.2091 support** (Geode v6). There are now two NexLevel files, one for GD 2.2081 and one for GD 2.2091: the update notice installs the right one. Rooms work between players on the same GD version.
+- The chat box on GD 2.2091 accepts accents, other alphabets and emoji.
+- New license: the code stays public so anyone can check it is safe, but it can't be copied, modified or redistributed.
+
+# v1.0.7
+- **Start positions:** still personal by default (everyone tests from where they like), now on purpose: the new setting "Share start positions" shares them with the room. Fixed the log filling up with warnings about them, which could slow the game down.
+- **Fixed duplicated blocks:** when an editor was matched to a room (joining, or the host coming back into the editor), objects far from the camera could stay in place while the room's copy was created again, leaving two blocks on top of each other.
+- **Report a bug:** a "Bug" button in the NexLevel menu opens a GitHub issue with your versions already filled in.
+- Update notice and welcome screen in the new style, with the NexLevel logo.
+- **New look:** every NexLevel panel, card, button and notification is redrawn with real high-resolution textures (soft violet glow, slanted buttons like the NexLevel logo, smooth corners), the logo in the menu header, and icons on the tabs, notifications and warnings.
+- **History tab:** who placed, deleted and edited what, with the time, a line every few seconds.
+- **Restore points (host):** a copy of the room every 5 minutes, kept in NexLevel's own folder (not in My Levels). In the History tab, "Open" turns one into a new level in My Levels.
+- **Bans are kept:** banned players stay banned in all your rooms. "Bans" in the Players tab lists them, with Unban.
+- **Chat:** write @Name to mention someone (they get a notification even with the chat open); /mute Name hides someone's messages just for you (/unmute Name to undo).
+- **End of session summary:** time spent, how many objects you placed and the top builder.
+- **Room list:** rooms of another NexLevel version are greyed out instead of failing when you join.
+- **Loading screen when joining:** a black screen with the NexLevel logo slides in while you connect and the level loads, then slides away once the room is open (at least 5 seconds), with soft edges and a whoosh sound going in and out.
+- **NexLevel bar:** a small tab at the top of the editor drops down the room status and quick buttons (Look here, Players, Chat, Menu). It replaces the button in the Esc menu.
+- **Chat key:** press **T** in the editor to open the room chat (setting "Chat key"). Unread messages show on the bar.
+- **New notifications:** small cards in the top-right corner with a violet outline and a soft sound (setting "Notification sound"), for chat, players and warnings.
+- **Private rooms in the list:** rooms are now Public, Private or Hidden (host, Settings tab). Private rooms show in everyone's room list; players tap **Ask** and the host gets a request to Accept or Decline. Accepted players join without ever seeing the code.
+- **Warnings for everyone:** when someone deletes 100+ objects at once, copies 100+ objects, tries to save a copy of the level, changes the level settings, or the host removes a player's work.
+- **Playtests:** the player's name is shown above their icon; their view frame is hidden while they test; the playtest path uses GD's own line in the player's colour.
+- Fixed: with camera effects (bulge, shockwave...) the other players' view frames and names were repeated all over the screen.
+- Everyone in a room needs v1.0.7 (protocol v10). Update the relay server for private room requests.
+
+# v1.0.6
+- **Discord status:** your Discord profile shows that you're building in NexLevel (hosting / in a room, players, time), with a "Get NexLevel" button. Setting "Discord status".
+- **Public rooms:** the host can list the room (Settings tab), and everyone sees the open rooms in the main-menu NexLevel menu and joins with one tap.
+- **Credits:** each player's object count in the Players tab, and "Copy credits" for your level description.
+- **Look here:** a button that shows everyone a ring where you are looking.
+- **Follow:** the camera follows another player until you touch the editor.
+- **Manage players (host):** view only, undo all their work, kick or ban (banned players can't come back).
+- **Room settings (host):** max players and "Lock level settings" (only the host can change colours, song, background...).
+- Fixed other players' view outlines and names piling up on screen (old frames that never went away).
+- Fixed objects placed by other players landing on a different editor layer: they now keep the layer their author put them on.
+- Colours of objects placed by other players are refreshed right away.
+- Fixed: opening another level's editor while hosting sent that level's objects into the room when you came back. Only the room's own level is ever linked to the room now.
+- Everyone in a room needs v1.0.6 (protocol v9). Update the relay server for public rooms.
+
+# v1.0.5
+- Main-menu NexLevel menu shows live community numbers: players online and rooms open on the official relays, and total downloads.
+- Update notice: at startup NexLevel checks the official releases; if a newer version is out it shows what's new and installs it with one button, then restarts the game (3... 2... 1...).
+- Welcome screen with the changelog the first time a new version starts.
+- Everything is saved into the host's level itself: no more restore-point copies ("CP 18:40") or extra backup levels in My Levels.
+- The room stays the host's: players never get a saved copy. Saving is disabled in a player's editor while it shows someone's room (their own level stays as it was), the level used to join from the main menu is deleted when they leave, and the editor clipboard is cleared when a room ends.
+- Works with rooms of v1.0.3 and v1.0.4 (same protocol). Update the relay server to see live players and rooms.
+
+# v1.0.4
+- New mod page: how to host and join, all features, and a "Privacy and online connections" section that explains exactly what other players and the relay can see (no data is collected).
+- Node IDs (with the mod prefix) for the hosting badge, the editor ping label and the players overlay (better compatibility with other mods).
+- Works with rooms of v1.0.3 (same protocol).
+
+# v1.0.3
+- Much faster joins on big levels: the level is sent compressed (about 7 times less data), so joining through the relay or on mobile data takes a fraction of the time.
+- Joining from the main menu now waits until the whole level has arrived, then opens it with Geometry Dash's own level loader (the fastest way to load a level).
+- The host going back into the editor no longer rebuilds the level: it opens the saved room directly and only adds or removes what changed meanwhile.
+- Joining from the editor keeps every object that is already identical instead of deleting and re-creating the whole level.
+- Teleport portals: the exit portal is now handled together with its entry portal. Before, syncing it on its own could crash, and made GD create extra exit portals that piled up in the level.
+- Fixed a crash when the host went back into the editor while the room was open.
+- Huge levels autosave every 5 minutes instead of 90 seconds (each save of a very big level takes a moment).
+- Network tab for the host: the gauge and the ping chart now show the host's own connection (round trip to the relay) instead of the slowest player's. Each player's ping stays in the Players tab.
+- Room chat: new Chat tab; messages from others also pop up as notices.
+- "Go" button in the Players tab: jumps your editor camera to where that player is working.
+- View-only players: the host can turn editing off (and back on) for anyone; their edits are undone and they can still watch.
+- Restore points: the host can save a copy of the room as its own level at any time, and one is saved automatically every 10 minutes while the room changes.
+- "Placed by": select one object to see who placed it, in the editor label.
+- If Geometry Dash closes unexpectedly during a room, NexLevel offers to open the logs folder and the bug report page at the next start.
+- Safety: joining from the main menu never switches scene from inside a level; chat notices use plain characters only; automatic restore points are skipped on huge levels (use the button).
+- Everyone in a room needs v1.0.3 (protocol v8).
+
+# v1.0.2
+- Fixed a crash (heap corruption) when another player's change arrived while you were building, especially with Shift held (continuous building), swiping or dragging. Their changes now apply as soon as you let go, and what you build during the gesture is sent in one go when you release.
+- While any editor popup is open (trigger settings, Edit Object, colours, group IDs...), other players' changes that would replace or delete objects wait until it closes, and your edits from the popup are sent when you close it.
+- Hardening against crashes: NexLevel keeps its own reference to every object it tracks (no stale pointers, whatever way GD deletes objects), skips objects GD cannot build, and only shows game modes and icons that exist in your game when watching playtests.
+- Objects in a linked group are taken out of the group properly when another player deletes or changes them.
+- Thinner outline for other players' view.
+
+# v1.0.1
+- Fixed a crash when another player deleted an object you had selected.
+- Other players' view is now shown as an outline only (no tint over the level).
+
+# v1.0.0 - first release
+- Real-time collaborative editing: objects, level settings (colours, background, ground, song, start options) and live presence.
+- Rooms with short codes, up to 16 players, kick, close room, room stays open when the host leaves the editor.
+- Automatic reconnection, fast join of very large levels.
+- Watch others playtest live in your editor, with a trail in each player's colour.
+- Ping per player, ping in the editor, Info screen (connection, IP, port, internet quality, ping graph), GD profile buttons.
+- NexLevel button (logo) at the top right of the main menu: opens the NexLevel menu. Join works from there (the room opens in a new level "NL - <host>", your levels stay untouched); hosting is done from the level's editor.
+- Host chooses: host the open level itself, or a copy "<name> (NL)" so the original stays untouched.
+- Autosave: the host's level is saved every 90 s while the room changes (also while the host is in the menus), when leaving the editor, when the room closes and when GD saves. Players get a backup copy "NL - <host>".
+- "Hosting NexLevel room" badge on every screen outside the editor; warning before closing GD while hosting.
+- Encrypted sessions; relay server support (any network, including mobile data); automatic router port opening (UPnP).

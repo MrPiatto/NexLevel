@@ -41,5 +41,5 @@ jobs:
         with:
           files: release/forg3studios.nexlevel.geode
           name: NexLevel ${{ github.ref_name }}
-          body_path: compat/gd2208-geode5/changelog.md
+          body_path: compat/release-notes.md
           prerelease: ${{ contains(github.ref_name, '-') }}
