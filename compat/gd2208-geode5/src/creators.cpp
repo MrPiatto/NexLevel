@@ -150,7 +150,7 @@ private:
         m_time += dt;
         m_frame->clear();
         const CCSize s = this->getContentSize();
-        const float r = 10.5f, inset = 1.5f;  // inside the panel edge: nothing spills out
+        const float r = 11.4f, inset = .6f;  // on the panel edge (it has no other outline)
         // Points along the rounded rectangle, evenly spaced.
         std::vector<CCPoint> pts;
         const float x0 = inset, y0 = inset, x1 = s.width - inset, y1 = s.height - inset;
@@ -186,7 +186,7 @@ private:
         }
         // Rings around the profile pictures: the same colours, turning.
         constexpr int kSeg = 48;
-        constexpr float kR = 13.6f;  // just on the picture's edge (picture radius 13)
+        constexpr float kR = 13.3f;  // centred on the picture's edge (picture radius 13)
         for (std::size_t k = 0; k < m_rings.size(); ++k) {
             auto* ring = m_rings[k];
             ring->clear();
@@ -223,8 +223,11 @@ private:
         if (!CCNode::init()) return false;
         this->setContentSize(size);
         this->setAnchorPoint({.5f, .5f});
-        auto* bg = kit::card(size, 12.f, kit::rgba(16, 18, 38, .97f), kit::rgba(kit::kViolet, .5f), .7f);
-        bg->setPosition({size.width / 2.f, size.height / 2.f});
+        // Plain background without an outline: the animated TikTok border is the outline.
+        auto* bg = CCDrawNode::create();
+        const auto shape = kit::roundedRectPoints(size.width, size.height, 12.f, 10);
+        bg->drawPolygon(const_cast<CCPoint*>(shape.data()), static_cast<unsigned int>(shape.size()), kit::rgba(16, 18, 38, .97f), 0.f,
+                        kit::rgba(0, 0, 0, 0.f));
         this->addChild(bg, -1);
         if (auto* ic = kit::icon("players", 9.f, kit::kText)) {
             ic->setPosition({size.width / 2.f, size.height - 14.f});
