@@ -12,3 +12,8 @@
 # UI texture generator output (tools/ui/gen_ui.py)
 /tools/ui/out/
 /tools/ui/svg/
+# Kept on the developer's PC only (not published)
+/tools/
+/deploy/
+/docs/
+/CONTRIBUTING.md

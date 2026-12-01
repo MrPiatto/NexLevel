@@ -56,7 +56,7 @@ set(NEXLEVEL_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 add_subdirectory(${NEXLEVEL_ROOT}/core ${CMAKE_CURRENT_BINARY_DIR}/nexlevel_core)
 
 if (NOT DEFINED ENV{GEODE_SDK})
-    message(FATAL_ERROR "Unable to find Geode SDK! Use tools/build.ps1, or set GEODE_SDK to deps/geode-sdk/<tag> for this target")
+    message(FATAL_ERROR "Unable to find Geode SDK! Set GEODE_SDK to the Geode SDK for this target")
 else()
     message(STATUS "Found Geode: $ENV{GEODE_SDK}")
 endif()

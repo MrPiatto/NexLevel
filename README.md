@@ -19,7 +19,7 @@ by **Forg3 Studios**
 
 </div>
 
-<img src="docs/media/preview.gif" width="300" alt="NexLevel v1.0.8: object locks">
+<img src=".github/media/preview.gif" width="300" alt="NexLevel v1.0.8: object locks">
 
 > **Status:** v1.0.8. If something doesn't work, please [open an issue](../../issues).
 
@@ -123,15 +123,13 @@ Not yet. NexLevel is Windows only for now.
 
 ## 🛠️ Building from source
 
-```powershell
-tools\test-core.ps1                 # core tests
-tools\setup-sdks.ps1                # Geode SDKs (v5 and v6)
-tools\build.ps1 -Target gd2209      # GD 2.2091 (Geode v6)
-tools\build.ps1 -Target gd2208      # GD 2.2081 (Geode v5)
-```
+With the [Geode CLI](https://docs.geode-sdk.org/getting-started/geode-cli) and the Geode SDK of the target:
 
-See [`docs/SETUP.md`](docs/SETUP.md) for the full setup and [`docs/RELAY.md`](docs/RELAY.md) to run your own
-relay.
+```powershell
+cmake -S core -B build/core; cmake --build build/core; ctest --test-dir build/core   # core tests
+geode build -p compat/gd2209-geode6    # GD 2.2091 (Geode SDK v6.1.0)
+geode build -p compat/gd2208-geode5    # GD 2.2081 (Geode SDK v5.10.1)
+```
 
 ### How it fits together
 
@@ -145,9 +143,6 @@ isn't possible, traffic goes through a relay that only sees encrypted data.
 | `compat/gd2208-geode5/` | The Geode mod: editor hooks, UI, settings. Builds for GD 2.2081. |
 | `compat/gd2209-geode6/` | Build for GD 2.2091 (Geode v6) from the same sources, with the v1.0.8 features. |
 | `shared-geode/` | Geode code shared between game versions. |
-| `deploy/relay/` | Relay server: systemd service and install script. |
-| `tools/` | Build, test and deploy scripts. |
-| `docs/` | Setup, architecture, online and relay guides. |
 
 ## 💬 Feedback
 
