@@ -57,7 +57,8 @@ std::string handleFrom(const std::string& link) {
 }
 
 std::string profileUrl(const Creator& c) { return "https://www.tiktok.com/@" + c.handle; }
-std::string pictureUrl(const Creator& c) { return "https://unavatar.io/tiktok/" + c.handle; }
+// ttl=1h: when a creator changes their TikTok picture, the new one shows up within an hour.
+std::string pictureUrl(const Creator& c) { return "https://unavatar.io/tiktok/" + c.handle + "?ttl=1h"; }
 
 // A scrolling column of creators: round profile picture, name, @handle, TikTok button.
 class CreatorsColumn : public CCNode {
@@ -111,7 +112,7 @@ public:
             pic->setLoadCallback([fb](Result<> res) {
                 if (res.isOk()) fb->setVisible(false);
             });
-            pic->loadFromUrl(pictureUrl(c));
+            pic->loadFromUrl(pictureUrl(c), LazySprite::Format::kFmtUnKnown, true);  // never the copy from last time
             clip->addChild(pic);
             auto* name = kit::text(c.name, 7.5f, kit::kText, 1);
             if (name->getContentSize().width > view.width - 12.f) name->setScale((view.width - 12.f) / name->getContentSize().width);
@@ -127,10 +128,29 @@ public:
             menu->addChild(open);
         }
         m_scroll->scrollToTop();
+        updateArrow(0.f);
     }
 
 private:
     ScrollLayer* m_scroll = nullptr;
+    CCMenuItemSpriteExtra* m_arrow = nullptr;
+    static constexpr float kStep = 88.f;  // one creator
+
+    // The little arrow at the bottom shows while there are more creators below (mouse wheel scrolls;
+    // tapping the arrow goes down one creator).
+    void updateArrow(float) {
+        if (!m_arrow) return;
+        const float y = m_scroll->m_contentLayer->getPositionY();  // 0 = scrolled to the bottom
+        const bool more = y < -1.f;
+        m_arrow->setVisible(more);
+        m_arrow->setEnabled(more);
+    }
+    void onArrow(CCObject*) {
+        auto* content = m_scroll->m_contentLayer;
+        content->stopAllActions();
+        const float target = std::min(0.f, content->getPositionY() + kStep);
+        content->runAction(CCEaseOut::create(CCMoveTo::create(.18f, {content->getPositionX(), target}), 2.f));
+    }
 
     bool init(CCSize size) {
         if (!CCNode::init()) return false;
@@ -149,9 +169,25 @@ private:
         auto* sub = kit::text("thanks for the videos!", 5.5f, kit::kMuted);
         sub->setPosition({size.width / 2.f, size.height - 37.f});
         this->addChild(sub);
-        m_scroll = ScrollLayer::create(CCSize{size.width - 10.f, size.height - 52.f});
-        m_scroll->setPosition({5.f, 6.f});
+        m_scroll = ScrollLayer::create(CCSize{size.width - 10.f, size.height - 60.f});
+        m_scroll->setPosition({5.f, 16.f});
         this->addChild(m_scroll);
+        // Down arrow (a small chevron) under the list.
+        auto* chevron = CCDrawNode::create();
+        chevron->setContentSize({16.f, 10.f});
+        const ccColor4F c = kit::rgba(200, 180, 255, 1.f);
+        chevron->drawSegment({3.f, 7.f}, {8.f, 2.5f}, .9f, c);
+        chevron->drawSegment({8.f, 2.5f}, {13.f, 7.f}, .9f, c);
+        auto* holder = CCNode::create();
+        holder->setContentSize({16.f, 10.f});
+        holder->addChild(chevron);
+        m_arrow = CCMenuItemSpriteExtra::create(holder, this, menu_selector(CreatorsColumn::onArrow));
+        auto* arrowMenu = CCMenu::create();
+        arrowMenu->setPosition({0.f, 0.f});
+        arrowMenu->addChild(m_arrow);
+        m_arrow->setPosition({size.width / 2.f, 9.f});
+        this->addChild(arrowMenu, 5);
+        this->schedule(schedule_selector(CreatorsColumn::updateArrow), 0.f);
         rebuild();
         return true;
     }
