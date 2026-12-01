@@ -150,7 +150,7 @@ private:
         m_time += dt;
         m_frame->clear();
         const CCSize s = this->getContentSize();
-        const float r = 12.f, inset = .5f;
+        const float r = 10.5f, inset = 1.5f;  // inside the panel edge: nothing spills out
         // Points along the rounded rectangle, evenly spaced.
         std::vector<CCPoint> pts;
         const float x0 = inset, y0 = inset, x1 = s.width - inset, y1 = s.height - inset;
@@ -182,12 +182,11 @@ private:
                                 (cyan.g + (pink.g - cyan.g) * w) / 255.f * shine + (1.f - shine) * .9f,
                                 (cyan.b + (pink.b - cyan.b) * w) / 255.f * shine + (1.f - shine) * .9f, 1.f};
             const CCPoint a = pts[i], b = pts[(i + 1) % n];
-            m_frame->drawSegment(a, b, 2.4f, {col.r, col.g, col.b, .18f});  // glow
-            m_frame->drawSegment(a, b, .9f, col);
+            m_frame->drawSegment(a, b, .8f, col);
         }
         // Rings around the profile pictures: the same colours, turning.
-        constexpr int kSeg = 36;
-        constexpr float kR = 14.6f;
+        constexpr int kSeg = 48;
+        constexpr float kR = 13.6f;  // just on the picture's edge (picture radius 13)
         for (std::size_t k = 0; k < m_rings.size(); ++k) {
             auto* ring = m_rings[k];
             ring->clear();
@@ -198,8 +197,7 @@ private:
                 const ccColor4F col{(cyan.r + (pink.r - cyan.r) * w) / 255.f, (cyan.g + (pink.g - cyan.g) * w) / 255.f,
                                     (cyan.b + (pink.b - cyan.b) * w) / 255.f, 1.f};
                 const CCPoint a{std::cos(a0) * kR, std::sin(a0) * kR}, b{std::cos(a1) * kR, std::sin(a1) * kR};
-                ring->drawSegment(a, b, 2.2f, {col.r, col.g, col.b, .2f});
-                ring->drawSegment(a, b, .9f, col);
+                ring->drawSegment(a, b, .75f, col);
             }
         }
     }
