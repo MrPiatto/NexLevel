@@ -1,3 +1,6 @@
+# v1.0.9
+- **Creators:** a new Creators column on the right of the NexLevel menu (it scrolls) lists the TikTokers who make videos about NexLevel, with their profile picture. Tap TikTok to open their profile in your browser.
+
 # v1.0.8
 - **Live mouse pointers:** see where the other players' mouse is, with their name (setting "Show mouse pointers").
 - **"Editing" outlines:** the objects someone has selected are outlined in their colour with "Name editing", so you see who is working on what.

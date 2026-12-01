@@ -56,7 +56,7 @@ void refreshCommunityStats() {
                 auto assets = r["assets"].asArray();
                 if (assets.isErr()) continue;
                 for (const auto& a : assets.unwrap()) {
-                    if (a["name"].asString().unwrapOr("") == "forg3studios.nexlevel.geode") {
+                    if (const auto n = a["name"].asString().unwrapOr(""); n == "forg3studios.nexlevel.geode" || n == "forg3studios.nexlevel-2.2091.geode") {
                         total += static_cast<int>(a["download_count"].asInt().unwrapOr(0));
                     }
                 }

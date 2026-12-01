@@ -27,6 +27,8 @@ public:
 
 protected:
     bool init() override;
+    void show() override;
+    float m_fitScale = 1.f;  // < 1 on narrow screens, so the menu and the Creators column fit
     void buildTab();
     void refresh(float);
     void updateLive();

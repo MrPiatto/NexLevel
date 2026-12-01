@@ -8,6 +8,7 @@
 #include "ban_list.hpp"
 #include "toast.hpp"
 #include "timelapse.hpp"
+#include "creators.hpp"
 
 #include <Geode/modify/EditorPauseLayer.hpp>
 #include <Geode/modify/MenuLayer.hpp>
@@ -95,8 +96,29 @@ bool NexMenu::init() {
         SessionManager::get()->refreshPublicRooms();
     }
     buildTab();
+    // Creators: a scrolling column on the right of the menu. Menu and column are moved left together
+    // (and made a bit smaller on narrow screens) so both fit.
+    constexpr float kSideW = 96.f, kGap = 6.f;
+    if (auto* column = createCreatorsColumn({kSideW, H})) {
+        m_mainLayer->addChildAtPosition(column, Anchor::BottomLeft, {W + kGap + kSideW / 2.f, H / 2.f});
+        const auto win = CCDirector::sharedDirector()->getWinSize();
+        const float scale = std::min(1.f, (win.width - 6.f) / (W + kGap + kSideW));
+        m_fitScale = scale;
+        m_mainLayer->setScale(scale);
+        m_mainLayer->setPositionX(m_mainLayer->getPositionX() - (kGap + kSideW) / 2.f * scale);
+        handleTouchPriority(this);
+    }
     this->schedule(schedule_selector(NexMenu::refresh), .5f);
     return true;
+}
+
+// GD's popup opening animation scales the panel back to 1: keep the fitted size.
+void NexMenu::show() {
+    Popup::show();
+    if (m_fitScale < 1.f) {
+        m_mainLayer->stopAllActions();
+        m_mainLayer->setScale(m_fitScale);
+    }
 }
 
 std::string NexMenu::structure() const {
