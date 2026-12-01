@@ -1,7 +1,7 @@
 # NexLevel v1.0.8
 
 ## On Geometry Dash 2.2081?
-**The new features are on Geometry Dash 2.2091.** Update Geometry Dash on Steam (and Geode) to get live mouse pointers, "editing" outlines, object locks, co-hosts, spectators, room names and the session timelapse. After updating GD, install NexLevel again from the Geode mod list.
+**The new features are on Geometry Dash 2.2091.** Update Geometry Dash on Steam (and Geode) to get live mouse pointers, "editing" outlines, object locks, co-hosts, spectators, room names and the session timelapse. After updating GD, download `forg3studios.nexlevel-2.2091.geode` from this release and put it in `Geometry Dash/geode/mods`.
 
 Installing this update on GD 2.2081 keeps everything you had in v1.0.7 and lets you join v1.0.8 rooms (everyone in a room needs v1.0.8).
 

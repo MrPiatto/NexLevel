@@ -51,9 +51,10 @@ and mobile data.
 
 ## 📥 Install
 
-1. Install [Geode](https://geode-sdk.org) for Geometry Dash **2.2081**.
-2. Install **NexLevel** from the Geode mod list, or download `forg3studios.nexlevel.geode` from
-   [Releases](../../releases) and put it in `Geometry Dash/geode/mods`.
+1. Install [Geode](https://geode-sdk.org) for your Geometry Dash version.
+2. Download NexLevel from [Releases](../../releases) and put it in `Geometry Dash/geode/mods`:
+   - GD **2.2091** (Geode v6): `forg3studios.nexlevel-2.2091.geode` (all the features)
+   - GD **2.2081** (Geode v5): `forg3studios.nexlevel.geode`
 3. Restart the game.
 
 > Everyone in a room needs the same Geometry Dash version and the same NexLevel version.

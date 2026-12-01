@@ -16,6 +16,12 @@
 	},
 	"description": "Create Together. Build Beyond. Real-time collaborative level editing with your friends.",
 	"settings": {
+		"show-cursors": {
+			"type": "bool",
+			"name": "Show mouse pointers",
+			"description": "See where the other players' mouse is, with their name.",
+			"default": true
+		},
 		"relay-server": {
 			"type": "string",
 			"name": "Private relay (optional)",
@@ -76,12 +82,6 @@
 			"type": "bool",
 			"name": "Show playtests",
 			"description": "When someone playtests, watch their icon play in your editor and see the trail they leave, in their colour.",
-			"default": true
-		},
-		"show-cursors": {
-			"type": "bool",
-			"name": "Show mouse pointers",
-			"description": "See where the other players' mouse is, with their name.",
 			"default": true
 		}
 	},
