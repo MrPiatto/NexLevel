@@ -3,6 +3,7 @@
 #include "creators.hpp"
 
 #include "geode_compat.hpp"
+#include "toast.hpp"
 #include "ui_common.hpp"
 #include "ui_kit.hpp"
 
@@ -310,7 +311,9 @@ private:
 
     void onOpen(CCObject* sender) {
         const auto i = static_cast<std::size_t>(static_cast<CCNode*>(sender)->getTag());
-        if (i < g_creators.size()) geode::utils::web::openLinkInBrowser(profileUrl(g_creators[i]));
+        if (i >= g_creators.size()) return;
+        geode::utils::web::openLinkInBrowser(profileUrl(g_creators[i]));
+        toast("Browser opened", "@" + g_creators[i].handle + " on TikTok", ToastKind::Success);
     }
 };
 
