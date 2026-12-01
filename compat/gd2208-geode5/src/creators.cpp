@@ -10,6 +10,8 @@
 #include <Geode/ui/ScrollLayer.hpp>
 #include <Geode/utils/web.hpp>
 
+#include <optional>
+
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -58,11 +60,20 @@ std::string handleFrom(const std::string& link) {
 }
 
 std::string profileUrl(const Creator& c) { return "https://www.tiktok.com/@" + c.handle; }
-// The TikTok picture through unavatar.io (ttl=1h: a new picture shows up within an hour), converted to
-// PNG by images.weserv.nl: TikTok serves WebP/AVIF, which the game can't open. weserv keeps a copy
-// for a day at most (maxage=1d).
-std::string pictureUrl(const Creator& c) {
-    return "https://images.weserv.nl/?url=unavatar.io%2Ftiktok%2F" + c.handle + "%3Fttl%3D1h&output=png&w=96&h=96&fit=cover&maxage=1d";
+// Profile pictures: first the PNG that the "Creators" GitHub workflow refreshes from TikTok every day
+// (creators/avatars/<handle>.png, always a PNG the game can open), then straight from unavatar.io.
+std::string repoPictureUrl(const Creator& c) {
+    return "https://raw.githubusercontent.com/MrPiatto/NexLevel/main/creators/avatars/" + c.handle + ".png";
+}
+std::string directPictureUrl(const Creator& c) { return "https://unavatar.io/tiktok/" + c.handle + "?ttl=1h&fallback=false"; }
+
+// Image format from the first bytes (the game opens PNG and JPEG; WebP may work depending on the game).
+std::optional<LazySprite::Format> sniffFormat(const std::vector<std::uint8_t>& d) {
+    if (d.size() > 8 && d[0] == 0x89 && d[1] == 'P' && d[2] == 'N' && d[3] == 'G') return LazySprite::Format::kFmtPng;
+    if (d.size() > 3 && d[0] == 0xFF && d[1] == 0xD8) return LazySprite::Format::kFmtJpg;
+    if (d.size() > 12 && d[0] == 'R' && d[1] == 'I' && d[2] == 'F' && d[3] == 'F' && d[8] == 'W' && d[9] == 'E' && d[10] == 'B' && d[11] == 'P')
+        return LazySprite::Format::kFmtWebp;
+    return std::nullopt;
 }
 
 // A scrolling column of creators: round profile picture, name, @handle, TikTok button.
@@ -120,8 +131,8 @@ public:
                 if (res.isOk()) fb->setVisible(false);
                 else log::warn("NexLevel: profile picture of @{} not loaded: {}", who, res.unwrapErr());
             });
-            pic->loadFromUrl(pictureUrl(c), LazySprite::Format::kFmtPng, true);  // never the copy from last time
             clip->addChild(pic);
+            loadPicture(pic, c, 0);
             // Animated TikTok-coloured ring around the picture (drawn by drawFrame).
             auto* ring = CCDrawNode::create();
             ring->setPosition({cx, py});
@@ -146,6 +157,28 @@ public:
 
 private:
     ScrollLayer* m_scroll = nullptr;
+    std::vector<arc::TaskHandle<void>> m_downloads;  // cancelled if the menu closes first
+
+    // Tries each picture source in turn; the letter stays if none works.
+    void loadPicture(LazySprite* pic, const Creator& c, int source) {
+        if (source > 1) return;
+        const std::string url = source == 0 ? repoPictureUrl(c) : directPictureUrl(c);
+        Ref<LazySprite> ref = pic;
+        Ref<CreatorsColumn> self = this;
+        const Creator creator = c;
+        m_downloads.push_back(geode::async::spawn(
+            web::WebRequest().timeout(compat::seconds(15)).followRedirects(true).header("User-Agent", "Mozilla/5.0 (NexLevel)").get(url),
+            [ref, self, creator, source](web::WebResponse res) {
+                const auto& data = res.data();
+                auto fmt = res.ok() ? sniffFormat(data) : std::nullopt;
+                if (!fmt) {
+                    log::info("NexLevel: profile picture of @{} not at source {} (HTTP {})", creator.handle, source, res.code());
+                    geode::queueInMainThread([ref, self, creator, source] { self->loadPicture(ref, creator, source + 1); });
+                    return;
+                }
+                ref->loadFromData(data, *fmt);
+            }));
+    }
     CCMenuItemSpriteExtra* m_arrow = nullptr;
     CCDrawNode* m_frame = nullptr;
     std::vector<CCDrawNode*> m_rings;  // around the profile pictures (children of the scroll content)
@@ -249,6 +282,7 @@ private:
         m_scroll->ignoreAnchorPointForPosition(false);  // place it by its bottom-left corner
         m_scroll->setAnchorPoint({0.f, 0.f});
         m_scroll->setPosition({5.f, 16.f});
+        m_scroll->setTouchEnabled(false);  // no dragging: the mouse wheel and the arrow scroll it
         this->addChild(m_scroll);
         // Down arrow (a small chevron) under the list.
         auto* chevron = CCDrawNode::create();

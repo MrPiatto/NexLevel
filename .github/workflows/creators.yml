@@ -1,0 +1,45 @@
+# Refreshes the creators' TikTok profile pictures every day (and when creators.json changes):
+# downloads each one and stores it as a 192x192 PNG in creators/avatars/<handle>.png, which the mod loads.
+name: Creators pictures
+on:
+  schedule:
+    - cron: "17 4 * * *"
+  push:
+    branches: [main]
+    paths: [creators.json]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  pictures:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq imagemagick webp jq > /dev/null
+      - name: Download pictures
+        shell: bash
+        run: |
+          mkdir -p creators/avatars
+          UA="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"
+          for link in $(jq -r '.creators[].tiktok' creators.json); do
+            h="${link#*tiktok.com/@}"; h="${h%%[/?#]*}"
+            [[ "$h" =~ ^[A-Za-z0-9_.]{1,32}$ ]] || { echo "skip $link"; continue; }
+            rm -f /tmp/pic /tmp/pic.png
+            # 1) unavatar.io  2) the avatar URL in the TikTok profile page
+            if ! curl -sfL -A "$UA" --max-time 30 "https://unavatar.io/tiktok/$h?fallback=false" -o /tmp/pic; then
+              url=$(curl -sfL -A "$UA" --max-time 30 "https://www.tiktok.com/@$h" | grep -o '"avatarLarger":"[^"]*"' | head -1 | cut -d'"' -f4 | sed 's/\\u002F/\//g')
+              [ -n "$url" ] && curl -sfL -A "$UA" --max-time 30 "$url" -o /tmp/pic || true
+            fi
+            [ -s /tmp/pic ] || { echo "no picture for @$h (kept the old one)"; continue; }
+            if file /tmp/pic | grep -qi webp; then dwebp -quiet /tmp/pic -o /tmp/pic.png && mv /tmp/pic.png /tmp/pic; fi
+            convert /tmp/pic -resize 192x192^ -gravity center -extent 192x192 -strip "png:creators/avatars/$h.png" \
+              && echo "updated @$h" || echo "could not convert @$h"
+          done
+      - name: Commit
+        shell: bash
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898299+github-actions[bot]@users.noreply.github.com"
+          git add creators/avatars
+          git diff --cached --quiet || { git commit -m "Creators: refresh profile pictures"; git push; }
