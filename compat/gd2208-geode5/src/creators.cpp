@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -134,6 +135,50 @@ public:
 private:
     ScrollLayer* m_scroll = nullptr;
     CCMenuItemSpriteExtra* m_arrow = nullptr;
+    CCDrawNode* m_frame = nullptr;
+    float m_time = 0.f;
+
+    // Animated border in TikTok's colours: cyan and pink chasing each other around the column.
+    void drawFrame(float dt) {
+        m_time += dt;
+        m_frame->clear();
+        const CCSize s = this->getContentSize();
+        const float r = 12.f, inset = .5f;
+        // Points along the rounded rectangle, evenly spaced.
+        std::vector<CCPoint> pts;
+        const float x0 = inset, y0 = inset, x1 = s.width - inset, y1 = s.height - inset;
+        auto arc = [&](float cx, float cy, float a0) {
+            for (int k = 0; k <= 8; ++k) {
+                const float a = a0 + k / 8.f * 1.5707963f;
+                pts.push_back({cx + std::cos(a) * r, cy + std::sin(a) * r});
+            }
+        };
+        auto line = [&](CCPoint a, CCPoint b) {
+            const int n = std::max(2, static_cast<int>(std::hypot(b.x - a.x, b.y - a.y) / 6.f));
+            for (int k = 1; k < n; ++k) pts.push_back(a + (b - a) * (static_cast<float>(k) / n));
+        };
+        arc(x1 - r, y1 - r, 0.f);
+        line({x1 - r, y1}, {x0 + r, y1});
+        arc(x0 + r, y1 - r, 1.5707963f);
+        line({x0, y1 - r}, {x0, y0 + r});
+        arc(x0 + r, y0 + r, 3.1415926f);
+        line({x0 + r, y0}, {x1 - r, y0});
+        arc(x1 - r, y0 + r, 4.712389f);
+        line({x1, y0 + r}, {x1, y1 - r});
+        const ccColor3B cyan{37, 244, 238}, pink{254, 44, 85};
+        const std::size_t n = pts.size();
+        for (std::size_t i = 0; i < n; ++i) {
+            const float u = static_cast<float>(i) / n;
+            const float w = .5f + .5f * std::sin((u * 2.f - m_time * .35f) * 6.2831853f);  // 0 = cyan, 1 = pink
+            const float shine = .75f + .25f * std::sin((u * 4.f + m_time * .8f) * 6.2831853f);
+            const ccColor4F col{(cyan.r + (pink.r - cyan.r) * w) / 255.f * shine + (1.f - shine) * .9f,
+                                (cyan.g + (pink.g - cyan.g) * w) / 255.f * shine + (1.f - shine) * .9f,
+                                (cyan.b + (pink.b - cyan.b) * w) / 255.f * shine + (1.f - shine) * .9f, 1.f};
+            const CCPoint a = pts[i], b = pts[(i + 1) % n];
+            m_frame->drawSegment(a, b, 2.4f, {col.r, col.g, col.b, .18f});  // glow
+            m_frame->drawSegment(a, b, .9f, col);
+        }
+    }
     static constexpr float kStep = 88.f;  // one creator
 
     // The little arrow at the bottom shows while there are more creators below (mouse wheel scrolls;
@@ -188,6 +233,10 @@ private:
         m_arrow->setPosition({size.width / 2.f, 9.f});
         this->addChild(arrowMenu, 5);
         this->schedule(schedule_selector(CreatorsColumn::updateArrow), 0.f);
+        m_frame = CCDrawNode::create();
+        this->addChild(m_frame, 4);
+        this->schedule(schedule_selector(CreatorsColumn::drawFrame), 0.f);
+        drawFrame(0.f);
         rebuild();
         return true;
     }
