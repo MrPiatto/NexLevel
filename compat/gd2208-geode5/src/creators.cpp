@@ -77,6 +77,7 @@ public:
     void rebuild() {
         auto* content = m_scroll->m_contentLayer;
         content->removeAllChildren();
+        m_rings.clear();
         const CCSize view = m_scroll->getContentSize();
         constexpr float kItem = 88.f;
         const float total = std::max(view.height, kItem * static_cast<float>(g_creators.size()));
@@ -115,6 +116,11 @@ public:
             });
             pic->loadFromUrl(pictureUrl(c), LazySprite::Format::kFmtUnKnown, true);  // never the copy from last time
             clip->addChild(pic);
+            // Animated TikTok-coloured ring around the picture (drawn by drawFrame).
+            auto* ring = CCDrawNode::create();
+            ring->setPosition({cx, py});
+            content->addChild(ring, 2);
+            m_rings.push_back(ring);
             auto* name = kit::text(c.name, 7.5f, kit::kText, 1);
             if (name->getContentSize().width > view.width - 12.f) name->setScale((view.width - 12.f) / name->getContentSize().width);
             name->setPosition({cx, top - 42.f});
@@ -136,6 +142,7 @@ private:
     ScrollLayer* m_scroll = nullptr;
     CCMenuItemSpriteExtra* m_arrow = nullptr;
     CCDrawNode* m_frame = nullptr;
+    std::vector<CCDrawNode*> m_rings;  // around the profile pictures (children of the scroll content)
     float m_time = 0.f;
 
     // Animated border in TikTok's colours: cyan and pink chasing each other around the column.
@@ -177,6 +184,23 @@ private:
             const CCPoint a = pts[i], b = pts[(i + 1) % n];
             m_frame->drawSegment(a, b, 2.4f, {col.r, col.g, col.b, .18f});  // glow
             m_frame->drawSegment(a, b, .9f, col);
+        }
+        // Rings around the profile pictures: the same colours, turning.
+        constexpr int kSeg = 36;
+        constexpr float kR = 14.6f;
+        for (std::size_t k = 0; k < m_rings.size(); ++k) {
+            auto* ring = m_rings[k];
+            ring->clear();
+            const float phase = m_time * .6f + static_cast<float>(k) * .37f;
+            for (int i = 0; i < kSeg; ++i) {
+                const float a0 = i * 6.2831853f / kSeg, a1 = (i + 1) * 6.2831853f / kSeg;
+                const float w = .5f + .5f * std::sin(a0 + phase * 6.2831853f);
+                const ccColor4F col{(cyan.r + (pink.r - cyan.r) * w) / 255.f, (cyan.g + (pink.g - cyan.g) * w) / 255.f,
+                                    (cyan.b + (pink.b - cyan.b) * w) / 255.f, 1.f};
+                const CCPoint a{std::cos(a0) * kR, std::sin(a0) * kR}, b{std::cos(a1) * kR, std::sin(a1) * kR};
+                ring->drawSegment(a, b, 2.2f, {col.r, col.g, col.b, .2f});
+                ring->drawSegment(a, b, .9f, col);
+            }
         }
     }
     static constexpr float kStep = 88.f;  // one creator
