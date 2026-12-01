@@ -8,6 +8,7 @@
 #include <Geode/ui/MDTextArea.hpp>
 #include <Geode/utils/web.hpp>
 
+#include <optional>
 #include <string>
 
 using namespace geode::prelude;
@@ -16,7 +17,7 @@ namespace nexlevel::mod {
 
 namespace {
 
-constexpr const char* kLatestReleaseApi = "https://api.github.com/repos/MrPiatto/NexLevel/releases/latest";
+constexpr const char* kLatestReleaseApi = "https://api.github.com/repos/MrPiatto/NexLevel/releases?per_page=20";
 // Release files: one per Geometry Dash version (the 2.2081 one keeps the original name, which is
 // what older NexLevel versions look for).
 #if NEXLEVEL_TARGET == 3
@@ -200,19 +201,33 @@ void checkForUpdate() {
             }
             auto json = res.json();
             if (json.isErr()) return;
-            const matjson::Value j = std::move(json).unwrap();
-            const std::string tag = j["tag_name"].asString().unwrapOr("");
-            if (j["prerelease"].asBool().unwrapOr(false) || j["draft"].asBool().unwrapOr(false)) return;
-            auto latest = VersionInfo::parse(tag);
-            if (latest.isErr() || !(latest.unwrap() > Mod::get()->getVersion())) return;
-            std::string url;
-            if (auto assets = j["assets"].asArray(); assets.isOk()) {
-                for (const auto& a : assets.unwrap()) {
-                    if (a["name"].asString().unwrapOr("") == kPackageName) url = a["browser_download_url"].asString().unwrapOr("");
+            const matjson::Value list = std::move(json).unwrap();
+            auto releases = list.asArray();
+            if (releases.isErr()) return;
+            // Each GD version has its own releases (v1.0.8 for 2.2081, v1.0.8-gd2.2091 for 2.2091):
+            // the newest one carrying this build's file is the update.
+            std::optional<VersionInfo> best;
+            std::string tag, url, body;
+            for (const auto& j : releases.unwrap()) {
+                if (j["prerelease"].asBool().unwrapOr(false) || j["draft"].asBool().unwrapOr(false)) continue;
+                std::string name = j["tag_name"].asString().unwrapOr("");
+                if (auto dash = name.find("-gd"); dash != std::string::npos) name = name.substr(0, dash);
+                auto version = VersionInfo::parse(name);
+                if (version.isErr() || !(version.unwrap() > Mod::get()->getVersion())) continue;
+                if (best && !(version.unwrap() > *best)) continue;
+                std::string assetUrl;
+                if (auto assets = j["assets"].asArray(); assets.isOk()) {
+                    for (const auto& a : assets.unwrap()) {
+                        if (a["name"].asString().unwrapOr("") == kPackageName) assetUrl = a["browser_download_url"].asString().unwrapOr("");
+                    }
                 }
+                if (assetUrl.empty()) continue;
+                best = version.unwrap();
+                tag = name;
+                url = assetUrl;
+                body = j["body"].asString().unwrapOr("");
             }
-            if (url.empty()) return;
-            const std::string body = j["body"].asString().unwrapOr("");
+            if (!best) return;
             log::info("NexLevel: update available: {}", tag);
             if (auto* panel = UpdatePanel::create(tag, body, url)) panel->show();
         });

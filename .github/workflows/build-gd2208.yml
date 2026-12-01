@@ -1,5 +1,5 @@
 # NexLevel build for GD 2.2081 (Geode v5). v1 targets Windows only (mod.json "gd": {"win": ...}).
-# Pushing a tag like v1.0.0 also publishes a GitHub Release with the .geode attached.
+# Its own GitHub Release: tag vX.Y.Z publishes the GD 2.2081 release, tag vX.Y.Z-gd2.2091 the GD 2.2091 one.
 name: Build GD 2.2081 (Geode v5)
 on:
   push:
@@ -36,10 +36,11 @@ jobs:
           name: nexlevel-gd2208
           path: release/forg3studios.nexlevel.geode
       - name: Publish release
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-gd')
         uses: softprops/action-gh-release@v2
         with:
           files: release/forg3studios.nexlevel.geode
-          name: NexLevel ${{ github.ref_name }}
-          body_path: compat/release-notes.md
-          prerelease: ${{ contains(github.ref_name, '-') }}
+          name: NexLevel ${{ github.ref_name }} (GD 2.2081)
+          body_path: compat/release-notes-2.2081.md
+          prerelease: false
+          make_latest: true
