@@ -9,18 +9,33 @@
 **Real-time collaborative level editing for Geometry Dash.**
 Build the same level with your friends, at the same time, from anywhere.
 
-![Geometry Dash 2.2081](https://img.shields.io/badge/Geometry%20Dash-2.2081-6c5ce7)
-![Geode v5](https://img.shields.io/badge/Geode-v5-14c8b4)
+![Version](https://img.shields.io/badge/version-1.0.8-ff5078)
+![Geometry Dash 2.2091](https://img.shields.io/badge/Geometry%20Dash-2.2091-6c5ce7)
+![Geometry Dash 2.2081](https://img.shields.io/badge/Geometry%20Dash-2.2081-8e7cc3)
+![Geode v6 / v5](https://img.shields.io/badge/Geode-v6%20%2F%20v5-14c8b4)
 ![Windows](https://img.shields.io/badge/platform-Windows-0078d4)
-![Version](https://img.shields.io/badge/version-1.0.6-ff5078)
 
 by **Forg3 Studios**
 
 </div>
 
+<img src="docs/media/preview.gif" width="300" alt="NexLevel v1.0.8: object locks">
+
 > **Status:** v1.0.8. If something doesn't work, please [open an issue](../../issues).
 
 ---
+
+## 🆕 New in v1.0.8 (GD 2.2091)
+
+- **🖱️ Live mouse pointers:** see where everyone's mouse is, with their name.
+- **✏️ "Editing" outlines:** the objects someone has selected are outlined in their colour.
+- **🔒 Object locks:** select objects and tap **Lock**: only you (and the host) can change them.
+- **👑 Co-hosts:** they can turn editing off for players, kick and ban.
+- **👀 Spectators:** watch a room without editing, without taking a player slot.
+- **🏷️ Room names** in the room list, and a **session timelapse** in the History tab.
+- Chat with accents, other alphabets and emoji.
+
+> The new features are in the **GD 2.2091** version. The GD 2.2081 version keeps everything from v1.0.7.
 
 ## ✨ What it does
 
@@ -38,8 +53,13 @@ and mobile data.
   are working.
 - **▶️ Watch playtests live.** When someone playtests, everyone else sees their icon play through
   the level in the editor (cube, ship, ball, wave and the rest), leaving a trail in their colour.
-- **🔑 Rooms with short codes.** Up to 16 players. The host can kick players or close the room.
+- **🔑 Rooms with short codes.** Up to 16 players. Public, private (players ask to join) or hidden rooms.
   Players reconnect on their own if the connection drops, and very large levels load in seconds.
+- **🛡️ Host tools.** Kick, ban (bans are kept for all your rooms), view-only players, undo a player's
+  work, lock the level settings, max players. Everyone gets a warning when someone deletes or copies
+  100+ objects at once.
+- **💬 Room chat.** Press **T** in the editor. @mentions, /mute, notifications in the corner.
+- **🕘 History.** Who placed, deleted and edited what, plus restore points every 5 minutes for the host.
 - **💾 Your work is never lost.** Autosave every 90 seconds while the room changes, even while the host
   is in the menus. Every player keeps a backup copy, and the host can run the room on a safe copy of
   their level.
@@ -88,14 +108,24 @@ backup copy.
 **Does it work on mobile data or behind a school/university network?**
 Yes. In those cases the connection goes through a relay.
 
+**Which version do I need?**
+The one for your Geometry Dash: `forg3studios.nexlevel-2.2091.geode` for GD 2.2091 (all the features),
+`forg3studios.nexlevel.geode` for GD 2.2081. Players on different GD versions can't share a room.
+
+**Is it on the Geode mod list?**
+No, NexLevel is only on GitHub: get it from [Releases](../../releases). Once installed, it tells you
+when an update is out and installs it with one click.
+
 **Mac, Android, iOS?**
-Not yet. v1 is Windows only.
+Not yet. NexLevel is Windows only for now.
 
 ## 🛠️ Building from source
 
 ```powershell
 tools\test-core.ps1                 # core tests
-tools\build.ps1 -Target gd2208      # builds the mod -> build/out/gd2208/forg3studios.nexlevel.geode
+tools\setup-sdks.ps1                # Geode SDKs (v5 and v6)
+tools\build.ps1 -Target gd2209      # GD 2.2091 (Geode v6)
+tools\build.ps1 -Target gd2208      # GD 2.2081 (Geode v5)
 ```
 
 See [`docs/SETUP.md`](docs/SETUP.md) for the full setup and [`docs/RELAY.md`](docs/RELAY.md) to run your own
@@ -110,7 +140,8 @@ isn't possible, traffic goes through a relay that only sees encrypted data.
 | Path | Contents |
 | --- | --- |
 | `core/` | Game-independent C++20 core: protocol, sync, sessions, encryption, relay. Fully unit-tested. |
-| `compat/gd2208-geode5/` | The Geode mod for GD 2.2081: editor hooks, UI, settings. |
+| `compat/gd2208-geode5/` | The Geode mod: editor hooks, UI, settings. Builds for GD 2.2081. |
+| `compat/gd2209-geode6/` | Build for GD 2.2091 (Geode v6) from the same sources, with the v1.0.8 features. |
 | `shared-geode/` | Geode code shared between game versions. |
 | `deploy/relay/` | Relay server: systemd service and install script. |
 | `tools/` | Build, test and deploy scripts. |
