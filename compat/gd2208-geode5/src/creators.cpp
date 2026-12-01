@@ -58,8 +58,12 @@ std::string handleFrom(const std::string& link) {
 }
 
 std::string profileUrl(const Creator& c) { return "https://www.tiktok.com/@" + c.handle; }
-// ttl=1h: when a creator changes their TikTok picture, the new one shows up within an hour.
-std::string pictureUrl(const Creator& c) { return "https://unavatar.io/tiktok/" + c.handle + "?ttl=1h"; }
+// The TikTok picture through unavatar.io (ttl=1h: a new picture shows up within an hour), converted to
+// PNG by images.weserv.nl: TikTok serves WebP/AVIF, which the game can't open. weserv keeps a copy
+// for a day at most (maxage=1d).
+std::string pictureUrl(const Creator& c) {
+    return "https://images.weserv.nl/?url=unavatar.io%2Ftiktok%2F" + c.handle + "%3Fttl%3D1h&output=png&w=96&h=96&fit=cover&maxage=1d";
+}
 
 // A scrolling column of creators: round profile picture, name, @handle, TikTok button.
 class CreatorsColumn : public CCNode {
@@ -100,7 +104,7 @@ public:
             content->addChild(card);
             // Round profile picture (the letter shows until it loads, or if it can't).
             const float r = 13.f, py = top - 21.f;
-            auto* fallback = kit::avatar(c.name, ui::peerColor(static_cast<std::uint16_t>(i + 1)), r);
+            auto* fallback = kit::avatar(c.name, kit::kViolet, r);
             fallback->setPosition({cx, py});
             content->addChild(fallback, 1);
             auto* stencil = CCDrawNode::create();
@@ -111,10 +115,12 @@ public:
             auto* pic = LazySprite::create({r * 2.f, r * 2.f}, false);
             pic->setAutoResize(true);
             Ref<CCNode> fb = fallback;
-            pic->setLoadCallback([fb](Result<> res) {
+            const std::string who = c.handle;
+            pic->setLoadCallback([fb, who](Result<> res) {
                 if (res.isOk()) fb->setVisible(false);
+                else log::warn("NexLevel: profile picture of @{} not loaded: {}", who, res.unwrapErr());
             });
-            pic->loadFromUrl(pictureUrl(c), LazySprite::Format::kFmtUnKnown, true);  // never the copy from last time
+            pic->loadFromUrl(pictureUrl(c), LazySprite::Format::kFmtPng, true);  // never the copy from last time
             clip->addChild(pic);
             // Animated TikTok-coloured ring around the picture (drawn by drawFrame).
             auto* ring = CCDrawNode::create();
@@ -240,6 +246,8 @@ private:
         sub->setPosition({size.width / 2.f, size.height - 37.f});
         this->addChild(sub);
         m_scroll = ScrollLayer::create(CCSize{size.width - 10.f, size.height - 60.f});
+        m_scroll->ignoreAnchorPointForPosition(false);  // place it by its bottom-left corner
+        m_scroll->setAnchorPoint({0.f, 0.f});
         m_scroll->setPosition({5.f, 16.f});
         this->addChild(m_scroll);
         // Down arrow (a small chevron) under the list.

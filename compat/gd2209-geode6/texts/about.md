@@ -41,7 +41,7 @@ NexLevel does **not** collect, upload or sell any data, and has no analytics.
 - **Discord status:** if the Discord app is running, NexLevel tells it what you're doing (hosting / in a room, player count) so it shows on your profile. Only your local Discord app is contacted. Turn it off in the settings.
 - **Room list:** for public and private rooms (the host chooses; hidden rooms are never listed), the room's name (or level name), the host's GD name and the player count are listed on the relay so others can find it. A private room's code is never listed: players who ask to join get in only if the host accepts.
 - **Community numbers:** the main-menu NexLevel menu reads public counters (downloads on GitHub / the Geode index, players and rooms on the relays). They are totals only: no names or IPs.
-- **Creators list:** the Creators column reads the list of creators from the NexLevel GitHub repository, and their TikTok profile pictures through unavatar.io. Like any website, those servers see your IP address; nothing else is sent.
+- **Creators list:** the Creators column reads the list of creators from the NexLevel GitHub repository, and their TikTok profile pictures through unavatar.io and images.weserv.nl (which converts them to PNG). Like any website, those servers see your IP address; nothing else is sent.
 - **Update check:** at startup NexLevel asks GitHub for the latest official release (can be turned off in the settings). Nothing about you is sent.
 - **Local files only:** settings, the ban list, the host's autosaves and restore points are saved on the host's PC.
 
