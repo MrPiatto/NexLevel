@@ -24,10 +24,11 @@ public:
     static NexMenu* create(bool fromEditor = true);
     // Shows a tab (the chat tab also puts the cursor in the message box).
     void openTab(Tab tab);
+    // Keeps the fitted size after GD's opening animation (see m_fitScale).
+    void show() override;
 
 protected:
     bool init() override;
-    void show() override;
     float m_fitScale = 1.f;  // < 1 on narrow screens, so the menu and the Creators column fit
     void buildTab();
     void refresh(float);
