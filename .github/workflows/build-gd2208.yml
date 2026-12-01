@@ -43,4 +43,4 @@ jobs:
           name: NexLevel ${{ github.ref_name }} (GD 2.2081)
           body_path: compat/release-notes-2.2081.md
           prerelease: false
-          make_latest: true
+          make_latest: false
