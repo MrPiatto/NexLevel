@@ -15,6 +15,7 @@ struct RelayStats {
     std::size_t pipes = 0;           // players currently connected through the relay
     std::uint64_t bytesRelayed = 0;  // total, both directions
     std::uint64_t joinsRefused = 0;
+    std::size_t online = 0;          // games with the mod open (heartbeats in the last few minutes)
 };
 
 class RelayServer {
@@ -31,6 +32,9 @@ public:
         std::chrono::seconds joinRequestTimeout{45};  // a private room's host must answer within this
         std::size_t maxJoinRequestsPerRoom = 8;       // waiting at once
         std::size_t maxJoinRequestsPerIpPerMinute = 6;
+        std::chrono::seconds onlineWindow{300};  // a game counts as online this long after its heartbeat
+        std::size_t maxInstancesPerIp = 16;      // games counted per IP address (anti-inflation)
+        std::size_t maxInstances = 500000;
     };
 
     RelayServer();

@@ -75,6 +75,39 @@ struct RelayServer::Impl : std::enable_shared_from_this<RelayServer::Impl> {
         std::map<std::uint32_t, Pending> requests;  // players asking a private room's host to join
     };
     std::unordered_map<std::string, std::deque<Clock::time_point>> requestTimes;  // per ip, io thread only
+    // Heartbeats: random instance id -> (last seen, ip). Nothing else is kept, and only in memory.
+    struct Beat {
+        Clock::time_point at;
+        std::string ip;
+    };
+    std::unordered_map<std::uint64_t, Beat> beats;          // io thread only
+    std::unordered_map<std::string, std::size_t> beatsPerIp;  // io thread only
+    std::atomic<std::size_t> onlineCount{0};
+
+    void heartbeat(std::uint64_t instance, const std::string& ip) {
+        if (instance == 0) return;  // just asking
+        const auto now = Clock::now();
+        if (auto it = beats.find(instance); it != beats.end()) {
+            it->second.at = now;
+            return;
+        }
+        auto& n = beatsPerIp[ip];
+        if (n >= opt.maxInstancesPerIp || beats.size() >= opt.maxInstances) return;
+        ++n;
+        beats.emplace(instance, Beat{now, ip});
+        onlineCount = beats.size();
+    }
+    void pruneBeats(Clock::time_point now) {
+        for (auto it = beats.begin(); it != beats.end();) {
+            if (now - it->second.at > opt.onlineWindow) {
+                if (auto p = beatsPerIp.find(it->second.ip); p != beatsPerIp.end() && --p->second == 0) beatsPerIp.erase(p);
+                it = beats.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        onlineCount = beats.size();
+    }
     std::unordered_map<std::uint32_t, Room> rooms;  // io thread only
 
     // ---- network ----
@@ -298,6 +331,23 @@ struct RelayServer::Impl : std::enable_shared_from_this<RelayServer::Impl> {
                 asio::async_write(*sock, asio::buffer(*reply), [sock, reply](std::error_code, std::size_t) { closeSocket(*sock); });
                 return;
             }
+            if (kind == Kind::Heartbeat) {  // "the mod is open" (anonymous, random id per game start)
+                const std::string ip = slot->ip;
+                asio::async_read(*sock, asio::buffer(hs->body.data(), 8), [this, sock, hs, ip](std::error_code bec, std::size_t) {
+                    hs->timer.cancel();
+                    if (bec) return;
+                    auto msg = decodeBody(Kind::Heartbeat, std::span(hs->body.data(), 8));
+                    if (!msg) { closeSocket(*sock); return; }
+                    heartbeat(msg->instance, ip);
+                    Message st{Kind::OnlineStats};
+                    st.statRooms = static_cast<std::uint32_t>(roomCount.load());
+                    st.statPlayers = static_cast<std::uint32_t>(roomCount.load() + pipeCount.load());
+                    st.statOnline = static_cast<std::uint32_t>(onlineCount.load());
+                    auto reply = std::make_shared<std::vector<std::uint8_t>>(encode(st));
+                    asio::async_write(*sock, asio::buffer(*reply), [sock, reply](std::error_code, std::size_t) { closeSocket(*sock); });
+                });
+                return;
+            }
             if (kind == Kind::Probe) {  // latency check from a host choosing the nearest relay
                 hs->timer.cancel();
                 auto pong = std::make_shared<std::vector<std::uint8_t>>(encode(Message{Kind::Pong}));
@@ -463,6 +513,7 @@ struct RelayServer::Impl : std::enable_shared_from_this<RelayServer::Impl> {
                 else ++it;
             }
             roomCount = rooms.size();
+            pruneBeats(now);
             const auto cutoff = now - std::chrono::minutes(1);
             for (auto it = requestTimes.begin(); it != requestTimes.end();) {
                 while (!it->second.empty() && it->second.front() < cutoff) it->second.pop_front();
@@ -522,7 +573,7 @@ void RelayServer::stop() {
 }
 
 RelayStats RelayServer::stats() const {
-    return RelayStats{m->roomCount.load(), m->pipeCount.load(), m->bytes.load(), m->refused.load()};
+    return RelayStats{m->roomCount.load(), m->pipeCount.load(), m->bytes.load(), m->refused.load(), m->onlineCount.load()};
 }
 
 } // namespace nexlevel::relay

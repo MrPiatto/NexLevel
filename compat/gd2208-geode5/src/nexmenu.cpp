@@ -543,8 +543,8 @@ void NexMenu::updateLive() {
     if (m_communityText) {
         const auto& st = communityStats();
         auto num = [](const std::optional<int>& v) { return v ? std::to_string(*v) : std::string("-"); };
-        kit::setTextIfChanged(m_communityText, num(st.online) + " online now   |   " + num(st.rooms) + " rooms   |   " +
-                                                   num(st.downloads) + " downloads");
+        kit::setTextIfChanged(m_communityText, num(st.online) + " online   |   " + num(st.rooms) + " rooms (" + num(st.inRooms) +
+                                                   " in rooms)   |   " + num(st.downloads) + " downloads");
     }
 
     // Header status.
@@ -1054,6 +1054,7 @@ void NexMenu::onSaveRelay(CCObject*) {
 class $modify(NLMenuLayerButton, MenuLayer) {
     bool init() {
         if (!MenuLayer::init()) return false;
+        nexlevel::mod::startOnlinePresence();
         constexpr float kSize = 38.f;
         auto* face = CCNode::create();
         face->setContentSize({kSize, kSize});

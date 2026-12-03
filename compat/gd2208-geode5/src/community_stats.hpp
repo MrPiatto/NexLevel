@@ -7,11 +7,15 @@ namespace nexlevel::mod {
 
 struct CommunityStats {
     std::optional<int> downloads;  // total .geode downloads (not unique players)
-    std::optional<int> online;     // hosts + players connected through the official relays
+    std::optional<int> online;     // games with NexLevel open (heartbeats), or players in rooms on older relays
+    std::optional<int> inRooms;    // hosts + players connected through the official relays
     std::optional<int> rooms;      // rooms open on the official relays
 };
 
 const CommunityStats& communityStats();
 void refreshCommunityStats();  // at most once a minute; results arrive asynchronously
+// "The mod is open" heartbeat to the official relay, every 2 minutes for the whole game (setting
+// "count-online"; when off, the relay is only asked for the numbers). Call once, from the main menu.
+void startOnlinePresence();
 
 } // namespace nexlevel::mod

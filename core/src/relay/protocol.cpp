@@ -60,6 +60,8 @@ std::optional<std::size_t> bodySize(Kind k) noexcept {
         case Kind::JoinAnswer: return 7;
         case Kind::JoinAsk: return 8 + kJoinNameSize;
         case Kind::JoinReply: return 3;
+        case Kind::Heartbeat: return 8;
+        case Kind::OnlineStats: return 12;
     }
     return std::nullopt;
 }
@@ -77,6 +79,8 @@ std::vector<std::uint8_t> encode(const Message& m) {
         case Kind::Incoming: w.u32(m.stream); break;
         case Kind::Error: w.u8(static_cast<std::uint8_t>(m.error)); break;
         case Kind::Stats: w.u32(m.statRooms); w.u32(m.statPlayers); break;
+        case Kind::OnlineStats: w.u32(m.statRooms); w.u32(m.statPlayers); w.u32(m.statOnline); break;
+        case Kind::Heartbeat: w.u64(m.instance); break;
         case Kind::Announce: for (auto b : m.listing) w.u8(b); break;
         case Kind::RoomList: w.u16(m.count); break;
         case Kind::JoinRequest: w.u32(m.roomId); w.u32(m.accountId); putName(w, m.name); break;
@@ -116,6 +120,8 @@ std::optional<Message> decodeBody(Kind k, std::span<const std::uint8_t> body) {
             break;
         }
         case Kind::Stats: m.statRooms = r.u32(); m.statPlayers = r.u32(); break;
+        case Kind::OnlineStats: m.statRooms = r.u32(); m.statPlayers = r.u32(); m.statOnline = r.u32(); break;
+        case Kind::Heartbeat: m.instance = r.u64(); break;
         case Kind::Announce: for (auto& b : m.listing) b = r.u8(); break;
         case Kind::RoomList: m.count = r.u16(); break;
         case Kind::JoinRequest: m.roomId = r.u32(); m.accountId = r.u32(); m.name = getName(r); break;
@@ -187,6 +193,38 @@ std::vector<std::optional<float>> probeRelays(const std::vector<RelayEndpoint>& 
         p->socket.close(ec);
         p->resolver.cancel();
     }
+    return out;
+}
+
+std::optional<OnlineCounters> sendHeartbeat(const RelayEndpoint& relay, std::uint64_t instance, std::chrono::milliseconds timeout) {
+    using asio::ip::tcp;
+    std::optional<OnlineCounters> out;
+    asio::io_context io;
+    tcp::resolver resolver(io);
+    tcp::socket socket(io);
+    std::array<std::uint8_t, kHeaderSize + 12> reply{};
+    Message hb{Kind::Heartbeat};
+    hb.instance = instance;
+    const auto request = encode(hb);
+    resolver.async_resolve(relay.host, std::to_string(relay.port), [&](std::error_code ec, tcp::resolver::results_type results) {
+        if (ec) return;
+        asio::async_connect(socket, results, [&](std::error_code cec, const tcp::endpoint&) {
+            if (cec) return;
+            asio::async_write(socket, asio::buffer(request), [&](std::error_code wec, std::size_t) {
+                if (wec) return;
+                asio::async_read(socket, asio::buffer(reply), [&](std::error_code rec, std::size_t) {
+                    if (rec) return;
+                    std::span<const std::uint8_t> all(reply);
+                    if (decodeHeader(all.first(kHeaderSize)) != Kind::OnlineStats) return;
+                    if (auto m = decodeBody(Kind::OnlineStats, all.subspan(kHeaderSize))) out = OnlineCounters{m->statRooms, m->statPlayers, m->statOnline};
+                });
+            });
+        });
+    });
+    io.run_for(timeout);
+    std::error_code ec;
+    socket.close(ec);
+    resolver.cancel();
     return out;
 }
 

@@ -9,6 +9,7 @@
 #include <nexlevel/core/relay/protocol.hpp>
 
 #include <chrono>
+#include <random>
 #include <thread>
 
 using namespace geode::prelude;
@@ -18,6 +19,7 @@ namespace nexlevel::mod {
 namespace {
 
 CommunityStats g_stats;
+bool g_heartbeatOnline = false;  // the relay answered a heartbeat: `online` is games with the mod open
 int g_githubDownloads = -1;
 int g_indexDownloads = -1;
 std::chrono::steady_clock::time_point g_lastRefresh{};
@@ -80,20 +82,63 @@ void refreshCommunityStats() {
     // Live players and rooms: ask every official relay (blocking query, so on a worker thread).
     std::thread([relays = relayDirectory()] {
         auto counters = relay::queryRelayStats(relays, std::chrono::milliseconds(3000));
-        int online = 0, rooms = 0;
+        int players = 0, rooms = 0;
         bool any = false;
         for (auto& c : counters) {
             if (!c) continue;
             any = true;
-            online += static_cast<int>(c->players);
+            players += static_cast<int>(c->players);
             rooms += static_cast<int>(c->rooms);
         }
-        geode::queueInMainThread([any, online, rooms] {
+        geode::queueInMainThread([any, players, rooms] {
             if (!any) return;
-            g_stats.online = online;
+            g_stats.inRooms = players;
             g_stats.rooms = rooms;
+            if (!g_heartbeatOnline) g_stats.online = players;  // relay without heartbeats yet
         });
     }).detach();
+}
+
+namespace {
+// Random per game start: tells the relay "one more game" without saying whose.
+std::uint64_t instanceId() {
+    static const std::uint64_t id = [] {
+        std::random_device rd;
+        std::uint64_t v = 0;
+        while (v == 0) v = (static_cast<std::uint64_t>(rd()) << 32) ^ rd();
+        return v;
+    }();
+    return id;
+}
+
+void beatNow() {
+    auto relays = relayDirectory();
+    if (relays.empty()) return;
+    const std::uint64_t instance = Mod::get()->getSettingValue<bool>("count-online") ? instanceId() : 0;
+    // All games beat to the first official relay, so each one is counted once.
+    std::thread([relay = relays.front(), instance] {
+        auto c = relay::sendHeartbeat(relay, instance, std::chrono::milliseconds(4000));
+        if (!c) return;
+        const int online = static_cast<int>(c->online);
+        geode::queueInMainThread([online] {
+            g_heartbeatOnline = true;
+            g_stats.online = std::max(online, g_stats.inRooms.value_or(0));
+        });
+    }).detach();
+}
+
+class Heartbeat : public CCObject {
+public:
+    void tick(float) { beatNow(); }
+};
+} // namespace
+
+void startOnlinePresence() {
+    static Heartbeat* beat = nullptr;
+    if (beat) return;
+    beat = new Heartbeat();  // lives for the whole game
+    CCScheduler::get()->scheduleSelector(schedule_selector(Heartbeat::tick), beat, 120.f, false);
+    beatNow();
 }
 
 } // namespace nexlevel::mod

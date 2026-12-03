@@ -42,6 +42,7 @@ NexLevel does **not** collect, upload or sell any data, and has no analytics.
 - **Room list:** for public and private rooms (the host chooses; hidden rooms are never listed), the room's name (or level name), the host's GD name and the player count are listed on the relay so others can find it. A private room's code is never listed: players who ask to join get in only if the host accepts.
 - **Community numbers:** the main-menu NexLevel menu reads public counters (downloads on GitHub / the Geode index, players and rooms on the relays). They are totals only: no names or IPs.
 - **Creators list:** the Creators column reads the list of creators from the NexLevel GitHub repository, and their TikTok profile pictures from the same repository (or unavatar.io if one is missing). Like any website, those servers see your IP address; nothing else is sent.
+- **Online count:** while the game is open, NexLevel tells the official relay every 2 minutes that the mod is running, using a random number that changes every time you start the game (no name, no account), so the main menu can show how many players are online. Turn it off with the setting "Count me as online".
 - **Update check:** at startup NexLevel asks GitHub for the latest official release (can be turned off in the settings). Nothing about you is sent.
 - **Local files only:** settings, the ban list, the host's autosaves and restore points are saved on the host's PC.
 

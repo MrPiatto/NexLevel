@@ -39,6 +39,8 @@ enum class Kind : std::uint8_t {
     JoinRequest = 9,  // player: u32 roomId, u32 accountId, 24 bytes name. Asks a private room's host to
                       // let them in; the relay answers JoinReply (or Error) and closes
     JoinAnswer = 10,  // host control: u32 requestId, u8 accepted, u16 roomKey
+    Heartbeat = 11,   // any game with the mod open: u64 instance (random per game start, 0 = just ask);
+                      // the relay answers OnlineStats and closes
     // from the relay
     RoomOpened = 0x81,  // u32 roomId, u64 secret
     Incoming = 0x82,    // u32 stream: open a data connection for it
@@ -49,6 +51,7 @@ enum class Kind : std::uint8_t {
     RoomList = 0x87,    // u16 count, then count records of (u32 roomId + kListingSize listing bytes)
     JoinAsk = 0x88,     // to the host: u32 requestId, u32 accountId, 24 bytes name (someone asks to join)
     JoinReply = 0x89,   // to the player: u8 accepted, u16 roomKey (0 when declined)
+    OnlineStats = 0x8A, // u32 rooms, u32 players in rooms, u32 games with the mod open (last few minutes)
 };
 
 enum class ErrorCode : std::uint8_t { NoRoom = 1, RoomFull = 2, RelayBusy = 3, BadRequest = 4, Timeout = 5 };
@@ -66,6 +69,8 @@ struct Message {
     ErrorCode error = ErrorCode::BadRequest;
     std::uint32_t statRooms = 0;
     std::uint32_t statPlayers = 0;
+    std::uint32_t statOnline = 0;
+    std::uint64_t instance = 0;  // Heartbeat
     std::array<std::uint8_t, 48> listing{};
     std::uint16_t count = 0;
     // Join requests (stream = request id).
@@ -115,6 +120,14 @@ struct RelayCounters {
     std::uint32_t players = 0;
 };
 std::vector<std::optional<RelayCounters>> queryRelayStats(const std::vector<RelayEndpoint>& relays, std::chrono::milliseconds timeout);
+// "The mod is open": counts this game as online for a few minutes (instance 0: not counted, just asks)
+// and returns the relay's counters. Blocking; nullopt if unreachable or an older relay.
+struct OnlineCounters {
+    std::uint32_t rooms = 0;
+    std::uint32_t players = 0;  // in rooms
+    std::uint32_t online = 0;   // games with the mod open
+};
+std::optional<OnlineCounters> sendHeartbeat(const RelayEndpoint& relay, std::uint64_t instance, std::chrono::milliseconds timeout);
 // Public rooms listed on a relay (blocking). Empty if none, unreachable or an older relay.
 std::vector<PublicRoom> listPublicRooms(const RelayEndpoint& relay, std::chrono::milliseconds timeout);
 // Asks a private room's host to let this player in (blocking until the host answers, up to `timeout`).

@@ -271,7 +271,34 @@ void testRelayErrors() {
 
 } // namespace
 
+// "Mod open" heartbeats: counted once per game, instance 0 only asks, capped per IP.
+void testHeartbeat() {
+    relay::RelayServer::Options opt;
+    opt.maxInstancesPerIp = 3;
+    relay::RelayServer server(opt);
+    auto port = server.start(0, true);
+    CHECK(port.has_value());
+    if (!port) return;
+    const relay::RelayEndpoint ep{3, "test", "127.0.0.1", *port};
+    auto ask = relay::sendHeartbeat(ep, 0, std::chrono::milliseconds(1500));
+    CHECK(ask && ask->online == 0);
+    auto a = relay::sendHeartbeat(ep, 111, std::chrono::milliseconds(1500));
+    CHECK(a && a->online == 1);
+    auto again = relay::sendHeartbeat(ep, 111, std::chrono::milliseconds(1500));
+    CHECK(again && again->online == 1);  // the same game is counted once
+    relay::sendHeartbeat(ep, 222, std::chrono::milliseconds(1500));
+    relay::sendHeartbeat(ep, 333, std::chrono::milliseconds(1500));
+    auto capped = relay::sendHeartbeat(ep, 444, std::chrono::milliseconds(1500));
+    CHECK(capped && capped->online == 3);  // at most 3 games from one IP
+    CHECK(server.stats().online == 3);
+    // Old clients still get the plain counters.
+    auto counters = relay::queryRelayStats({ep}, std::chrono::milliseconds(1500));
+    CHECK(counters.size() == 1 && counters[0].has_value());
+    server.stop();
+}
+
 void runRelayTests() {
+    testHeartbeat();
     testRelayCode();
     testRelaySession();
     testRelayErrors();

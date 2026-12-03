@@ -35,6 +35,12 @@
 			"description": "At startup, check the official NexLevel releases and offer to install a newer version (rooms need everyone on the same version).",
 			"default": true
 		},
+		"count-online": {
+			"type": "bool",
+			"name": "Count me as online",
+			"description": "While the game is open, tell the NexLevel relay every few minutes that the mod is running, so the main menu can show how many players are online. Anonymous: a random number that changes every time you start the game, no name or account.",
+			"default": true
+		},
 		"show-ping": {
 			"type": "bool",
 			"name": "Show ping in the editor",

@@ -67,7 +67,7 @@ int main(int argc, char** argv) {
         if (std::chrono::steady_clock::now() - lastLog >= std::chrono::minutes(1)) {
             lastLog = std::chrono::steady_clock::now();
             auto st = server.stats();
-            logLine("rooms=%zu players=%zu relayed=%llu refused=%llu", st.rooms, st.pipes,
+            logLine("rooms=%zu players=%zu online=%zu relayed=%llu refused=%llu", st.rooms, st.pipes, st.online,
                 static_cast<unsigned long long>(st.bytesRelayed), static_cast<unsigned long long>(st.joinsRefused));
         }
     }
