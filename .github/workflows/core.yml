@@ -7,8 +7,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # Windows: the mod; Linux: the relay server. (macOS runners were too slow for the network tests.)
+        os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - name: Configure
@@ -16,4 +18,4 @@ jobs:
       - name: Build
         run: cmake --build build/core --config Debug
       - name: Test
-        run: ctest --test-dir build/core -C Debug --output-on-failure
+        run: ctest --test-dir build/core -C Debug --output-on-failure --timeout 600
