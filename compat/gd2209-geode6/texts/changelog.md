@@ -1,3 +1,7 @@
+# v1.0.9
+- **Online players:** the main menu now counts everyone who has NexLevel open, not only players in a room. Anonymous (a random number per game start); turn it off with the setting "Count me as online".
+- New creators show up in the Creators column without updating the mod.
+
 # v1.0.8
 - **Creators:** a new Creators column on the right of the NexLevel menu (it scrolls) lists the TikTokers who make videos about NexLevel, with their profile picture. Tap TikTok to open their profile in your browser.
 - **Live mouse pointers:** see where the other players' mouse is, with their name (setting "Show mouse pointers").

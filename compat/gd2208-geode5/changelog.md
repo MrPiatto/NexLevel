@@ -1,3 +1,7 @@
+# v1.0.9
+- **Online players:** the main menu now counts everyone who has NexLevel open, not only players in a room. Anonymous (a random number per game start); turn it off with the setting "Count me as online".
+- New creators show up in the Creators column without updating the mod.
+
 # v1.0.8
 - **Creators:** a new Creators column on the right of the NexLevel menu (it scrolls) lists the TikTokers who make videos about NexLevel, with their profile picture. Tap TikTok to open their profile in your browser.
 - **New features are on Geometry Dash 2.2091.** NexLevel v1.0.8 for GD 2.2091 adds live mouse pointers, "editing" outlines, object locks, co-hosts, spectators, room names and a session timelapse. To get them, update Geometry Dash on Steam (and Geode), then download NexLevel for GD 2.2091 from GitHub (Releases page) and put it in `Geometry Dash/geode/mods`.
