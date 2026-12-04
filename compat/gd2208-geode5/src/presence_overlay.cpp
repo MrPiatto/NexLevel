@@ -152,15 +152,15 @@ public:
                     continue;
                 }
                 auto& s = m_cursorShown[p.peer];
-                if (!s.init) s = {p.cx, p.cy, 1.f, true};
-                s.x += (p.cx - s.x) * .4f;
-                s.y += (p.cy - s.y) * .4f;
+                s = {p.cx, p.cy, 1.f, true};  // exactly where it was sent, no easing
                 if (!view.containsPoint({s.x, s.y})) continue;
                 pointed[p.peer] = true;
                 const auto c = colorFor(p.peer);
-                const float k = 12.f * px;
+                // A quarter of a block (30 units) in the level: grows and shrinks with the zoom,
+                // never smaller than a few pixels. The tip is the exact point.
+                const float k = std::max(7.5f, 5.f * px);
                 CCPoint arrow[4] = {{s.x, s.y}, {s.x + .30f * k, s.y - 1.f * k}, {s.x + .48f * k, s.y - .58f * k}, {s.x + .9f * k, s.y - .52f * k}};
-                m_collabDraw->drawPolygon(arrow, 4, rgba(c, 1.f), .9f * px, ccColor4F{0.f, 0.f, 0.f, .85f});
+                m_collabDraw->drawPolygon(arrow, 4, rgba(c, 1.f), std::min(.6f * px, k * .08f), ccColor4F{0.f, 0.f, 0.f, .85f});
                 auto*& label = m_cursorLabels[p.peer];
                 if (!label) {
                     label = CCLabelBMFont::create(sm->peerName(p.peer).c_str(), "bigFont.fnt");
@@ -169,7 +169,7 @@ public:
                     m_collabLayer->addChild(label, 4);
                 }
                 label->setVisible(true);
-                label->setScale(.26f * px);
+                label->setScale(std::min(.22f * px, k * .05f));
                 label->setPosition({s.x + .8f * k, s.y - .9f * k});
             }
         }

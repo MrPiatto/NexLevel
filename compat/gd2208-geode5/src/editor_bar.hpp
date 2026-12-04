@@ -1,6 +1,6 @@
 #pragma once
-// The NexLevel bar at the top of the editor: a small tab that drops down a strip with the room
-// status and quick buttons (menu, players, chat, look here). Replaces the old button in the Esc menu.
+// The NexLevel icon at the top right of the editor (left of GD's Grid button): status dot, ping next
+// to it, and a strip with the room status and quick buttons (menu, players, chat, look here).
 #include <Geode/Geode.hpp>
 
 namespace nexlevel::mod {

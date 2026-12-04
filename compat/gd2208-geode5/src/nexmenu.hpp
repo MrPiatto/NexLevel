@@ -26,6 +26,9 @@ public:
     void openTab(Tab tab);
     // Keeps the fitted size after GD's opening animation (see m_fitScale).
     void show() override;
+    // Esc closes the menu (GD's own close button is hidden, which also turned Esc off).
+    void keyBackClicked() override;
+    void keyDown(cocos2d::enumKeyCodes key, double timestamp) override;
 
 protected:
     bool init() override;
@@ -56,6 +59,11 @@ protected:
     void buildNetwork();
     void buildSettings();
     void buildChat();
+    // Chat messages only: redrawn when new ones arrive, without touching the message box
+    // (rebuilding it would drop the cursor while the player is typing).
+    void buildChatLines();
+    std::vector<cocos2d::CCNode*> m_chatLines;
+    std::size_t m_chatShown = 0;
     void buildHistory();
     void onBans(cocos2d::CCObject*);
     void onReportBug(cocos2d::CCObject*);

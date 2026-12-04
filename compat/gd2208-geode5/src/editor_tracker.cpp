@@ -24,7 +24,9 @@
 
 #include <algorithm>
 #include <chrono>
+#include <deque>
 #include <memory>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -93,7 +95,10 @@ bool editorBusy(EditorUI* ui) {
 class EditorTracker : public nexlevel::mod::IEditorBridge {
 public:
     explicit EditorTracker(LevelEditorLayer* layer) : m_layer(layer) {}
-    ~EditorTracker() override { dropAll(); }
+    ~EditorTracker() override {
+        dropAll();
+        for (auto& [o, _] : m_graveyard) o->release();
+    }
 
     void setPaused(bool paused) { m_paused = paused; }
 
@@ -412,14 +417,20 @@ public:
 
     // Safety net for edits made by paths no hook sees (some tools, triggers' settings screens,
     // other mods): a few objects per frame are re-read and compared, and after each full pass
-    // anything that left the level unnoticed is reported. ~100 objects per frame: a 50k-object
-    // level is fully checked every few seconds.
+    // anything that left the level unnoticed is reported. Reading an object (its save string) is
+    // slow, so at most kSweepPerFrame objects or ~0.6 ms per frame: a 50k-object level is fully
+    // checked in about half a minute.
     void sweep() {
         auto* arr = m_layer->m_objects;
         if (!arr) return;
         const unsigned n = arr->count();
-        const unsigned end = std::min(n, m_sweepIndex + kSweepPerFrame);
+        const auto started = std::chrono::steady_clock::now();
+        unsigned end = std::min(n, m_sweepIndex + kSweepPerFrame);
         for (unsigned i = m_sweepIndex; i < end; ++i) {
+            if ((i & 7) == 7 && std::chrono::steady_clock::now() - started > std::chrono::microseconds(600)) {
+                end = i;
+                break;
+            }
             auto* o = static_cast<GameObject*>(arr->objectAtIndex(i));
             if (!o || o->m_isSelected || isUnderEditorUI(o)) continue;  // selected ones are diffed every frame already
             auto it = m_cache.find(o);
@@ -553,9 +564,19 @@ public:
         }
         RemoteScope scope(*this);
         log::debug("NexLevel: applying {} remote change(s)", ids.size());
+        // New and replaced objects are created together at the end (one GD call per 2000 objects,
+        // instead of one per object: a mass edit from someone else no longer freezes the editor).
+        std::vector<std::pair<nls::NetId, const nls::PropMap*>> toSpawn;
+        auto queueSpawn = [&](nls::NetId id, const nls::PropMap& props) {
+            if (skipIncoming(props)) return;
+            if (!spawnable(props)) {
+                log::warn("NexLevel: skipped an object that GD cannot create (net id {})", id.value);
+                return;
+            }
+            toSpawn.emplace_back(id, &props);
+        };
         for (auto id : ids) {
             if (nls::isLevelSettings(id)) {  // not a GameObject: level-wide settings
-                log::debug("NexLevel trace: level settings update");
                 if (view->find(id)) applySettingsFromView(*view);
                 continue;
             }
@@ -568,15 +589,14 @@ public:
             }
             if (!state) {
                 if (obj) {
-                    log::debug("NexLevel trace: delete {} (obj id {})", id.value, obj->m_objectID);
-                    removeForRemote(obj);  // our references keep it alive until unmap/forget
+                    removeForRemote(obj);  // kept alive in the graveyard
                     unmap(obj);
                     forget(obj);
                 }
                 continue;
             }
             if (!obj) {
-                if (!skipIncoming(state->props)) spawn(id, state->props);
+                queueSpawn(id, state->props);
                 continue;
             }
             auto cached = m_cache.find(obj);
@@ -585,13 +605,13 @@ public:
                 m_deferred.insert(id);
                 continue;
             }
-            log::debug("NexLevel trace: replace {} (obj id {})", id.value, obj->m_objectID);
+            if (cached != m_cache.end() && moveInPlace(obj, cached->second, state->props)) continue;
             removeForRemote(obj);
             unmap(obj);
             forget(obj);
-            spawn(id, state->props);
-            log::debug("NexLevel trace: replaced {}", id.value);
+            queueSpawn(id, state->props);
         }
+        if (!toSpawn.empty()) spawnList(toSpawn);
     }
 
 private:
@@ -619,6 +639,27 @@ private:
         return it != props.end() && it->second == "31";
     }
 
+    // Only the position changed (the most common remote edit): the object is moved where it is,
+    // like GD's own move, instead of being deleted and created again.
+    bool moveInPlace(GameObject* o, const nls::PropMap& before, const nls::PropMap& after) {
+        if (before.size() != after.size()) return false;
+        for (auto b = before.begin(), a = after.begin(); b != before.end(); ++b, ++a) {
+            if (b->first != a->first) return false;
+            if (b->first != 2 && b->first != 3 && b->second != a->second) return false;
+        }
+        auto num = [](const nls::PropMap& m, int key) -> std::optional<float> {
+            auto it = m.find(key);
+            if (it == m.end()) return std::nullopt;
+            try { return std::stof(it->second); } catch (...) { return std::nullopt; }
+        };
+        const auto bx = num(before, 2), by = num(before, 3), ax = num(after, 2), ay = num(after, 3);
+        auto* ui = EditorUI::get();
+        if (!ui || !bx || !by || !ax || !ay) return false;
+        ui->moveObject(o, {*ax - *bx, *ay - *by});
+        cachePut(o, read(o));
+        return true;
+    }
+
     // Objects from the network must be something GD can build: a known object id (key 1).
     static bool spawnable(const nls::PropMap& props) {
         auto it = props.find(1);
@@ -634,7 +675,6 @@ private:
             return;
         }
         auto str = nls::toSaveString(props) + ";";
-        log::debug("NexLevel trace: spawn {}: {}", id.value, str.substr(0, 120));
         auto* objs = m_layer->createObjectsFromString(str, true, true);
         if (!objs || objs->count() == 0) {
             log::warn("NexLevel: could not create object for net id {}", id.value);
@@ -766,10 +806,21 @@ private:
             releaseFromEditor(exit);
         }
         releaseFromEditor(o);
+        bury(o);
         m_layer->removeObject(o, true);
         if (exit) {
             if (m_layer->m_objects && m_layer->m_objects->containsObject(exit)) m_layer->removeObject(exit, true);  // on screen or not
-            exit->release();
+            m_graveyard.emplace_back(exit, std::chrono::steady_clock::now());  // takes the reference above
+        }
+    }
+    void bury(GameObject* o) {
+        o->retain();
+        const auto now = std::chrono::steady_clock::now();
+        m_graveyard.emplace_back(o, now);
+        // Very long sessions: let go of the oldest once there are many (minutes old by then).
+        while (m_graveyard.size() > 40000 && now - m_graveyard.front().second > std::chrono::minutes(2)) {
+            m_graveyard.front().first->release();
+            m_graveyard.pop_front();
         }
     }
 
@@ -854,7 +905,11 @@ private:
     bool m_settingsDeferred = false;
     bool m_playtesting = false;
     unsigned m_sweepIndex = 0;
-    static constexpr unsigned kSweepPerFrame = 100;
+    static constexpr unsigned kSweepPerFrame = 40;
+    // Objects removed by remote changes stay alive until the editor closes: GD can still hold raw
+    // pointers to them for a while (its own delete keeps them in the undo list), and freeing them
+    // early crashed the editor after big remote edits.
+    std::deque<std::pair<GameObject*, std::chrono::steady_clock::time_point>> m_graveyard;
     std::uint16_t m_playSession = 0;
 };
 
@@ -915,7 +970,6 @@ class $modify(NLEditorUI, EditorUI) {
 
     void nlTick(float) {
         if (g_tracker) g_tracker->tick(this->getSelectedObjects(), m_selectedObject);
-        nexlevel::mod::updatePingHud(this);
         nexlevel::mod::updateEditorBar(this, m_editorLayer && m_editorLayer->m_playbackMode != PlaybackMode::Not);
     }
 

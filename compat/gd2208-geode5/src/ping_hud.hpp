@@ -1,12 +1,12 @@
 #pragma once
-#include <Geode/Geode.hpp>
+// The ping itself is drawn by the editor bar ("42 ms" next to the NexLevel icon, setting "show-ping").
+#include <cstdint>
 
 namespace nexlevel::mod {
 
-// Small "Ping 32 ms" label in the editor while in a room (setting "show-ping").
-void updatePingHud(cocos2d::CCNode* editorUI);
-
-// Who placed the single selected object (0 = nothing selected / not a room object). Set by the tracker.
+// Who placed the single selected object (0 = nothing selected / not a room object). Set by the tracker,
+// shown under the editor icon.
 void setSelectionCreator(std::uint16_t peer);
+std::uint16_t selectionCreator();
 
 } // namespace nexlevel::mod

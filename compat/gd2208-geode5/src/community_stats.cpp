@@ -19,7 +19,8 @@ namespace nexlevel::mod {
 namespace {
 
 CommunityStats g_stats;
-bool g_heartbeatOnline = false;  // the relay answered a heartbeat: `online` is games with the mod open
+bool g_heartbeatOnline = false;
+std::optional<bool> g_reachable;  // last heartbeat answered (main thread only)  // the relay answered a heartbeat: `online` is games with the mod open
 int g_githubDownloads = -1;
 int g_indexDownloads = -1;
 std::chrono::steady_clock::time_point g_lastRefresh{};
@@ -118,10 +119,14 @@ void beatNow() {
     // All games beat to the first official relay, so each one is counted once.
     std::thread([relay = relays.front(), instance] {
         auto c = relay::sendHeartbeat(relay, instance, std::chrono::milliseconds(4000));
-        if (!c) return;
+        if (!c) {
+            geode::queueInMainThread([] { g_reachable = false; });
+            return;
+        }
         const int online = static_cast<int>(c->online);
         geode::queueInMainThread([online] {
             g_heartbeatOnline = true;
+            g_reachable = true;
             g_stats.online = std::max(online, g_stats.inRooms.value_or(0));
         });
     }).detach();
@@ -132,6 +137,8 @@ public:
     void tick(float) { beatNow(); }
 };
 } // namespace
+
+std::optional<bool> relayReachable() { return g_reachable; }
 
 void startOnlinePresence() {
     static Heartbeat* beat = nullptr;

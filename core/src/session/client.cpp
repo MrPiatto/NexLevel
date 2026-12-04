@@ -539,9 +539,11 @@ void SessionClient::setLocalPresence(float x, float y, float zoom, std::optional
         pr.cx = cursor->first;
         pr.cy = cursor->second;
     }
-    if (!validPresence(pr) || (m->lastSentPresence && *m->lastSentPresence == pr)) return;
+    if (!validPresence(pr)) return;
     const auto now = Clock::now();
-    if (now - m->lastPresenceSent < std::chrono::milliseconds(100)) return;
+    // Unchanged: sent again once a second anyway, in case the host dropped the last one.
+    if (m->lastSentPresence && *m->lastSentPresence == pr && now - m->lastPresenceSent < std::chrono::seconds(1)) return;
+    if (now - m->lastPresenceSent < std::chrono::milliseconds(60)) return;  // ~16 per second: smooth pointers
     m->lastPresenceSent = now;
     m->lastSentPresence = pr;
     m->send(MsgType::PresenceUpdate, encode(pr));

@@ -17,5 +17,7 @@ void refreshCommunityStats();  // at most once a minute; results arrive asynchro
 // "The mod is open" heartbeat to the official relay, every 2 minutes for the whole game (setting
 // "count-online"; when off, the relay is only asked for the numbers). Call once, from the main menu.
 void startOnlinePresence();
+// Did the last heartbeat reach the official relay? Empty until the first one has finished.
+std::optional<bool> relayReachable();
 
 } // namespace nexlevel::mod

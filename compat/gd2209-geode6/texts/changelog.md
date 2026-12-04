@@ -1,3 +1,14 @@
+# v1.1.0
+- **NexLevel now supports only Geometry Dash 2.2091** (Geode v6). The last version for GD 2.2081 is v1.0.9.
+- **Fixed a crash** in the editor after someone else changed many objects at once.
+- **Less lag:** others' edits are applied in one go, moved objects are moved in place instead of being rebuilt, and the background check of the level reads far fewer objects per frame. Less log spam.
+- **New editor icon:** the NexLevel icon now sits next to GD's Grid button, with a status dot (green ONLINE, coloured by your ping IN ROOM, red OFFLINE) and your ping as a small coloured "42 ms" beside it. Tap it for the room status and quick buttons. It replaces the tab over the level slider and the old ping box. The Join button is gone from the editor (you join from the main menu).
+- **Pause menu for players:** if you're not the host, Esc no longer shows Save, Save and Play or Save and Exit; only the host can save the room's level.
+- **Chat:** a message arriving while you type no longer kicks you out of the text box.
+- **Esc** now closes the NexLevel menu.
+- **Room list:** a green stripe and globe for public rooms, a yellow stripe and lock for private ones.
+- **Mouse pointers:** smaller (a quarter of a block, it zooms with the level), exact at the tip, and updated more often with no delay.
+
 # v1.0.9
 - **Online players:** the main menu now counts everyone who has NexLevel open, not only players in a room. Anonymous (a random number per game start); turn it off with the setting "Count me as online".
 - New creators show up in the Creators column without updating the mod.

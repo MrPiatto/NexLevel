@@ -5,7 +5,7 @@
 	},
 	"id": "forg3studios.nexlevel",
 	"name": "NexLevel",
-	"version": "v1.0.9",
+	"version": "v1.1.0",
 	"developer": "Forg3 Studios",
 	"links": {
 		"homepage": "https://github.com/MrPiatto/NexLevel",
@@ -44,7 +44,7 @@
 		"show-ping": {
 			"type": "bool",
 			"name": "Show ping in the editor",
-			"description": "Shows your ping to the room in the editor while you are in a room.",
+			"description": "Shows your ping to the room next to the NexLevel icon in the editor while you are in a room.",
 			"default": true
 		},
 		"show-frames": {

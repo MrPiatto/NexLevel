@@ -1,4 +1,15 @@
-# NexLevel v1.0.9 for Geometry Dash 2.2091
+# NexLevel v1.1.0 for Geometry Dash 2.2091
+
+- **Fixed a crash** after someone else changed many objects at once, and **less lag** when others edit.
+- **New editor icon** next to GD's Grid button: status dot (ONLINE / IN ROOM / OFFLINE) and your ping as a small coloured "42 ms". Replaces the tab and the ping box.
+- If you're not the host, the pause menu hides the Save buttons.
+- Chat keeps your typing when a message arrives; Esc closes the NexLevel menu.
+- Room list: green stripe + globe for public rooms, yellow stripe + lock for private ones.
+- **Mouse pointers:** a quarter of a block, zoom with the level, exact tip, smoother.
+
+Rooms work with players still on v1.0.9.
+
+## v1.0.9
 
 - **Online players:** the main menu counts everyone who has NexLevel open, not only players in a room (anonymous; setting "Count me as online").
 
@@ -15,6 +26,6 @@
 
 **Install:** download `forg3studios.nexlevel-2.2091.geode` below and put it in `Geometry Dash/geode/mods` (GD 2.2091 + Geode v6). Everyone in a room needs the same GD version and NexLevel v1.0.8.
 
-On GD 2.2081? Use the **v1.0.9 (GD 2.2081)** release.
+GD 2.2081 is no longer supported: its last version is v1.0.9. To keep using NexLevel, update Geometry Dash on Steam and Geode to v6.
 
 New license: the code stays public so anyone can check it is safe, but it can't be copied, modified or redistributed.

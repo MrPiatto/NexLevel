@@ -642,7 +642,7 @@ struct SessionHost::Impl {
             auto pr = decodePresence(f.payload);
             if (!pr) { closeConn(conn, "malformed presence"); return; }
             const auto now = Clock::now();
-            if (now - p.lastPresence < std::chrono::milliseconds(50)) return;  // rate limit, drop extras
+            if (now - p.lastPresence < std::chrono::milliseconds(35)) return;  // rate limit, drop extras
             p.lastPresence = now;
             pr->peer = p.id;  // identity comes from the connection
             p.presence = pr;
@@ -935,7 +935,7 @@ void SessionHost::setLocalPresence(float x, float y, float zoom, std::optional<s
     }
     if (!validPresence(pr) || (m->hostPresence && *m->hostPresence == pr)) return;
     const auto now = Clock::now();
-    if (now - m->lastHostPresence < std::chrono::milliseconds(100)) return;
+    if (now - m->lastHostPresence < std::chrono::milliseconds(60)) return;
     m->lastHostPresence = now;
     m->hostPresence = pr;
     m->broadcastPresence(pr, 0);

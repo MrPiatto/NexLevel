@@ -9,10 +9,9 @@
 **Real-time collaborative level editing for Geometry Dash.**
 Build the same level with your friends, at the same time, from anywhere.
 
-![Version](https://img.shields.io/badge/version-1.0.9-ff5078)
+![Version](https://img.shields.io/badge/version-1.1.0-ff5078)
 ![Geometry Dash 2.2091](https://img.shields.io/badge/Geometry%20Dash-2.2091-6c5ce7)
-![Geometry Dash 2.2081](https://img.shields.io/badge/Geometry%20Dash-2.2081-8e7cc3)
-![Geode v6 / v5](https://img.shields.io/badge/Geode-v6%20%2F%20v5-14c8b4)
+![Geode v6](https://img.shields.io/badge/Geode-v6-14c8b4)
 ![Windows](https://img.shields.io/badge/platform-Windows-0078d4)
 
 by **Forg3 Studios**
@@ -21,7 +20,7 @@ by **Forg3 Studios**
 
 <img src=".github/media/preview.gif" width="300" alt="NexLevel v1.0.8: object locks">
 
-> **Status:** v1.0.9. If something doesn't work, please [open an issue](../../issues).
+> **Status:** v1.1.0. If something doesn't work, please [open an issue](../../issues).
 
 ---
 
@@ -35,7 +34,7 @@ by **Forg3 Studios**
 - **🏷️ Room names** in the room list, and a **session timelapse** in the History tab.
 - Chat with accents, other alphabets and emoji.
 
-> The new features are in the **GD 2.2091** version. The GD 2.2081 version keeps everything from v1.0.7.
+> NexLevel supports **Geometry Dash 2.2091** (Geode v6). GD 2.2081 is no longer supported (its last version is v1.0.9).
 
 ## ✨ What it does
 
@@ -73,10 +72,9 @@ and mobile data.
 
 ## 📥 Install
 
-1. Install [Geode](https://geode-sdk.org) for your Geometry Dash version.
+1. Update Geometry Dash to 2.2091 and install [Geode](https://geode-sdk.org) v6.
 2. Download NexLevel from [Releases](../../releases) and put it in `Geometry Dash/geode/mods`:
-   - GD **2.2091** (Geode v6): `forg3studios.nexlevel-2.2091.geode` (all the features)
-   - GD **2.2081** (Geode v5): `forg3studios.nexlevel.geode`
+   `forg3studios.nexlevel-2.2091.geode`
 3. Restart the game.
 
 > Everyone in a room needs the same Geometry Dash version and the same NexLevel version.
@@ -111,8 +109,8 @@ backup copy.
 Yes. In those cases the connection goes through a relay.
 
 **Which version do I need?**
-The one for your Geometry Dash: `forg3studios.nexlevel-2.2091.geode` for GD 2.2091 (all the features),
-`forg3studios.nexlevel.geode` for GD 2.2081. Players on different GD versions can't share a room.
+Geometry Dash 2.2091 with Geode v6, and `forg3studios.nexlevel-2.2091.geode`. GD 2.2081 is no longer
+supported (its last version is v1.0.9).
 
 **Is it on the Geode mod list?**
 No, NexLevel is only on GitHub: get it from [Releases](../../releases). Once installed, it tells you
@@ -128,7 +126,6 @@ With the [Geode CLI](https://docs.geode-sdk.org/getting-started/geode-cli) and t
 ```powershell
 cmake -S core -B build/core; cmake --build build/core; ctest --test-dir build/core   # core tests
 geode build -p compat/gd2209-geode6    # GD 2.2091 (Geode SDK v6.1.0)
-geode build -p compat/gd2208-geode5    # GD 2.2081 (Geode SDK v5.10.1)
 ```
 
 ### How it fits together
@@ -140,8 +137,8 @@ isn't possible, traffic goes through a relay that only sees encrypted data.
 | Path | Contents |
 | --- | --- |
 | `core/` | Game-independent C++20 core: protocol, sync, sessions, encryption, relay. Fully unit-tested. |
-| `compat/gd2208-geode5/` | The Geode mod: editor hooks, UI, settings. Builds for GD 2.2081. |
-| `compat/gd2209-geode6/` | Build for GD 2.2091 (Geode v6) from the same sources, with the v1.0.8 features. |
+| `compat/gd2208-geode5/` | The Geode mod's sources: editor hooks, UI, settings (built by `compat/gd2209-geode6`). |
+| `compat/gd2209-geode6/` | The build for GD 2.2091 (Geode v6). |
 | `shared-geode/` | Geode code shared between game versions. |
 
 ## 💬 Feedback

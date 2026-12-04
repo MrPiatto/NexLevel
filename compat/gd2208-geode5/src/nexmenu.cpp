@@ -18,6 +18,7 @@
 #include <nexlevel/core/sync/level_settings.hpp>
 
 #include <algorithm>
+#include <functional>
 #include <map>
 #include <cctype>
 #include <cstdio>
@@ -121,12 +122,20 @@ void NexMenu::show() {
     }
 }
 
+void NexMenu::keyBackClicked() { this->onClose(nullptr); }
+void NexMenu::keyDown(enumKeyCodes key, double timestamp) {
+    if (key == enumKeyCodes::KEY_Escape) {
+        this->onClose(nullptr);
+        return;
+    }
+    Popup::keyDown(key, timestamp);
+}
+
 std::string NexMenu::structure() const {
     auto* sm = SessionManager::get();
     std::string s = std::to_string(static_cast<int>(m_tab)) + "|" + std::to_string(static_cast<int>(sm->role())) + "|" +
                     (sm->roomCode() ? "c" : "-") + "|" + (m_showIp ? "i" : "-");
     for (auto& p : sm->peers()) s += "|" + std::to_string(p.id) + p.name + (p.viewOnly ? "v" : "");
-    if (m_tab == Tab::Chat) s += "|chat" + std::to_string(sm->chatCount());
     if (m_tab == Tab::History) s += "|h" + std::to_string(sm->historyCount());
     if (m_tab == Tab::Players) s += "|" + std::to_string(sm->presences().size()) + "|f" + std::to_string(sm->following().value_or(0));
     if (!m_fromEditor) s += "|pr" + std::to_string(sm->publicRooms().size()) + (sm->publicRoomsLoading() ? "l" : "");
@@ -148,6 +157,7 @@ void NexMenu::buildTab() {
     for (auto* n : m_dynamic) n->removeFromParent();
     m_dynamic.clear();
     m_codeInput = m_relayInput = m_chatInput = m_roomNameInput = nullptr;
+    m_chatLines.clear();
     m_communityText = nullptr;
     m_shownRooms.clear();
     m_restorePoints.clear();
@@ -235,18 +245,22 @@ void NexMenu::buildRoom() {
                 addText(sm->publicRoomsLoading() ? "Looking for rooms..." : "No rooms right now", 8.f, 16.f + 103.f, 140.f,
                         kit::kMuted, 0, {.5f, .5f});
                 addText("Host from your level's editor:", 7.f, 16.f + 103.f, 112.f, kit::kMuted, 0, {.5f, .5f});
-                addText("NexLevel bar at the top > Host room", 7.f, 16.f + 103.f, 100.f, kit::kText, 0, {.5f, .5f});
+                addText("NexLevel icon at the top right > Host", 7.f, 16.f + 103.f, 100.f, kit::kText, 0, {.5f, .5f});
             }
             float ry = 158.f;
             for (std::size_t i = 0; i < rooms.size() && i < 4; ++i, ry -= 24.f) {
                 const auto& r = rooms[i];
                 auto* t = addText(r.level, 7.5f, 28.f, ry + 4.f, kit::kText, 1);
                 if (t->getContentSize().width > 110.f) t->setScale(110.f / t->getContentSize().width);
-                addText(r.host + "  " + std::to_string(r.players) + "/" + std::to_string(r.maxPlayers), 6.3f, 28.f, ry - 6.f, kit::kMuted);
-                if (r.privateRoom) {  // listed, but the host decides who comes in
-                    auto* chip = kit::chip("Private", kit::kWarn, 5.5f);
-                    add(chip, 150.f, ry + 4.f);
-                }
+                // Green stripe + globe: public. Yellow stripe + lock: private (listed, the host decides who comes in).
+                const auto kind = r.privateRoom ? kit::kWarn : kit::kGood;
+                auto* stripe = CCDrawNode::create();
+                auto bar = kit::roundedRectPoints(2.6f, 19.f, 1.3f, 3);  // from (0, 0)
+                stripe->drawPolygon(bar.data(), static_cast<unsigned int>(bar.size()), kit::rgba(kind, 1.f), 0.f,
+                                    kit::rgba(kind, 0.f));
+                add(stripe, 19.7f, ry - 10.5f);
+                if (auto* ic = kit::icon(r.privateRoom ? "lock" : "globe", 6.5f, kind)) add(ic, 31.f, ry - 6.f);
+                addText(r.host + "  " + std::to_string(r.players) + "/" + std::to_string(r.maxPlayers), 6.3f, 37.f, ry - 6.f, kit::kMuted);
                 const bool full = r.players >= r.maxPlayers;
                 // Rooms of another NexLevel version can't be joined: shown greyed out.
                 const bool otherVersion = r.protocol != static_cast<int>(kProtocolVersion);
@@ -539,6 +553,7 @@ void NexMenu::buildSettings() {
 void NexMenu::updateLive() {
     auto* sm = SessionManager::get();
     const auto role = sm->role();
+    if (m_tab == Tab::Chat && m_chatInput && sm->chatCount() != m_chatShown) buildChatLines();
 
     if (m_communityText) {
         const auto& st = communityStats();
@@ -692,20 +707,8 @@ void NexMenu::buildChat() {
         return;
     }
     add(kit::card({428.f, 150.f}, 10.f, kit::rgba(30, 34, 66, .85f), kit::rgba(kit::kViolet, .3f), .8f), W / 2.f, kContentTop - 80.f);
-    const auto& log = sm->chatLog();
-    constexpr std::size_t kLines = 9;
-    const std::size_t first = log.size() > kLines ? log.size() - kLines : 0;
-    float y = kContentTop - 14.f;
-    if (log.empty()) addText("No messages yet - say hi!", 8.f, W / 2.f, kContentTop - 80.f, kit::kMuted, 0, {.5f, .5f});
-    for (std::size_t i = first; i < log.size(); ++i) {
-        const auto& line = log[i];
-        auto* who = addText(line.name + ":", 7.5f, 26.f, y, ui::peerColor(line.peer), 1);
-        const float x = 26.f + who->getContentSize().width + 5.f;
-        auto* text = addText(line.text, 7.5f, x, y, kit::kText);
-        const float room = 444.f - x;
-        if (text->getContentSize().width > room) text->setScale(room / text->getContentSize().width);
-        y -= 16.f;
-    }
+    m_chatLines.clear();
+    buildChatLines();
     add(kit::card({340.f, 24.f}, 8.f, kit::rgba(12, 14, 30, 1.f), kit::rgba(kit::kTeal, .45f), .7f), 16.f + 170.f, 26.f);
     // Bigger text, written from the left like a chat box (scaled up, so created narrower).
     constexpr float kChatScale = 1.35f;
@@ -717,6 +720,33 @@ void NexMenu::buildChat() {
     m_chatInput->setMaxCharCount(static_cast<int>(session::kMaxChatLen));
     add(m_chatInput, 16.f + 170.f, 26.f);
     addButton(kit::button("Send", {72.f, 24.f}, kit::Style::Primary, this, menu_selector(NexMenu::onSendChat), 9.f), 404.f, 26.f);
+}
+
+void NexMenu::buildChatLines() {
+    auto* sm = SessionManager::get();
+    for (auto* n : m_chatLines) {
+        n->removeFromParent();
+        m_dynamic.erase(std::remove(m_dynamic.begin(), m_dynamic.end(), n), m_dynamic.end());
+    }
+    m_chatLines.clear();
+    m_chatShown = sm->chatCount();
+    auto keep = [this](CCNode* n) { m_chatLines.push_back(n); return n; };
+    const auto& log = sm->chatLog();
+    constexpr std::size_t kLines = 9;
+    const std::size_t first = log.size() > kLines ? log.size() - kLines : 0;
+    float y = kContentTop - 14.f;
+    if (log.empty()) keep(addText("No messages yet - say hi!", 8.f, W / 2.f, kContentTop - 80.f, kit::kMuted, 0, {.5f, .5f}));
+    for (std::size_t i = first; i < log.size(); ++i) {
+        const auto& line = log[i];
+        auto* who = addText(line.name + ":", 7.5f, 26.f, y, ui::peerColor(line.peer), 1);
+        keep(who);
+        const float x = 26.f + who->getContentSize().width + 5.f;
+        auto* text = addText(line.text, 7.5f, x, y, kit::kText);
+        keep(text);
+        const float room = 444.f - x;
+        if (text->getContentSize().width > room) text->setScale(room / text->getContentSize().width);
+        y -= 16.f;
+    }
 }
 
 // ---------------------------------------------------------------- History
@@ -1102,6 +1132,65 @@ class $modify(NLEditorPauseLayer, EditorPauseLayer) {
         EditorPauseLayer::saveLevel();
     }
 #endif
+    // Players don't even see Save / Save and Play / Save and Exit: only Resume and Exit, centred,
+    // with a line saying why. (Found by their labels, which are the same in every GD version.)
+    bool init(LevelEditorLayer* layer) {
+        if (!EditorPauseLayer::init(layer)) return false;
+        if (!layer || !nexlevel::mod::SessionManager::get()->saveLocked(layer->m_level)) return true;
+        auto labelOf = [](CCNode* item) {
+            std::string found;
+            std::function<void(CCNode*)> walk = [&](CCNode* n) {
+                if (!found.empty() || !n) return;
+                if (auto* l = typeinfo_cast<CCLabelBMFont*>(n)) found = l->getString();
+                if (auto* ch = n->getChildren()) for (auto* c : CCArrayExt<CCNode*>(ch)) walk(c);
+            };
+            walk(item);
+            return found;
+        };
+        std::function<void(CCNode*)> visit = [&](CCNode* node) {
+            auto* menu = typeinfo_cast<CCMenu*>(node);
+            if (menu && menu->getChildren()) {
+                std::vector<CCNode*> items, keep;
+                bool hid = false;
+                for (auto* c : CCArrayExt<CCNode*>(menu->getChildren())) {
+                    if (!typeinfo_cast<CCMenuItem*>(c)) continue;
+                    items.push_back(c);
+                    if (labelOf(c).rfind("Save", 0) == 0) {
+                        c->setVisible(false);
+                        static_cast<CCMenuItem*>(c)->setEnabled(false);
+                        hid = true;
+                    } else if (c->isVisible()) {
+                        keep.push_back(c);
+                    }
+                }
+                if (hid && items.size() >= 2 && !keep.empty()) {
+                    // Same spacing as GD's column, centred where the column was.
+                    float top = -1e9f, bottom = 1e9f;
+                    for (auto* c : items) top = std::max(top, c->getPositionY()), bottom = std::min(bottom, c->getPositionY());
+                    const float step = (top - bottom) / static_cast<float>(items.size() - 1);
+                    const float centre = (top + bottom) / 2.f;
+                    std::sort(keep.begin(), keep.end(), [](CCNode* a, CCNode* b) { return a->getPositionY() > b->getPositionY(); });
+                    float y = centre + step * static_cast<float>(keep.size() - 1) / 2.f;
+                    for (auto* c : keep) { c->setPositionY(y); y -= step; }
+                    auto* note = kit::card({170.f, 18.f}, 8.f, kit::rgba(22, 14, 44, .95f), kit::rgba(kit::kViolet, 1.f), .8f);
+                    auto* text = kit::text("Only the host can save this level", 7.f, kit::kText, 1);
+                    text->setPosition(note->getContentSize() / 2.f);
+                    note->addChild(text);
+                    auto* last = keep.back();
+                    const auto world = menu->convertToWorldSpace(last->getPosition());
+                    if (auto* parent = menu->getParent()) {
+                        auto at = parent->convertToNodeSpace(world);
+                        note->setPosition({at.x, at.y - last->getScaledContentSize().height / 2.f - 16.f});
+                        parent->addChild(note, menu->getZOrder() + 1);
+                    }
+                }
+                return;
+            }
+            if (auto* ch = node->getChildren()) for (auto* c : CCArrayExt<CCNode*>(ch)) visit(c);
+        };
+        visit(this);
+        return true;
+    }
     void onSave(CCObject* sender) {
         if (blocked()) return;
         EditorPauseLayer::onSave(sender);
