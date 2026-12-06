@@ -1,3 +1,8 @@
+# v1.1.1
+- **Fixed duplicated objects** after undo/redo or placing objects while someone else edits the same objects.
+- **Fixed a crash** when a change from another player arrived for an object you had just undone.
+- The NexLevel icon no longer jumps for a moment when you press Copy + Paste (or other buttons).
+
 # v1.1.0
 - **Fixed a crash** in the editor after someone else changed many objects at once.
 - **Less lag:** others' edits are applied in one go, moved objects are moved in place instead of being rebuilt, and the background check of the level reads far fewer objects per frame. Less log spam.

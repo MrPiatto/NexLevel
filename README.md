@@ -9,7 +9,7 @@
 **Real-time collaborative level editing for Geometry Dash.**
 Build the same level with your friends, at the same time, from anywhere.
 
-![Version](https://img.shields.io/badge/version-1.1.0-ff5078)
+![Version](https://img.shields.io/badge/version-1.1.1-ff5078)
 ![Geometry Dash 2.2091](https://img.shields.io/badge/Geometry%20Dash-2.2091-6c5ce7)
 ![Geode v6](https://img.shields.io/badge/Geode-v6-14c8b4)
 ![Windows](https://img.shields.io/badge/platform-Windows-0078d4)
@@ -20,7 +20,7 @@ by **Forg3 Studios**
 
 <img src=".github/media/preview.gif" width="300" alt="NexLevel v1.0.8: object locks">
 
-> **Status:** v1.1.0. If something doesn't work, please [open an issue](../../issues).
+> **Status:** v1.1.1. If something doesn't work, please [open an issue](../../issues).
 
 ---
 

@@ -1,4 +1,12 @@
-# NexLevel v1.1.0 for Geometry Dash 2.2091
+# NexLevel v1.1.1 for Geometry Dash 2.2091
+
+- **Fixed duplicated objects** after undo/redo or placing objects while someone else edits.
+- **Fixed a crash** when another player's change arrived for an object you had just undone.
+- The NexLevel icon no longer jumps when you press Copy + Paste.
+
+Rooms work with players on v1.1.0 and v1.0.9.
+
+## v1.1.0
 
 - **Fixed a crash** after someone else changed many objects at once, and **less lag** when others edit.
 - **New editor icon** next to GD's Grid button: status dot (ONLINE / IN ROOM / OFFLINE) and your ping as a small coloured "42 ms". Replaces the tab and the ping box.
@@ -7,7 +15,6 @@
 - Room list: green stripe + globe for public rooms, yellow stripe + lock for private ones.
 - **Mouse pointers:** a quarter of a block, zoom with the level, exact tip, smoother.
 
-Rooms work with players still on v1.0.9.
 
 ## v1.0.9
 

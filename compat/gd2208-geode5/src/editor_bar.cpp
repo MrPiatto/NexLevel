@@ -71,8 +71,9 @@ CCRect worldBox(CCNode* n) {
 }
 void collectButtons(CCNode* n, int depth, CCNode* skip, std::vector<CCRect>& out) {
     if (!n || n == skip || depth > 5 || !n->isVisible()) return;
-    if (typeinfo_cast<CCMenuItem*>(n)) {
-        if (n->getParent()) out.push_back(worldBox(n));
+    if (auto* item = typeinfo_cast<CCMenuItem*>(n)) {
+        // A pressed button is scaled up by GD's press animation: its box is not where it sits.
+        if (n->getParent() && !item->isSelected()) out.push_back(worldBox(n));
         return;
     }
     for (auto* c : CCArrayExt<CCNode*>(n->getChildren())) collectButtons(c, depth + 1, skip, out);
@@ -151,7 +152,14 @@ public:
         this->setVisible(!playtesting);
         if (playtesting && m_open) close(false);
         if (m_open && popupOpen()) close(false);  // a GD popup over the strip: it must not catch its touches
-        if (++m_frames % 60 == 0) layout(false);  // GD moves its buttons when the window is resized
+        // Placed once GD's buttons are found, then again only if the window size changes (re-measuring
+        // every second made the icon jump while GD animated a button, e.g. Copy + Paste).
+        ++m_frames;
+        const auto win = CCDirector::sharedDirector()->getWinSize();
+        if (win.width != m_layoutWin.width || win.height != m_layoutWin.height || (!m_found && m_frames % 30 == 0 && m_frames < 900) ||
+            m_frames == 30 || m_frames == 120) {  // other mods may still move GD's buttons in the first frames
+            layout(false);
+        }
 
         auto* sm = SessionManager::get();
         const auto status = currentStatus();
@@ -186,6 +194,8 @@ private:
     CCPoint m_iconPos{};
     float m_side = 0.f;
     int m_frames = 0;
+    bool m_found = false;    // GD's top-right buttons were found (else a fixed fallback position)
+    CCSize m_layoutWin{};    // window size the icon was placed for
     bool m_panelInSession = false;
     CCNode* m_panel = nullptr;
     CCLabelTTF* m_statusLabel = nullptr;
@@ -198,6 +208,8 @@ private:
     void layout(bool first) {
         const auto win = CCDirector::sharedDirector()->getWinSize();
         const auto row = topRightRow(m_ui, this);
+        m_layoutWin = win;
+        m_found = row.size() >= 2;
         CCPoint pos;
         float side;
         if (row.size() >= 2) {

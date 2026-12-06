@@ -220,6 +220,12 @@ public:
     // Idempotent: createObject also goes through addToSection, so a known object is ignored.
     void onCreated(GameObject* o, const char* via) {
         if (!o || ignoring() || !m_armed || m_cache.contains(o) || isUnderEditorUI(o)) return;
+        // An object a remote change already replaced, put back by GD (undo/redo): it is not new,
+        // and sending it would duplicate it. It leaves the level again at the end of the frame.
+        if (m_buried.contains(o)) {
+            m_ghosts.insert(o);
+            return;
+        }
         auto props = read(o);
         if (m_createdLogged++ < kMaxLogLinesPerKind) {
             log::debug("NexLevel diff: created uid={} id={} ({} props, via {})", o->m_uniqueID, o->m_objectID, props.size(), via);
@@ -333,6 +339,7 @@ public:
         playtestTick();  // rate limited to ~30/s inside
         if (!ignoring()) {
             reconcileRemovals();
+            removeGhosts();
             if (selected) {
                 for (auto* o : CCArrayExt<GameObject*>(selected)) {
                     snapshotIfUnknown(o);
@@ -562,8 +569,10 @@ public:
             for (auto id : ids) m_deferred.insert(id);
             return;
         }
+        reconcileRemovals();  // objects GD removed this frame (undo...) must not be removed a second time
         RemoteScope scope(*this);
         log::debug("NexLevel: applying {} remote change(s)", ids.size());
+        const std::size_t buriedBefore = m_graveyard.size();
         // New and replaced objects are created together at the end (one GD call per 2000 objects,
         // instead of one per object: a mass edit from someone else no longer freezes the editor).
         std::vector<std::pair<nls::NetId, const nls::PropMap*>> toSpawn;
@@ -612,9 +621,64 @@ public:
             queueSpawn(id, state->props);
         }
         if (!toSpawn.empty()) spawnList(toSpawn);
+        if (m_graveyard.size() != buriedBefore) purgeUndo(buriedBefore);
+    }
+
+    // GD's undo/redo after a remote change: anything it put back that the room had already
+    // replaced or deleted is taken out again (never sent), and removals it made are confirmed now.
+    void afterUndoRedo() {
+        reconcileRemovals();
+        removeGhosts();
+    }
+    void removeGhosts() {
+        if (m_ghosts.empty() || m_busy) return;
+        auto ghosts = std::move(m_ghosts);
+        m_ghosts.clear();
+        RemoteScope scope(*this);
+        for (auto* o : ghosts) {
+            releaseFromEditor(o);
+            if (inLevel(o)) m_layer->removeObject(o, true);
+        }
+        log::info("NexLevel: took {} replaced object(s) back out after undo/redo", ghosts.size());
     }
 
 private:
+    // Undo/redo entries holding objects removed by remote changes would put stale copies back
+    // (duplicates) or remove them a second time (crash): they are dropped.
+    void purgeUndo(std::size_t firstNew) {
+        std::unordered_set<GameObject*> gone;
+        for (std::size_t i = firstNew; i < m_graveyard.size(); ++i) gone.insert(m_graveyard[i].first);
+        auto holdsGone = [&](UndoObject* u) {
+            if (!u) return false;
+            if (u->m_objectCopy && gone.contains(u->m_objectCopy->m_object)) return true;
+            if (u->m_objects) {
+                for (auto* item : CCArrayExt<CCObject*>(u->m_objects)) {
+                    if (auto* g = typeinfo_cast<GameObject*>(item); g && gone.contains(g)) return true;
+                    if (auto* c = typeinfo_cast<GameObjectCopy*>(item); c && gone.contains(c->m_object)) return true;
+                }
+            }
+            return false;
+        };
+        std::size_t dropped = 0;
+        for (auto* list : {m_layer->m_undoObjects, m_layer->m_redoObjects}) {
+            if (!list) continue;
+            for (unsigned i = list->count(); i-- > 0;) {
+                if (holdsGone(typeinfo_cast<UndoObject*>(list->objectAtIndex(i)))) {
+                    list->removeObjectAtIndex(i);
+                    ++dropped;
+                }
+            }
+        }
+        if (dropped) log::debug("NexLevel: dropped {} undo/redo step(s) about objects changed by others", dropped);
+    }
+
+    // Still in the level and in one of GD's sections: removeObject would crash otherwise.
+    bool inLevel(GameObject* o) const {
+        if (!o || !m_layer->m_objects || !m_layer->m_objects->containsObject(o)) return false;
+        const int outer = o->m_outerSectionIndex, middle = o->m_middleSectionIndex, inner = o->m_innerSectionIndex;
+        return outer >= 0 && middle >= 0 && inner >= 0 && static_cast<std::size_t>(outer) < m_layer->m_sections.size();
+    }
+
     struct RemoteScope {
         EditorTracker& t;
         explicit RemoteScope(EditorTracker& tracker) : t(tracker) { t.m_applyingRemote = true; }
@@ -807,18 +871,22 @@ private:
         }
         releaseFromEditor(o);
         bury(o);
-        m_layer->removeObject(o, true);
+        if (inLevel(o)) m_layer->removeObject(o, true);
+        else log::warn("NexLevel: object {} was already out of the level", o->m_objectID);
         if (exit) {
-            if (m_layer->m_objects && m_layer->m_objects->containsObject(exit)) m_layer->removeObject(exit, true);  // on screen or not
+            if (inLevel(exit)) m_layer->removeObject(exit, true);  // on screen or not
             m_graveyard.emplace_back(exit, std::chrono::steady_clock::now());  // takes the reference above
+            m_buried.insert(exit);
         }
     }
     void bury(GameObject* o) {
         o->retain();
         const auto now = std::chrono::steady_clock::now();
         m_graveyard.emplace_back(o, now);
+        m_buried.insert(o);
         // Very long sessions: let go of the oldest once there are many (minutes old by then).
         while (m_graveyard.size() > 40000 && now - m_graveyard.front().second > std::chrono::minutes(2)) {
+            m_buried.erase(m_graveyard.front().first);
             m_graveyard.front().first->release();
             m_graveyard.pop_front();
         }
@@ -910,6 +978,8 @@ private:
     // pointers to them for a while (its own delete keeps them in the undo list), and freeing them
     // early crashed the editor after big remote edits.
     std::deque<std::pair<GameObject*, std::chrono::steady_clock::time_point>> m_graveyard;
+    std::unordered_set<GameObject*> m_buried;  // same objects, for lookups
+    std::unordered_set<GameObject*> m_ghosts;  // buried objects GD put back (undo/redo), to take out
     std::uint16_t m_playSession = 0;
 };
 
@@ -1067,6 +1137,7 @@ class $modify(NLLevelEditorLayer, LevelEditorLayer) {
         LevelEditorLayer::handleAction(undo, undoObjects);
         if (g_tracker) {
             log::debug("NexLevel diff: {} applied", undo ? "undo" : "redo");
+            g_tracker->afterUndoRedo();
             g_tracker->markAllDirty();
         }
     }

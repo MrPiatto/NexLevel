@@ -1,3 +1,8 @@
+# v1.1.1
+- **Fixed duplicated objects** after undo/redo or placing objects while someone else edits the same objects.
+- **Fixed a crash** when a change from another player arrived for an object you had just undone.
+- The NexLevel icon no longer jumps for a moment when you press Copy + Paste (or other buttons).
+
 # v1.1.0
 - **NexLevel now supports only Geometry Dash 2.2091** (Geode v6). The last version for GD 2.2081 is v1.0.9.
 - **Fixed a crash** in the editor after someone else changed many objects at once.
