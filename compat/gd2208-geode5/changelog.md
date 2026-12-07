@@ -1,3 +1,7 @@
+# v1.1.2
+- **Fixed objects being duplicated** when another player placed an object and changed it right away (for example placed then moved): it could be created twice for everyone else.
+- Safer handling when a batch of objects from the room doesn't come out of GD exactly as expected.
+
 # v1.1.1
 - **Fixed duplicated objects** after undo/redo or placing objects while someone else edits the same objects.
 - **Fixed a crash** when a change from another player arrived for an object you had just undone.

@@ -1,10 +1,14 @@
-# NexLevel v1.1.1 for Geometry Dash 2.2091
+# NexLevel v1.1.2 for Geometry Dash 2.2091
+
+- **Fixed objects being duplicated** when another player placed an object and changed it right away.
+
+Rooms work with players on v1.1.1, v1.1.0 and v1.0.9.
+
+## v1.1.1
 
 - **Fixed duplicated objects** after undo/redo or placing objects while someone else edits.
 - **Fixed a crash** when another player's change arrived for an object you had just undone.
 - The NexLevel icon no longer jumps when you press Copy + Paste.
-
-Rooms work with players on v1.1.0 and v1.0.9.
 
 ## v1.1.0
 

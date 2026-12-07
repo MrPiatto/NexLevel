@@ -576,6 +576,9 @@ public:
         // New and replaced objects are created together at the end (one GD call per 2000 objects,
         // instead of one per object: a mass edit from someone else no longer freezes the editor).
         std::vector<std::pair<nls::NetId, const nls::PropMap*>> toSpawn;
+        // The same id can come several times in one batch (created, then moved, in the same frame):
+        // each id is handled once, against the room's latest state. Handling it twice created it twice.
+        std::unordered_set<nls::NetId, nls::NetIdHash> seen;
         auto queueSpawn = [&](nls::NetId id, const nls::PropMap& props) {
             if (skipIncoming(props)) return;
             if (!spawnable(props)) {
@@ -585,6 +588,7 @@ public:
             toSpawn.emplace_back(id, &props);
         };
         for (auto id : ids) {
+            if (!seen.insert(id).second) continue;
             if (nls::isLevelSettings(id)) {  // not a GameObject: level-wide settings
                 if (view->find(id)) applySettingsFromView(*view);
                 continue;
@@ -681,8 +685,9 @@ private:
 
     struct RemoteScope {
         EditorTracker& t;
-        explicit RemoteScope(EditorTracker& tracker) : t(tracker) { t.m_applyingRemote = true; }
-        ~RemoteScope() { t.m_applyingRemote = false; }
+        bool before;  // scopes can nest (spawnList inside applyRemote): restore, don't clear
+        explicit RemoteScope(EditorTracker& tracker) : t(tracker), before(tracker.m_applyingRemote) { t.m_applyingRemote = true; }
+        ~RemoteScope() { t.m_applyingRemote = before; }
     };
 
     template <class F>
@@ -768,12 +773,31 @@ private:
     // batch, that batch is redone one object at a time so every id still gets its object.
     void spawnList(const std::vector<std::pair<nls::NetId, const nls::PropMap*>>& todo) {
         constexpr std::size_t kBatch = 2000;
+        // An id that still has an object (should not happen): that object goes first, so an id never
+        // ends up with two objects in the level.
+        for (const auto& [id, _] : todo) {
+            if (auto it = m_idToObj.find(id); it != m_idToObj.end() && it->second) {
+                RemoteScope scope(*this);
+                auto* old = it->second;
+                log::warn("NexLevel: net id {} already had an object, replacing it", id.value);
+                removeForRemote(old);
+                unmap(old);
+                forget(old);
+            }
+        }
         for (std::size_t start = 0; start < todo.size(); start += kBatch) {
             const std::size_t end = std::min(todo.size(), start + kBatch);
             std::string str;
             for (std::size_t i = start; i < end; ++i) str += nls::toSaveString(*todo[i].second) + ";";
             auto* objs = m_layer->createObjectsFromString(str, true, true);
-            if (objs && objs->count() == end - start) {
+            // Batches map back to ids by order: only if GD made exactly one object per entry, of the right kind.
+            bool aligned = objs && objs->count() == end - start;
+            for (std::size_t i = start; aligned && i < end; ++i) {
+                auto* o = static_cast<GameObject*>(objs->objectAtIndex(static_cast<unsigned>(i - start)));
+                auto key = todo[i].second->find(1);
+                aligned = o && key != todo[i].second->end() && key->second == std::to_string(o->m_objectID);
+            }
+            if (aligned) {
                 for (std::size_t i = start; i < end; ++i) {
                     auto* o = static_cast<GameObject*>(objs->objectAtIndex(static_cast<unsigned>(i - start)));
                     afterSpawn(o, *todo[i].second);
