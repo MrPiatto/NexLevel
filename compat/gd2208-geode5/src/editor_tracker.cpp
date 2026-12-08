@@ -264,17 +264,30 @@ public:
     void checkLevelSettings() {
         if (++m_settingsTick < 20) return;
         m_settingsTick = 0;
-        if (m_settingsDeferred && !settingsScreenOpen()) {
+        // While a settings or song screen is open nothing is read or applied: GD keeps the choice
+        // on the screen until it closes, and changing the level under it (song picker) crashed GD
+        // or put the old song back. Everything is sent / taken once the screens are closed.
+        if (settingsScreenOpen()) {
+            m_settingsDeferred = true;
+            return;
+        }
+        if (m_settingsDeferred) {
             // Publish what the player changed on the screen first, then take the room's values.
             auto mine = nexlevel::mod::readLevelSettings(m_layer);
             auto* sm = SessionManager::get();
             auto d = nls::diffProps(m_settingsCache, mine);
-            if (!d.empty() && linked() && sm->view() && sm->view()->find(nls::kLevelSettingsId)) {
-                sm->submitLocal(nls::Op::setProps(nls::kLevelSettingsId, d));
+            if (m_settingsKnown && !d.empty() && linked() && sm->view()) {
+                if (sm->view()->find(nls::kLevelSettingsId)) sm->submitLocal(nls::Op::setProps(nls::kLevelSettingsId, d));
+                else if (sm->role() == nexlevel::mod::Role::Host) sm->submitLocal(nls::Op::create(nls::kLevelSettingsId, mine));
+                log::info("NexLevel: level settings changed: {}", nls::describe(d));
             }
-            if (auto* view = sm->view()) {
+            if (auto* view = sm->view(); view && linked()) {
                 RemoteScope scope(*this);
                 applySettingsFromView(*view);
+            } else {  // not the room's editor: just remember the values
+                m_settingsDeferred = false;
+                m_settingsCache = std::move(mine);
+                m_settingsKnown = !m_settingsCache.empty();
             }
             return;
         }
@@ -300,7 +313,14 @@ public:
     // back on close; apply remote settings once it is closed.
     static bool settingsScreenOpen() {
         auto* scene = CCDirector::sharedDirector()->getRunningScene();
-        return scene && scene->getChildByType<LevelSettingsLayer>(0) != nullptr;
+        if (!scene) return false;
+        for (auto* child : CCArrayExt<CCNode*>(scene->getChildren())) {
+            if (typeinfo_cast<LevelSettingsLayer*>(child) || typeinfo_cast<CustomSongLayer*>(child) ||
+                typeinfo_cast<MusicBrowser*>(child) || typeinfo_cast<GJSongBrowser*>(child)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     void applySettingsFromView(const nls::Replica& view) {
@@ -310,7 +330,8 @@ public:
         }
         m_settingsDeferred = false;
         if (const auto* st = view.find(nls::kLevelSettingsId)) {
-            nexlevel::mod::applyLevelSettings(m_layer, st->props);
+            // Already the same (e.g. this player's own change coming back): GD is not disturbed.
+            if (nexlevel::mod::readLevelSettings(m_layer) != st->props) nexlevel::mod::applyLevelSettings(m_layer, st->props);
         }
         m_settingsCache = nexlevel::mod::readLevelSettings(m_layer);
         m_settingsKnown = true;

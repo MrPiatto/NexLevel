@@ -1,3 +1,7 @@
+# v1.1.3
+- **Start positions are no longer deleted.** The host's own start positions were lost when the level was saved from the room (host outside the editor, opening the editor again, closing the room). They stay personal unless "Share start positions" is on.
+- **Custom songs while hosting:** the song you pick is no longer put back to the old one, and the level settings are not touched while a settings or song screen is open (this could also crash the game when closing the song screen).
+
 # v1.1.2
 - **Fixed objects being duplicated** when another player placed an object and changed it right away (for example placed then moved): it could be created twice for everyone else.
 - Safer handling when a batch of objects from the room doesn't come out of GD exactly as expected.

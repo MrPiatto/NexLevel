@@ -14,6 +14,8 @@
 #include <nexlevel/core/sync/level_settings.hpp>
 #include <nexlevel/core/sync/level_string.hpp>
 
+#include <string_view>
+
 using namespace geode::prelude;
 
 namespace nexlevel::mod {
@@ -30,6 +32,31 @@ std::string plainLevelString(const compat::GdString& stored) {
     std::string s = stored;
     if (s.rfind("H4sI", 0) == 0) return std::string(ZipUtils::decompressString(stored, false, 0));
     return s;
+}
+
+// Start positions are personal while "Share start positions" is off: the host's level keeps the
+// host's own ones (from the level as it was saved; a level rebuilt from the room alone lost them)
+// and none of the room's. keep = true: only the start positions; false: everything else.
+std::string filterStartPositions(const std::string& level, bool keep, bool withHeader) {
+    std::string out;
+    std::size_t start = level.find(';');
+    if (start == std::string::npos) return keep ? std::string() : level;
+    if (withHeader) out.append(level, 0, start + 1);
+    ++start;  // after the header
+    while (start < level.size()) {
+        std::size_t end = level.find(';', start);
+        if (end == std::string::npos) end = level.size();
+        const std::string_view obj(level.data() + start, end - start);
+        start = end + 1;
+        if (obj.empty()) continue;
+        // Key 1 (object id) comes first in GD's object strings and in the room's (ascending keys).
+        const bool isStartPos = obj.starts_with("1,31,") || obj == "1,31";
+        if (isStartPos == keep) {
+            out.append(obj);
+            out += ';';
+        }
+    }
+    return out;
 }
 
 } // namespace
@@ -70,6 +97,9 @@ void SessionManager::saveNow(bool toDisk, const char* reason) {
     } else {
         auto before = plainLevelString(target->m_levelString);
         str = sync::buildLevelString(*room, sync::levelStringHeader(before));
+        if (!Mod::get()->getSettingValue<bool>("share-start-pos")) {
+            str = filterStartPositions(str, false, true) + filterStartPositions(before, true, false);
+        }
         if (const auto* settings = room->find(sync::kLevelSettingsId)) {
             auto song = sync::propsToLevelSettings(settings->props).song;
             target->m_audioTrack = song.audioTrack;
