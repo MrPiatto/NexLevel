@@ -337,6 +337,8 @@ private:
 
 void notify(const std::string& text, geode::NotificationIcon icon = geode::NotificationIcon::Info);
 bool editorInUse();  // editor_tracker.cpp
+// Phones/tablets (no mouse): where the finger is on the editor while it touches, else nothing.
+std::optional<cocos2d::CCPoint> editorTouchPoint();  // editor_tracker.cpp
 // GD is closing normally: forget the "in a room" marker used to detect unexpected closes.
 void clearSessionMarker();
 

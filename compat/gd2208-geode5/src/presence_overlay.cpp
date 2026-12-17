@@ -418,8 +418,13 @@ void updatePresence(LevelEditorLayer* layer, bool paused, bool linked) {
         const auto win = CCDirector::sharedDirector()->getWinSize();
         auto centre = objectLayer->convertToNodeSpace(CCPoint{win.width / 2.f, win.height / 2.f});
         // The mouse pointer, while it is over the level (not over the editor's bottom toolbar).
+        // Phones and tablets have no mouse: the finger, while it touches the editor.
         std::optional<std::pair<float, float>> cursor;
+#ifdef GEODE_IS_DESKTOP
         const auto mouse = geode::cocos::getMousePos();
+#else
+        const auto mouse = editorTouchPoint().value_or(CCPoint{-1.f, -1.f});
+#endif
         const float toolbar = layer->m_editorUI ? layer->m_editorUI->m_toolbarHeight : 0.f;
         if (kCollabFeatures && mouse.x >= 0.f && mouse.y > toolbar && mouse.x <= win.width && mouse.y <= win.height) {
             auto at = objectLayer->convertToNodeSpace(mouse);

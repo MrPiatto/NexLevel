@@ -22,7 +22,7 @@ set(NEXLEVEL_GD_VERSION "2.2091")
 # mod.json: the 2.2081 one with this target's Geode and GD versions.
 file(READ ${NEXLEVEL_MOD}/mod.json NEXLEVEL_MOD_JSON)
 string(REGEX REPLACE "\"geode\": \"[^\"]*\"" "\"geode\": \"${NEXLEVEL_GEODE_VERSION}\"" NEXLEVEL_MOD_JSON "${NEXLEVEL_MOD_JSON}")
-string(REGEX REPLACE "\"win\": \"[^\"]*\"" "\"win\": \"${NEXLEVEL_GD_VERSION}\"" NEXLEVEL_MOD_JSON "${NEXLEVEL_MOD_JSON}")
+string(REGEX REPLACE "\"win\": \"[^\"]*\"" "\"win\": \"${NEXLEVEL_GD_VERSION}\",\n\t\t\"android\": \"${NEXLEVEL_GD_VERSION}\"" NEXLEVEL_MOD_JSON "${NEXLEVEL_MOD_JSON}")
 # Settings only this build has (its features are not in the GD 2.2081 build).
 string(REPLACE "\"settings\": {" "\"settings\": {
 		\"show-cursors\": {

@@ -67,6 +67,7 @@ void forEachObject(CCArray* objects, F&& f) {
 
 // Touches currently held on the editor (EditorUI::ccTouchBegan..Ended hooks below).
 int g_editorTouches = 0;
+std::optional<CCPoint> g_touchPoint;  // last finger position while touching (screen space)
 
 // True while the local player is in the middle of an edit: a touch/click is held, swipe is running,
 // or Shift (continuous building) is held. GD keeps raw pointers to the objects it is placing,
@@ -1036,6 +1037,7 @@ EditorTracker* g_tracker = nullptr;
 namespace nexlevel::mod {
 // The local player is in the middle of an edit (touch/click held, swipe, Shift building).
 bool editorInUse() { return editorBusy(EditorUI::get()); }
+std::optional<cocos2d::CCPoint> editorTouchPoint() { return g_editorTouches > 0 ? g_touchPoint : std::nullopt; }
 
 std::optional<cocos2d::CCRect> objectRectOf(sync::NetId id) {
     if (!g_tracker || !SessionManager::get()->isAttached(g_tracker)) return std::nullopt;
@@ -1071,15 +1073,22 @@ class $modify(NLEditorUI, EditorUI) {
 
     bool ccTouchBegan(CCTouch* touch, CCEvent* event) {
         const bool claimed = EditorUI::ccTouchBegan(touch, event);
+        if (claimed && touch) g_touchPoint = touch->getLocation();
         if (claimed) ++g_editorTouches;
         return claimed;
     }
+    void ccTouchMoved(CCTouch* touch, CCEvent* event) {
+        EditorUI::ccTouchMoved(touch, event);
+        if (touch && g_editorTouches > 0) g_touchPoint = touch->getLocation();
+    }
     void ccTouchEnded(CCTouch* touch, CCEvent* event) {
         EditorUI::ccTouchEnded(touch, event);
+        if (g_editorTouches <= 1) g_touchPoint.reset();
         g_editorTouches = std::max(0, g_editorTouches - 1);
     }
     void ccTouchCancelled(CCTouch* touch, CCEvent* event) {
         EditorUI::ccTouchCancelled(touch, event);
+        if (g_editorTouches <= 1) g_touchPoint.reset();
         g_editorTouches = std::max(0, g_editorTouches - 1);
     }
 

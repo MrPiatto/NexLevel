@@ -11,8 +11,8 @@
 #ifdef _WIN32
 #include <windows.h>
 #include <bcrypt.h>
-#elif defined(__APPLE__)
-#include <stdlib.h>  // arc4random_buf (macOS / iOS have no getrandom)
+#elif defined(__APPLE__) || defined(__ANDROID__)
+#include <stdlib.h>  // arc4random_buf (macOS / iOS have no getrandom; on Android it needs API 28)
 #else
 #include <sys/random.h>
 #endif
@@ -22,7 +22,7 @@ namespace nexlevel::crypto {
 bool secureRandom(std::span<std::uint8_t> out) noexcept {
 #ifdef _WIN32
     return BCryptGenRandom(nullptr, out.data(), static_cast<ULONG>(out.size()), BCRYPT_USE_SYSTEM_PREFERRED_RNG) >= 0;
-#elif defined(__APPLE__)
+#elif defined(__APPLE__) || defined(__ANDROID__)
     arc4random_buf(out.data(), out.size());  // system CSPRNG, cannot fail
     return true;
 #else
