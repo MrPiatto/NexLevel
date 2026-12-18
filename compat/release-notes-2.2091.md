@@ -1,9 +1,13 @@
-# NexLevel v1.1.3 for Geometry Dash 2.2091
+# NexLevel v1.1.4 for Geometry Dash 2.2091
+
+- **Fixed duplicated objects:** when another player changed an object, the old copy could stay visible next to the new one. Leftover copies are now cleaned up and never sent to the room.
+
+Rooms work with players on v1.0.9 to v1.1.3.
+
+## v1.1.3
 
 - **Start positions are no longer deleted** when the host's level is saved from the room.
 - **Custom songs while hosting** stay picked, and closing the song screen no longer risks a crash.
-
-Rooms work with players on v1.1.2, v1.1.1, v1.1.0 and v1.0.9.
 
 ## v1.1.2
 

@@ -464,6 +464,12 @@ public:
             if (!o || o->m_isSelected || isUnderEditorUI(o)) continue;  // selected ones are diffed every frame already
             auto it = m_cache.find(o);
             if (it == m_cache.end()) {
+                // An object no hook saw. If it is an exact copy of one the room already has, it is a
+                // leftover of a remote change (a duplicate on this screen only): it goes, never sent.
+                if (isLeftoverCopy(o)) {
+                    m_leftovers.push_back(o);
+                    continue;
+                }
                 onCreated(o, "sweep");
                 continue;
             }
@@ -475,8 +481,10 @@ public:
             it->second = std::move(now);
         }
         m_sweepIndex = end;
+        removeLeftovers();
         if (m_sweepIndex < n) return;
         m_sweepIndex = 0;
+        m_cacheStrings.clear();  // rebuilt next pass, only if needed
         // Full pass done: objects we know about that are no longer in the level.
         std::unordered_set<GameObject*> live;
         live.reserve(n);
@@ -663,7 +671,7 @@ public:
         RemoteScope scope(*this);
         for (auto* o : ghosts) {
             releaseFromEditor(o);
-            if (inLevel(o)) m_layer->removeObject(o, true);
+            removeFromLevel(o);
         }
         log::info("NexLevel: took {} replaced object(s) back out after undo/redo", ghosts.size());
     }
@@ -698,11 +706,62 @@ private:
         if (dropped) log::debug("NexLevel: dropped {} undo/redo step(s) about objects changed by others", dropped);
     }
 
-    // Still in the level and in one of GD's sections: removeObject would crash otherwise.
+    // In GD's list of the level's objects.
     bool inLevel(GameObject* o) const {
-        if (!o || !m_layer->m_objects || !m_layer->m_objects->containsObject(o)) return false;
-        const int outer = o->m_outerSectionIndex, middle = o->m_middleSectionIndex, inner = o->m_innerSectionIndex;
-        return outer >= 0 && middle >= 0 && inner >= 0 && static_cast<std::size_t>(outer) < m_layer->m_sections.size();
+        return o && m_layer->m_objects && m_layer->m_objects->containsObject(o);
+    }
+    // The object really sits where its section indexes say (checked against GD's section lists and
+    // their sizes, so nothing out of range is ever read).
+    bool inOwnSection(GameObject* o) const {
+        if (!o) return false;
+        const int a = o->m_outerSectionIndex, b = o->m_middleSectionIndex, c = o->m_innerSectionIndex;
+        const auto& secs = m_layer->m_sections;
+        const auto& sizes = m_layer->m_sectionSizes;
+        if (a < 0 || b < 0 || c < 0) return false;
+        if (static_cast<std::size_t>(a) >= secs.size() || static_cast<std::size_t>(a) >= sizes.size() || !secs[a] || !sizes[a]) return false;
+        if (static_cast<std::size_t>(b) >= secs[a]->size() || static_cast<std::size_t>(b) >= sizes[a]->size()) return false;
+        auto* vec = (*secs[a])[b];
+        const int count = (*sizes[a])[b];
+        return vec && c < count && static_cast<std::size_t>(c) < vec->size() && (*vec)[c] == o;
+    }
+    // Takes an object out of the level and off the screen, whatever state GD left it in. An object
+    // GD had already taken out of the level list but left in a section stayed visible (a duplicate
+    // on this screen) and GD kept adding it back every frame.
+    void removeFromLevel(GameObject* o) {
+        if (!o) return;
+        const bool listed = inLevel(o);
+        const bool sectioned = inOwnSection(o);
+        if (listed && (sectioned || (o->m_outerSectionIndex >= 0 && o->m_middleSectionIndex >= 0 && o->m_innerSectionIndex >= 0))) {
+            m_layer->removeObject(o, true);  // GD's full removal (groups, sections, screen)
+            return;
+        }
+        o->retain();
+        if (sectioned) m_layer->removeObjectFromSection(o);
+        if (listed) m_layer->m_objects->removeObject(o, false);
+        if (o->getParent()) o->removeFromParentAndCleanup(false);
+        o->release();
+        log::warn("NexLevel: object {} removed by hand (in list: {}, in section: {})", o->m_objectID, listed, sectioned);
+    }
+
+    // Exact copy (same save string) of an object this editor tracks for the room.
+    bool isLeftoverCopy(GameObject* o) {
+        if (!linked() || localOnly(o)) return false;
+        if (m_cacheStrings.empty() && !m_cache.empty()) {
+            for (const auto& [obj, props] : m_cache) {
+                if (m_objToId.contains(obj)) m_cacheStrings.insert(nls::toSaveString(props));
+            }
+        }
+        return m_cacheStrings.contains(nls::toSaveString(read(o)));
+    }
+    void removeLeftovers() {
+        if (m_leftovers.empty()) return;
+        RemoteScope scope(*this);
+        for (auto* o : m_leftovers) {
+            releaseFromEditor(o);
+            removeFromLevel(o);
+        }
+        log::info("NexLevel: removed {} duplicated object(s) left over by remote changes", m_leftovers.size());
+        m_leftovers.clear();
     }
 
     struct RemoteScope {
@@ -917,10 +976,9 @@ private:
         }
         releaseFromEditor(o);
         bury(o);
-        if (inLevel(o)) m_layer->removeObject(o, true);
-        else log::warn("NexLevel: object {} was already out of the level", o->m_objectID);
+        removeFromLevel(o);
         if (exit) {
-            if (inLevel(exit)) m_layer->removeObject(exit, true);  // on screen or not
+            removeFromLevel(exit);  // on screen or not, if GD didn't already
             m_graveyard.emplace_back(exit, std::chrono::steady_clock::now());  // takes the reference above
             m_buried.insert(exit);
         }
@@ -1025,7 +1083,9 @@ private:
     // early crashed the editor after big remote edits.
     std::deque<std::pair<GameObject*, std::chrono::steady_clock::time_point>> m_graveyard;
     std::unordered_set<GameObject*> m_buried;  // same objects, for lookups
-    std::unordered_set<GameObject*> m_ghosts;  // buried objects GD put back (undo/redo), to take out
+    std::unordered_set<GameObject*> m_ghosts;
+    std::unordered_set<std::string> m_cacheStrings;  // save strings of tracked objects (built when the sweep needs them)
+    std::vector<GameObject*> m_leftovers;           // duplicates found by the sweep, removed after it  // buried objects GD put back (undo/redo), to take out
     std::uint16_t m_playSession = 0;
 };
 

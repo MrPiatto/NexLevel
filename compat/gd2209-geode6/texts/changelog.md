@@ -1,3 +1,6 @@
+# v1.1.4
+- **Fixed duplicated objects (for real this time):** when another player changed an object, the old copy could stay visible on your screen next to the new one. NexLevel now always takes the old copy off the screen, and cleans up any leftover copy it finds instead of sending it to the room.
+
 # v1.1.3
 - **Start positions are no longer deleted.** The host's own start positions were lost when the level was saved from the room (host outside the editor, opening the editor again, closing the room). They stay personal unless "Share start positions" is on.
 - **Custom songs while hosting:** the song you pick is no longer put back to the old one, and the level settings are not touched while a settings or song screen is open (this could also crash the game when closing the song screen).
