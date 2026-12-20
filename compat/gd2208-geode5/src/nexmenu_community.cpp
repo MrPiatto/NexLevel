@@ -473,6 +473,16 @@ private:
             else input->setCommonFilter(compat::kChatFilter);
             input->setMaxCharCount(f.maxLen);
             input->setString(f.initial);
+            {  // Enter: next box, or Send on the last one
+                Ref<FormPopup> self = this;
+                const std::size_t index = m_inputs.size();
+                input->setEnterCallback([self, index](std::string const&) {
+                    queueInMainThread([self, index] {
+                        if (index + 1 < self->m_inputs.size()) self->m_inputs[index + 1]->focus();
+                        else self->onSend(nullptr);
+                    });
+                });
+            }
             m_mainLayer->addChildAtPosition(input, Anchor::BottomLeft, {m_w / 2.f, y - 16.f});
             m_inputs.push_back(input);
             y -= 36.f;
@@ -581,6 +591,10 @@ private:
         compat::alignLeft(m_reply);
         m_reply->setCommonFilter(compat::kChatFilter);
         m_reply->setMaxCharCount(600);
+        {
+            Ref<ThreadPopup> self = this;
+            m_reply->setEnterCallback([self](std::string const&) { queueInMainThread([self] { self->onReply(nullptr); }); });
+        }
         m_mainLayer->addChildAtPosition(m_reply, Anchor::BottomLeft, {16.f + (kW - 110.f) / 2.f, 20.f});
         m_buttonMenu->addChildAtPosition(kit::button("Reply", {70.f, 22.f}, kit::Style::Primary, this, menu_selector(ThreadPopup::onReply), 8.f),
                                          Anchor::BottomRight, {-52.f, 20.f});
@@ -1420,6 +1434,10 @@ private:
             m_input->setCommonFilter(compat::kChatFilter);
             m_input->setMaxCharCount(30);
             m_input->setString(typed);
+            {
+                Ref<StaffPopup> self = this;
+                m_input->setEnterCallback([self](std::string const&) { queueInMainThread([self] { self->onSearch(nullptr); }); });
+            }
             put(m_input, {kW - 150.f, kH - 42.f});
             btn("Search", 44.f, kit::Style::Secondary, menu_selector(StaffPopup::onSearch), 0, {kW - 22.f - 6.f, kH - 42.f});
         }
@@ -1804,6 +1822,14 @@ void NexMenu::buildForum() {
     m_searchInput->setCommonFilter(compat::kChatFilter);
     m_searchInput->setMaxCharCount(60);
     m_searchInput->setString(m_forumQuery);
+    {
+        Ref<NexMenu> self = this;
+        m_searchInput->setEnterCallback([self](std::string const&) {
+            queueInMainThread([self] {
+                if (self->getParent() && self->m_searchInput) self->onForumSearch(nullptr);
+            });
+        });
+    }
     add(m_searchInput, 218.f, kTop - 10.f);
     addButton(kit::button("Go", {34.f, 20.f}, kit::Style::Secondary, this, menu_selector(NexMenu::onForumSearch), 7.5f), 330.f, kTop - 10.f);
     addButton(kit::button("+ New post", {86.f, 20.f}, kit::Style::Primary, this, menu_selector(NexMenu::onNewPost), 8.f), 398.f, kTop - 10.f);

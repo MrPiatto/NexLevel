@@ -324,6 +324,14 @@ void NexMenu::buildRoom() {
         m_codeInput->hideBG();
         m_codeInput->setFilter("0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ- ");
         m_codeInput->setMaxCharCount(20);
+        {
+            Ref<NexMenu> self = this;
+            m_codeInput->setEnterCallback([self](std::string const&) {
+                queueInMainThread([self] {
+                    if (self->getParent() && self->m_codeInput) self->onJoin(nullptr);
+                });
+            });
+        }
         add(m_codeInput, 238.f + 103.f, 132.f);
         addButton(kit::button("Paste", {60.f, 22.f}, kit::Style::Secondary, this, menu_selector(NexMenu::onPaste), 8.f), 286.f, 100.f);
         addButton(kit::button("Join", {100.f, 22.f}, kit::Style::Primary, this, menu_selector(NexMenu::onJoin), 9.f), 380.f, 100.f);
@@ -774,6 +782,16 @@ void NexMenu::buildChat() {
     m_chatInput->hideBG();
     m_chatInput->setCommonFilter(compat::kChatFilter);
     m_chatInput->setMaxCharCount(static_cast<int>(session::kMaxChatLen));
+    {  // Enter sends (on the next frame: never inside the text box's own callback)
+        Ref<NexMenu> self = this;
+        m_chatInput->setEnterCallback([self](std::string const&) {
+            queueInMainThread([self] {
+                if (!self->getParent() || !self->m_chatInput) return;
+                self->onSendChat(nullptr);
+                if (self->m_chatInput) self->m_chatInput->focus();
+            });
+        });
+    }
     add(m_chatInput, 16.f + 172.f, 24.f);
     addButton(kit::button("Send", {72.f, 24.f}, kit::Style::Primary, this, menu_selector(NexMenu::onSendChat), 9.f), 406.f, 24.f);
 }
