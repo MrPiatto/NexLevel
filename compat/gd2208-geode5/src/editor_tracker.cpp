@@ -13,6 +13,7 @@
 
 #include <nexlevel/core/sync/object_props.hpp>
 
+#include "community_client.hpp"
 #include "editor_bar.hpp"
 #include "geode_compat.hpp"
 #include "level_settings_adapter.hpp"
@@ -232,6 +233,7 @@ public:
             log::debug("NexLevel diff: created uid={} id={} ({} props, via {})", o->m_uniqueID, o->m_objectID, props.size(), via);
         }
         publishCreate(o, props);
+        nexlevel::mod::community::countPlacedObject();  // profile stat "objects placed"
         cachePut(o, std::move(props));
         m_dirty.erase(o);
     }

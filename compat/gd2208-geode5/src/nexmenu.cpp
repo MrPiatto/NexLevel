@@ -96,6 +96,8 @@ bool NexMenu::init() {
     if (!m_fromEditor) {
         refreshCommunityStats();
         SessionManager::get()->refreshPublicRooms();
+        onCommunityRetry(nullptr);  // fresh Recruit / Forum / Showcase lists
+        community::refreshMe();
     }
     buildTab();
     // Creators: a scrolling column on the right of the menu. Menu and column are moved left together
@@ -139,7 +141,13 @@ std::string NexMenu::structure() const {
     for (auto& p : sm->peers()) s += "|" + std::to_string(p.id) + p.name + (p.viewOnly ? "v" : "");
     if (m_tab == Tab::History) s += "|h" + std::to_string(sm->historyCount());
     if (m_tab == Tab::Players) s += "|" + std::to_string(sm->presences().size()) + "|f" + std::to_string(sm->following().value_or(0));
-    if (!m_fromEditor) s += "|pr" + std::to_string(sm->publicRooms().size()) + (sm->publicRoomsLoading() ? "l" : "");
+    if (!m_fromEditor) {
+        s += "|pr" + std::to_string(sm->publicRooms().size()) + (sm->publicRoomsLoading() ? "l" : "");
+        // Community: new data from the server, login state, page and filters.
+        s += "|cv" + std::to_string(community::dataVersion()) + "|cs" + std::to_string(static_cast<int>(community::state())) + "|p" +
+             std::to_string(m_communityPage) + "|f" + std::to_string(m_recruitRole) + std::to_string(m_forumCategory) +
+             std::to_string(m_showcaseSort) + m_forumQuery;
+    }
     return s;
 }
 
@@ -157,7 +165,7 @@ void NexMenu::buildTab() {
     std::string typedChat = m_chatInput ? std::string(m_chatInput->getString()) : std::string();
     for (auto* n : m_dynamic) n->removeFromParent();
     m_dynamic.clear();
-    m_codeInput = m_relayInput = m_chatInput = m_roomNameInput = nullptr;
+    m_codeInput = m_relayInput = m_chatInput = m_roomNameInput = m_searchInput = nullptr;
     m_chatLines.clear();
     m_communityText = nullptr;
     m_shownRooms.clear();
@@ -179,22 +187,38 @@ void NexMenu::buildTab() {
         addText("NEXLEVEL", 17.f, 22.f, H - 24.f, kit::kText, 1);
         addText("Create Together. Build Beyond.  -  Forg3 Studios", 7.f, 23.f, H - 41.f, kit::kMuted);
     }
-    m_statusDot = add(CCDrawNode::create(), W - 158.f, H - 25.f);
-    m_status = addText("", 8.f, W - 150.f, H - 25.f, kit::kMuted, 1);
+    if (m_fromEditor) {
+        m_statusDot = add(CCDrawNode::create(), W - 158.f, H - 25.f);
+        m_status = addText("", 8.f, W - 150.f, H - 25.f, kit::kMuted, 1);
+    } else {
+        m_statusDot = nullptr;
+        m_status = nullptr;
+        buildCommunityHeader();  // Support button + the player's GD-verified chip
+    }
     // Report a bug: opens a new GitHub issue with the versions already filled in.
     addButton(kit::button("Bug", {46.f, 22.f}, kit::Style::Ghost, this, menu_selector(NexMenu::onReportBug), 7.5f, "bug"), W - 64.f, H - 24.f);
     addButton(kit::button("", {22.f, 22.f}, kit::Style::Ghost, this, menu_selector(NexMenu::onClose2), 9.f, "close"), W - 24.f, H - 24.f);
 
     // ---- tab bar ----
-    const char* names[] = {"Room", "Players", "Chat", "History", "Network", "Settings"};
-    const char* icons[] = {"room", "players", "chat", "history", "network", "settings"};
+    struct TabInfo {
+        Tab tab;
+        const char* name;
+        const char* icon;
+    };
+    static const TabInfo editorTabs[] = {{Tab::Room, "Room", "room"},         {Tab::Players, "Players", "players"},
+                                         {Tab::Chat, "Chat", "chat"},         {Tab::History, "History", "history"},
+                                         {Tab::Network, "Network", "network"}, {Tab::Settings, "Settings", "settings"}};
+    static const TabInfo menuTabs[] = {{Tab::Room, "Rooms", "room"},         {Tab::Recruit, "Recruit", "players"},
+                                       {Tab::Forum, "Forum", "chat"},        {Tab::Showcase, "Showcase", "eye"},
+                                       {Tab::Profile, "Profile", "crown"},   {Tab::Settings, "Settings", "settings"}};
+    const TabInfo* tabs = m_fromEditor ? editorTabs : menuTabs;
     constexpr int kTabs = 6;
     const float tabW = 72.f, barW = tabW * kTabs + 8.f;
     add(kit::buttonBackground({barW, 26.f}, kit::Style::Secondary), W / 2.f, H - 64.f);
     for (int i = 0; i < kTabs; ++i) {
-        const bool sel = static_cast<int>(m_tab) == i;
-        auto* b = kit::button(names[i], {tabW - 4.f, 20.f}, sel ? kit::Style::Primary : kit::Style::Ghost, this,
-                              menu_selector(NexMenu::onTab), 8.f, icons[i]);
+        const bool sel = m_tab == tabs[i].tab;
+        auto* b = kit::button(tabs[i].name, {tabW - 4.f, 20.f}, sel ? kit::Style::Primary : kit::Style::Ghost, this,
+                              menu_selector(NexMenu::onTab), 8.f, tabs[i].icon);
         if (!sel) {  // ghost tabs: text only, no outline
             if (auto* bg = b->getNormalImage()) {
                 if (auto* children = bg->getChildren(); children && children->count() > 0) {
@@ -202,7 +226,7 @@ void NexMenu::buildTab() {
                 }
             }
         }
-        b->setTag(i);
+        b->setTag(static_cast<int>(tabs[i].tab));
         addButton(b, W / 2.f - barW / 2.f + 4.f + tabW * (static_cast<float>(i) + .5f), H - 64.f);
     }
 
@@ -213,6 +237,10 @@ void NexMenu::buildTab() {
         case Tab::History: buildHistory(); break;
         case Tab::Network: buildNetwork(); break;
         case Tab::Settings: buildSettings(); break;
+        case Tab::Recruit: buildRecruit(); break;
+        case Tab::Forum: buildForum(); break;
+        case Tab::Showcase: buildShowcase(); break;
+        case Tab::Profile: buildProfile(); break;
     }
     if (m_codeInput) m_codeInput->setString(typedCode);
     if (m_chatInput) m_chatInput->setString(typedChat);
@@ -629,6 +657,7 @@ void NexMenu::updateLive() {
 // ---------------------------------------------------------------- actions
 void NexMenu::onTab(CCObject* sender) {
     m_tab = static_cast<Tab>(static_cast<CCNode*>(sender)->getTag());
+    m_communityPage = 0;
     buildTab();
 }
 
@@ -1087,6 +1116,7 @@ class $modify(NLMenuLayerButton, MenuLayer) {
         if (!MenuLayer::init()) return false;
         nexlevel::mod::startOnlinePresence();
         nexlevel::mod::community::autoLogin();  // silent: uses the GD account the player is logged in with
+        nexlevel::mod::community::startBackground();  // system notices + notifications as toasts
         constexpr float kSize = 38.f;
         auto* face = CCNode::create();
         face->setContentSize({kSize, kSize});

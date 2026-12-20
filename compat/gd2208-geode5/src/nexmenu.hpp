@@ -18,7 +18,9 @@ namespace nexlevel::mod {
 
 class NexMenu : public geode::Popup {
 public:
-    enum class Tab { Room, Players, Chat, History, Network, Settings };
+    // Editor: Room, Players, Chat, History, Network, Settings.
+    // Main menu: Room ("Rooms"), Recruit, Forum, Showcase, Profile, Settings (the community server).
+    enum class Tab { Room, Players, Chat, History, Network, Settings, Recruit, Forum, Showcase, Profile };
     // fromEditor = false: opened from the main menu. Hosting/joining needs the level's editor, so the
     // Room tab explains that instead of showing Host/Join (an open room is still shown and managed).
     static NexMenu* create(bool fromEditor = true);
@@ -97,6 +99,37 @@ protected:
     void onToggleViewOnly(cocos2d::CCObject* sender);
     void onToggleSpectator(cocos2d::CCObject* sender);
     void onTimelapse(cocos2d::CCObject*);
+
+    // ---- community (main menu; nexmenu_community.cpp) ----
+    void buildCommunityHeader();
+    void buildRecruit();
+    void buildForum();
+    void buildShowcase();
+    void buildProfile();
+    bool communityGate(const char* what);  // false (and a hint) when not logged in
+    void addPager(std::size_t total, std::size_t perPage);
+    void onCommunityFilter(cocos2d::CCObject* sender);
+    void onCommunityPage(cocos2d::CCObject* sender);
+    void onCommunityRetry(cocos2d::CCObject*);
+    void onRecruitApply(cocos2d::CCObject* sender);
+    void onRecruitManage(cocos2d::CCObject* sender);
+    void onNewRequest(cocos2d::CCObject*);
+    void onForumOpen(cocos2d::CCObject* sender);
+    void onForumSearch(cocos2d::CCObject*);
+    void onNewPost(cocos2d::CCObject*);
+    void onShowcaseLike(cocos2d::CCObject* sender);
+    void onShowcaseOpen(cocos2d::CCObject* sender);
+    void onShowWork(cocos2d::CCObject*);
+    void onEditProfile(cocos2d::CCObject*);
+    void onSupport(cocos2d::CCObject*);
+    void onAdminNotice(cocos2d::CCObject*);
+    void onOpenProfileTab(cocos2d::CCObject*);
+    int m_communityPage = 0;
+    int m_recruitRole = 0;     // 0 all, 1 decorator, 2 layout, 3 playtester
+    int m_forumCategory = 0;   // 0 all, 1 help, 2 feedback, 3 showoff, 4 offtopic
+    int m_showcaseSort = 0;    // 0 new, 1 top this week, 2 made with NexLevel
+    std::string m_forumQuery;
+    geode::TextInput* m_searchInput = nullptr;
 
 
     Tab m_tab = Tab::Room;

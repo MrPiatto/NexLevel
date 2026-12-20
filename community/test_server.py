@@ -51,6 +51,28 @@ class CommunityTest(unittest.TestCase):
         status, data = c.call("POST", "/v1/auth", {"account_id": 0, "user_id": 1, "username": "x", "argon_token": "ok-0"})
         self.assertEqual(status, 400)
 
+    def test_notice(self):
+        _, data = self.a.call("GET", "/v1/notice")
+        self.assertIsNone(data["notice"])
+        status, _ = self.a.call("POST", "/v1/admin/notice", {"text": "hi"})
+        self.assertEqual(status, 403)
+        status, _ = self.dev.call("POST", "/v1/admin/notice", {"text": "Server restart in 10 minutes", "minutes": 15})
+        self.assertEqual(status, 200)
+        _, data = Client(self.svc).call("GET", "/v1/notice")
+        self.assertEqual(data["notice"]["text"], "Server restart in 10 minutes")
+        self.dev.call("DELETE", "/v1/admin/notice")
+        _, data = self.a.call("GET", "/v1/notice")
+        self.assertIsNone(data["notice"])
+
+    def test_activity(self):
+        self.a.call("POST", "/v1/me/activity", {"kind": "room_hosted"})
+        self.a.call("POST", "/v1/me/activity", {"kind": "collab"})
+        self.a.call("POST", "/v1/me/activity", {"kind": "objects", "count": 999999})
+        status, _ = self.a.call("POST", "/v1/me/activity", {"kind": "nope"})
+        self.assertEqual(status, 400)
+        _, me = self.a.call("GET", "/v1/me")
+        self.assertEqual(me["stats"], {"rooms_hosted": 1, "objects_placed": 5000, "collabs": 1})
+
     def test_dev_badge(self):
         _, me = self.dev.call("GET", "/v1/me")
         self.assertEqual(me["badges"], ["dev"])

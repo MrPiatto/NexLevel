@@ -3,12 +3,16 @@
 // GD: GJAccountManager (m_accountID, m_username), GameManager::m_playerUserID.
 #include "community_client.hpp"
 #include "geode_compat.hpp"
+#include "session_manager.hpp"
+#include "toast.hpp"
 
 #include <Geode/utils/web.hpp>
 #include <argon/argon.hpp>
 
+#include <algorithm>
 #include <chrono>
 #include <deque>
+#include <vector>
 
 using namespace geode::prelude;
 
@@ -22,6 +26,9 @@ std::string g_username;
 std::string g_session;
 bool g_dev = false;
 std::deque<arc::TaskHandle<void>> g_tasks;  // keeps requests alive until they finish
+matjson::Value g_me;                         // the player's profile (null when not logged in)
+int g_version = 0;
+int g_placed = 0;                            // objects placed in rooms, not sent yet
 
 constexpr std::int64_t kRefreshBefore = 2 * 86400;  // log in again when the session has < 2 days left
 
@@ -49,12 +56,16 @@ void saveSession(std::int64_t expires) {
 void clearSession() {
     g_session.clear();
     g_dev = false;
+    g_me = matjson::Value();
+    ++g_version;
     auto* mod = Mod::get();
     mod->setSavedValue<std::string>("community-session", "");
     mod->setSavedValue<std::int64_t>("community-expires", 0);
 }
 
 void readProfile(matjson::Value const& p) {
+    g_me = p;
+    ++g_version;
     g_username = p["username"].asString().unwrapOr(g_username);
     g_dev = false;
     if (auto badges = p["badges"].asArray(); badges.isOk()) {
@@ -92,18 +103,21 @@ void loginWithToken(std::string const& token, int account, int userId, std::stri
             log::warn("NexLevel community: login refused (HTTP {})", res.code());
             if (res.code() == 401) argon::clearToken();  // stale Argon token: a fresh one next time
             g_state = State::Failed;
+            ++g_version;
             return;
         }
         const auto data = std::move(json).unwrap();
         g_session = data["session"].asString().unwrapOr("");
         if (g_session.empty() || gdAccount() != account) {  // switched GD account meanwhile
             g_state = State::Failed;
+            ++g_version;
             return;
         }
         g_account = static_cast<std::uint32_t>(account);
         readProfile(data["profile"]);
         saveSession(unixNow() + data["expires_in"].asInt().unwrapOr(0));
         g_state = State::LoggedIn;
+        ++g_version;
         log::info("NexLevel community: logged in as {}", g_username);
     }));
 }
@@ -111,6 +125,17 @@ void loginWithToken(std::string const& token, int account, int userId, std::stri
 } // namespace
 
 State state() { return g_state; }
+matjson::Value const& me() { return g_me; }
+int dataVersion() { return g_version; }
+void bump() { ++g_version; }
+void countPlacedObject() { ++g_placed; }
+
+void refreshMe() {
+    if (g_state != State::LoggedIn) return;
+    get("/v1/me", [](int status, matjson::Value const& body) {
+        if (status == 200) readProfile(body);
+    });
+}
 std::uint32_t accountId() { return g_state == State::LoggedIn ? g_account : 0; }
 std::string username() { return g_username; }
 bool isDev() { return g_state == State::LoggedIn && g_dev; }
@@ -143,6 +168,7 @@ void autoLogin() {
     const int account = gdAccount();
     if (account <= 0) {  // not logged in to GD: nothing to verify
         if (g_account != 0) forget();
+        if (g_state != State::NoGdAccount) ++g_version;
         g_state = State::NoGdAccount;
         return;
     }
@@ -157,6 +183,7 @@ void autoLogin() {
         g_session = saved;
         g_account = static_cast<std::uint32_t>(account);
         g_state = State::LoggedIn;
+        ++g_version;
         get("/v1/me", [](int status, matjson::Value const& body) {
             if (status == 200) readProfile(body);
         });
@@ -166,6 +193,7 @@ void autoLogin() {
     // First time (or new account / old session): Argon checks the GD account, in the background.
     clearSession();
     g_state = State::Working;
+    ++g_version;
     auto* am = GJAccountManager::sharedState();
     const std::string name = am ? std::string(am->m_username) : "";
     const int userId = GameManager::sharedState()->m_playerUserID.value();
@@ -173,10 +201,93 @@ void autoLogin() {
         if (res.isErr()) {
             log::warn("NexLevel community: GD account check failed: {}", res.unwrapErr());
             g_state = State::Failed;
+            ++g_version;
             return;
         }
         loginWithToken(res.unwrap(), account, userId, name);
     }));
+}
+
+// ---------------------------------------------------------------- background
+namespace {
+
+class Poller : public cocos2d::CCObject {
+public:
+    void tick(float) {
+        if (std::string(kServerUrl).empty()) return;
+        // System notice from Forg3 Studios: each one is shown once.
+        get("/v1/notice", [](int status, matjson::Value const& body) {
+            if (status != 200 || !body["notice"].isObject()) return;
+            const auto& n = body["notice"];
+            const std::int64_t id = n["id"].asInt().unwrapOr(0);
+            if (id <= 0 || id == Mod::get()->getSavedValue<std::int64_t>("seen-notice", 0)) return;
+            Mod::get()->setSavedValue<std::int64_t>("seen-notice", id);
+            toast("NexLevel", n["text"].asString().unwrapOr(""), ToastKind::Warning);
+        });
+        if (g_state != State::LoggedIn) return;
+        notifications();
+        activity();
+    }
+
+private:
+    Role m_lastRole = Role::None;
+    bool m_collabCounted = false;
+
+    // New notifications since the last one seen (the first time: just how many are unread).
+    void notifications() {
+        const auto after = Mod::get()->getSavedValue<std::int64_t>("seen-notification", 0);
+        get("/v1/notifications?after=" + std::to_string(after), [after](int status, matjson::Value const& body) {
+            if (status != 200) return;
+            auto list = body["notifications"].asArray();
+            if (list.isErr()) return;
+            std::int64_t newest = after;
+            std::vector<std::string> texts;
+            for (auto const& n : list.unwrap()) {
+                newest = std::max<std::int64_t>(newest, n["id"].asInt().unwrapOr(0));
+                texts.push_back(n["text"].asString().unwrapOr(""));
+            }
+            if (newest == after) return;
+            Mod::get()->setSavedValue<std::int64_t>("seen-notification", newest);
+            if (after == 0) {  // first run on this PC: no flood of old ones
+                const std::int64_t unread = body["unread"].asInt().unwrapOr(0);
+                if (unread > 0) toast("NexLevel community", std::to_string(unread) + " unread notification(s)", ToastKind::Info);
+                return;
+            }
+            // Newest first from the server: show at most 3, oldest of them first.
+            const std::size_t n = std::min<std::size_t>(texts.size(), 3);
+            for (std::size_t i = n; i-- > 0;) toast("NexLevel community", texts[i], ToastKind::Info);
+            if (texts.size() > 3) toast("NexLevel community", "+" + std::to_string(texts.size() - 3) + " more", ToastKind::Info);
+        });
+    }
+
+    // Profile stats: rooms hosted, rooms joined (collabs), objects placed in rooms.
+    void activity() {
+        auto* sm = SessionManager::get();
+        const auto role = sm->role();
+        if (role == Role::Host && m_lastRole != Role::Host) {
+            send("POST", "/v1/me/activity", matjson::makeObject({{"kind", "room_hosted"}}), nullptr);
+        }
+        if (role == Role::Client && sm->inSession() && !m_collabCounted) {
+            m_collabCounted = true;
+            send("POST", "/v1/me/activity", matjson::makeObject({{"kind", "collab"}}), nullptr);
+        }
+        if (role != Role::Client) m_collabCounted = false;
+        m_lastRole = role;
+        if (g_placed > 0) {
+            send("POST", "/v1/me/activity", matjson::makeObject({{"kind", "objects"}, {"count", g_placed}}), nullptr);
+            g_placed = 0;
+        }
+    }
+};
+
+} // namespace
+
+void startBackground() {
+    static Poller* poller = nullptr;
+    if (poller) return;
+    poller = new Poller();  // lives for the whole game
+    cocos2d::CCDirector::sharedDirector()->getScheduler()->scheduleSelector(schedule_selector(Poller::tick), poller, 90.f, false);
+    poller->tick(0.f);
 }
 
 void get(std::string const& path, Callback cb) {

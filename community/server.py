@@ -37,9 +37,9 @@ ROLE_MATCH = {"decorator": ("deco",), "layout": ("layout",), "playtester": ("pla
 # Actions per account and window (seconds): anti-spam.
 LIMITS = {
     "post": (5, 600), "reply": (20, 600), "recruit": (3, DAY), "apply": (20, DAY),
-    "showcase": (5, DAY), "report": (20, DAY), "like": (120, 3600), "profile": (30, 3600), "auth": (10, 600),
+    "showcase": (5, DAY), "report": (20, DAY), "room": (30, DAY), "objects": (120, 3600), "like": (120, 3600), "profile": (30, 3600), "auth": (10, 600),
 }
-MAX = {"title": 80, "body": 2000, "about": 300, "level_name": 40, "info": 80, "credits": 120, "message": 300, "reason": 300}
+MAX = {"notice": 140, "title": 80, "body": 2000, "about": 300, "level_name": 40, "info": 80, "credits": 120, "message": 300, "reason": 300}
 
 SCHEMA = """
 PRAGMA journal_mode=WAL;
@@ -71,6 +71,8 @@ CREATE TABLE IF NOT EXISTS reports (
 CREATE TABLE IF NOT EXISTS notifications (
     id INTEGER PRIMARY KEY, account_id INTEGER NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL, ref INTEGER,
     created INTEGER NOT NULL, read INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS notices (
+    id INTEGER PRIMARY KEY, text TEXT NOT NULL, created INTEGER NOT NULL, expires INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS idx_posts_parent ON posts(parent, id);
 CREATE INDEX IF NOT EXISTS idx_notif_account ON notifications(account_id, id);
 """
@@ -280,6 +282,24 @@ class Community:
         self.run("UPDATE accounts SET about=?, looking_for=?, skills=?, frame=?, notify=? WHERE account_id=?",
                  about, looking, json.dumps({k: v for k, v in skills.items() if v > 0}), frame, json.dumps(notify), me)
         return self.profile(me)
+
+    def activity(self, me: int, body):
+        """Profile stats, sent by the mod: a room hosted / joined, objects placed (rate limited, capped)."""
+        kind = body.get("kind")
+        if kind in ("room_hosted", "collab"):
+            self.limit(me, "room")
+            col = "rooms_hosted" if kind == "room_hosted" else "collabs"
+            self.run(f"UPDATE accounts SET {col}={col}+1 WHERE account_id=?", me)
+        elif kind == "objects":
+            self.limit(me, "objects")
+            try:
+                n = int(body.get("count", 0))
+            except (TypeError, ValueError):
+                raise ApiError(400, "Bad count")
+            self.run("UPDATE accounts SET objects_placed=objects_placed+? WHERE account_id=?", max(0, min(n, 5000)), me)
+        else:
+            raise ApiError(400, "Bad activity")
+        return {"ok": True}
 
     # -- recruit
     def recruit_list(self, params):
@@ -495,6 +515,27 @@ class Community:
                 self.run(f"UPDATE {table} SET hidden=1 WHERE author=?", target)
         return {"ok": True}
 
+    # -- system notices (e.g. "server restart in 10 minutes"): shown to everyone running the mod
+    def notice(self):
+        r = self.one("SELECT id, text, created, expires FROM notices WHERE expires>? ORDER BY id DESC LIMIT 1", now())
+        return {"notice": dict(r) if r else None}
+
+    def notice_set(self, me: int, body):
+        self.admin_only(me)
+        text = clean_text(body.get("text"), "notice")
+        try:
+            minutes = int(body.get("minutes", 30))
+        except (TypeError, ValueError):
+            raise ApiError(400, "Bad duration")
+        minutes = max(1, min(minutes, 7 * 24 * 60))
+        nid = self.run("INSERT INTO notices(text, created, expires) VALUES (?,?,?)", text, now(), now() + minutes * 60)
+        return {"id": nid}
+
+    def notice_clear(self, me: int):
+        self.admin_only(me)
+        self.run("UPDATE notices SET expires=? WHERE expires>?", now(), now())
+        return {"ok": True}
+
     # -- routing: (method, regex) -> handler(me, match, body, params, headers)
     def routes(self):
         need = self.who
@@ -502,6 +543,7 @@ class Community:
             ("POST", r"/v1/auth", lambda m, b, p, h: self.auth(b)),
             ("GET", r"/v1/me", lambda m, b, p, h: self.profile(need(h))),
             ("PUT", r"/v1/me", lambda m, b, p, h: self.update_profile(need(h), b)),
+            ("POST", r"/v1/me/activity", lambda m, b, p, h: self.activity(need(h), b)),
             ("GET", r"/v1/profile/(\d+)", lambda m, b, p, h: self.profile(int(m[1]))),
             ("GET", r"/v1/recruit", lambda m, b, p, h: self.recruit_list(p)),
             ("POST", r"/v1/recruit", lambda m, b, p, h: self.recruit_create(need(h), b)),
@@ -523,6 +565,9 @@ class Community:
             ("POST", r"/v1/admin/hide", lambda m, b, p, h: self.admin_hide(need(h), b)),
             ("POST", r"/v1/admin/pin", lambda m, b, p, h: self.admin_pin(need(h), b)),
             ("POST", r"/v1/admin/ban", lambda m, b, p, h: self.admin_ban(need(h), b)),
+            ("GET", r"/v1/notice", lambda m, b, p, h: self.notice()),
+            ("POST", r"/v1/admin/notice", lambda m, b, p, h: self.notice_set(need(h), b)),
+            ("DELETE", r"/v1/admin/notice", lambda m, b, p, h: self.notice_clear(need(h))),
             ("GET", r"/v1/health", lambda m, b, p, h: {"ok": True}),
         ]
 

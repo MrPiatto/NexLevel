@@ -18,3 +18,4 @@
 /docs/
 /CONTRIBUTING.md
 /deps/android-ndk*/
+__pycache__/

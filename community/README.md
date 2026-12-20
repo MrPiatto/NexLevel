@@ -29,6 +29,9 @@ star (`"badges": ["dev"]`).
 | POST | /v1/report | yes | `{kind: post\|recruit\|showcase\|profile, target, reason}` |
 | GET | /v1/notifications, POST /v1/notifications/read | yes | |
 | GET /v1/admin/reports, POST /v1/admin/hide, /pin, /ban | | admin | moderation |
+| GET | /v1/notice | | system notice shown to everyone (e.g. server restart) |
+| POST, DELETE | /v1/admin/notice | admin | set (`text`, `minutes`) / clear the notice |
+| POST | /v1/me/activity | yes | profile stats: `room_hosted`, `collab`, `objects` (+`count`) |
 
 Safety built in: rate limits per account, word filter (`NEXLEVEL_WORDS` file, one word
 per line, also catches l33t spelling and spaces), length limits, requests close after

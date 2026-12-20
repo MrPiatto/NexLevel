@@ -12,6 +12,8 @@ namespace nexlevel::mod::community {
 
 // Address of the community server. Empty: community features stay off (server not online yet).
 inline constexpr const char* kServerUrl = "https://community.forg3studios.online";
+// "Buy us a coffee" page (Ko-fi). Empty: the Support popup says it's coming soon.
+inline constexpr const char* kSupportUrl = "";
 
 enum class State {
     Off,          // no server address yet
@@ -32,6 +34,19 @@ bool isDev();                     // the developer star (given by the server, ne
 void autoLogin();
 // After the player logs out of / switches GD account.
 void forget();
+
+// The logged-in player's profile as the server last sent it (null when not logged in).
+matjson::Value const& me();
+void refreshMe();
+// Goes up whenever community data changes (login, lists loaded...): the menu redraws on change.
+int dataVersion();
+void bump();
+
+// Background (every 90 s, from the first main menu on): system notices from Forg3 Studios
+// ("server restart in 10 minutes") and the player's notifications, shown as toasts; profile stats.
+void startBackground();
+// Editor: an object placed while in a room (profile "objects placed", sent in batches).
+void countPlacedObject();
 
 // Requests to the server, with the session when there is one. On 401 the session is dropped and
 // an automatic login starts again. status 0 = no answer.
