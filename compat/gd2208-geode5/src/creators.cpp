@@ -120,7 +120,7 @@ public:
             fallback->setPosition({cx, py});
             content->addChild(fallback, 1);
             auto* stencil = CCDrawNode::create();
-            kit::fillCircle(stencil, {0.f, 0.f}, r, kit::rgba(255, 255, 255, 1.f));
+            kit::fillCircleSharp(stencil, {0.f, 0.f}, r, kit::rgba(255, 255, 255, 1.f));
             auto* clip = CCClippingNode::create(stencil);
             clip->setPosition({cx, py});
             content->addChild(clip, 1);

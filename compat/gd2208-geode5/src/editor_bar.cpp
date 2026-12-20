@@ -23,7 +23,7 @@ namespace nexlevel::mod {
 namespace {
 
 constexpr float kPanelW = 140.f;
-float panelHeight(bool inSession) { return inSession ? 158.f : 58.f; }
+float panelHeight(bool inSession) { return inSession ? 158.f : 112.f; }
 
 // True if any popup (NexLevel's or GD's) is open over the editor.
 bool popupOpen() {
@@ -176,7 +176,7 @@ public:
             kit::setTextIfChanged(m_statusLabel, statusWord(status));
             m_statusLabel->setColor(color);
             if (m_statusDot) {
-                m_statusDot->clear();
+                kit::clearDraw(m_statusDot);
                 kit::fillCircle(m_statusDot, {0.f, 0.f}, 2.6f, kit::rgba(color, 1.f));
             }
             if (m_detailLabel) kit::setTextIfChanged(m_detailLabel, detailText());
@@ -389,9 +389,18 @@ private:
         m_panel->addChild(menu);
         menu->setTouchPriority(-510);  // GD's own buttons lie under the menu: it gets the touch first
         if (!m_panelInSession) {  // joining is done from the main menu (it needs the level download)
-            auto* host = kit::button("Host room", {w - 20.f, 18.f}, kit::Style::Primary, this, menu_selector(EditorBar::onMenu), 8.f);
-            host->setPosition({0.f, top - 44.f});
+            auto* host = kit::button("Host room", {w - 20.f, 20.f}, kit::Style::Primary, this, menu_selector(EditorBar::onHost), 8.5f);
+            host->setPosition({0.f, top - 42.f});
             menu->addChild(host);
+            CCMenuItemSpriteExtra* tiles[3] = {
+                tile("room", "Menu", menu_selector(EditorBar::onMenu), true),
+                tile("history", "History", menu_selector(EditorBar::onHistory), true),
+                tile("settings", "Settings", menu_selector(EditorBar::onSettings), true),
+            };
+            for (int i = 0; i < 3; ++i) {
+                tiles[i]->setPosition({-44.f + static_cast<float>(i) * 44.f, top - 78.f});
+                menu->addChild(tiles[i]);
+            }
             return;
         }
         // Who is here (up to 5), and "see all".
@@ -409,6 +418,12 @@ private:
         auto* all = CCMenuItemSpriteExtra::create(allLabel, this, menu_selector(EditorBar::onPlayers));
         all->setPosition({ax + 4.f + allLabel->getContentSize().width / 2.f, top - 37.f});
         menu->addChild(all);
+        if (sm->roomCode()) {  // the room code, one tap away
+            auto* codeLabel = kit::text("Copy code", 6.f, kit::kTeal, 1);
+            auto* code = CCMenuItemSpriteExtra::create(codeLabel, this, menu_selector(EditorBar::onCopyCode));
+            code->setPosition({-left - 9.f - codeLabel->getContentSize().width / 2.f, top - 37.f});
+            menu->addChild(code);
+        }
         // Buttons: 3 x 2.
         const bool canLock = kCollabFeatures && self && !sm->isViewOnly(*self);
         CCMenuItemSpriteExtra* tiles[6] = {
@@ -475,6 +490,38 @@ private:
     void onMenu(CCObject*) {
         close(true);
         openMenu(NexMenu::Tab::Room);
+    }
+    // Host straight from here: this level or a copy (same choice as in the menu).
+    void onHost(CCObject*) {
+        close(true);
+        geode::createQuickPopup(
+            "Host which level?",
+            "<cg>This level</c>: everyone edits the level you have open.\n"
+            "<cy>A copy</c>: a new level <cy>\"name (NL)\"</c> is made and edited instead. Your original stays exactly as it is.",
+            "This level", "A copy", 340.f,
+            [](FLAlertLayer*, bool copy) {
+                std::string err;
+                if (SessionManager::get()->hostRoom(&err, copy)) {
+                    toast("Room open", "Tap the NexLevel icon > Copy code to invite your friends", ToastKind::Success);
+                } else {
+                    toast("Couldn't open the room", err, ToastKind::Error);
+                }
+            },
+            true, true);  // Esc = cancel, no room
+    }
+    void onCopyCode(CCObject*) {
+        if (auto code = SessionManager::get()->roomCode()) {
+            utils::clipboard::write(*code);
+            toast("Room code copied", *code, ToastKind::Success);
+        }
+    }
+    void onHistory(CCObject*) {
+        close(true);
+        openMenu(NexMenu::Tab::History);
+    }
+    void onSettings(CCObject*) {
+        close(true);
+        openMenu(NexMenu::Tab::Settings);
     }
     void onPlayers(CCObject*) {
         close(true);

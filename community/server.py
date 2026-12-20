@@ -99,6 +99,19 @@ def now() -> int:
     return int(time.time())
 
 
+def clean_avatar(a):
+    """Profile picture: the first letter, or the player's GD icon (cube ID + colour indexes)."""
+    if not isinstance(a, dict) or a.get("type") != "icon":
+        return {"type": "letter"}
+    def num(key, lo, hi, default):
+        v = a.get(key, default)
+        if not isinstance(v, int) or not lo <= v <= hi:
+            raise ApiError(400, "Bad picture")
+        return v
+    return {"type": "icon", "icon": num("icon", 1, 2000, 1), "c1": num("c1", 0, 200, 0), "c2": num("c2", 0, 200, 3),
+            "glow": num("glow", -1, 200, -1)}
+
+
 def hash_token(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
@@ -171,9 +184,11 @@ class Community:
         self.db = sqlite3.connect(db_path, check_same_thread=False, isolation_level=None)
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA)
-        for table in ("recruit", "showcase"):  # added after the first release
+        for sql in ("ALTER TABLE recruit ADD COLUMN image_id INTEGER",  # added after the first release
+                    "ALTER TABLE showcase ADD COLUMN image_id INTEGER",
+                    "ALTER TABLE accounts ADD COLUMN avatar TEXT NOT NULL DEFAULT '{}'"):
             try:
-                self.db.execute(f"ALTER TABLE {table} ADD COLUMN image_id INTEGER")
+                self.db.execute(sql)
             except sqlite3.OperationalError:
                 pass
         self.lock = threading.Lock()
@@ -216,6 +231,13 @@ class Community:
 
     def badges(self, account_id: int):
         return ["dev"] if account_id in self.admins else []
+
+    def avatar_of(self, account_id: int):
+        r = self.one("SELECT avatar FROM accounts WHERE account_id=?", account_id)
+        try:
+            return json.loads(r["avatar"]) if r else {}
+        except (TypeError, ValueError):
+            return {}
 
     def name_of(self, account_id: int) -> str:
         row = self.account(account_id)
@@ -282,7 +304,7 @@ class Community:
         return {
             "account_id": account_id, "username": acc["username"], "badges": self.badges(account_id),
             "about": acc["about"], "looking_for": acc["looking_for"], "skills": json.loads(acc["skills"]),
-            "frame": acc["frame"],
+            "frame": acc["frame"], "avatar": self.avatar_of(account_id),
             "stats": {"rooms_hosted": acc["rooms_hosted"], "objects_placed": acc["objects_placed"], "collabs": acc["collabs"]},
             "works": [dict(w) for w in works],
         }
@@ -301,11 +323,13 @@ class Community:
         frame = body.get("frame", acc["frame"])
         if frame not in FREE_FRAMES:
             raise ApiError(403, "This frame isn't available yet")
+        avatar = body.get("avatar", json.loads(acc["avatar"] or "{}"))
+        avatar = clean_avatar(avatar)
         notify = body.get("notify", json.loads(acc["notify"]))
         if not isinstance(notify, dict) or any(k not in ("requests", "replies", "applications") or not isinstance(v, bool) for k, v in notify.items()):
             raise ApiError(400, "Bad notification settings")
-        self.run("UPDATE accounts SET about=?, looking_for=?, skills=?, frame=?, notify=? WHERE account_id=?",
-                 about, looking, json.dumps({k: v for k, v in skills.items() if v > 0}), frame, json.dumps(notify), me)
+        self.run("UPDATE accounts SET about=?, looking_for=?, skills=?, frame=?, notify=?, avatar=? WHERE account_id=?",
+                 about, looking, json.dumps({k: v for k, v in skills.items() if v > 0}), frame, json.dumps(notify), json.dumps(avatar), me)
         return self.profile(me)
 
     def activity(self, me: int, body):
@@ -338,7 +362,7 @@ class Community:
                 continue
             n = self.one("SELECT COUNT(*) AS n FROM applications WHERE recruit_id=?", r["id"])["n"]
             out.append({"id": r["id"], "author": r["author"], "author_name": self.name_of(r["author"]),
-                        "author_badges": self.badges(r["author"]), "level_name": r["level_name"], "level_id": r["level_id"],
+                        "author_badges": self.badges(r["author"]), "author_avatar": self.avatar_of(r["author"]), "level_name": r["level_name"], "level_id": r["level_id"],
                         "info": r["info"], "roles": roles, "description": r["description"], "created": r["created"],
                         "image_id": r["image_id"],
                         "applied": n})
@@ -406,7 +430,8 @@ class Community:
         only = "AND s.made_with_nexlevel=1" if params.get("filter") == "nexlevel" else ""
         rows = self.q(f"""SELECT s.*, (SELECT COUNT(*) FROM likes l WHERE l.showcase_id=s.id) AS likes FROM showcase s
                           WHERE s.hidden=0 AND s.created>=? {only} ORDER BY {order} LIMIT 60""", since)
-        return {"works": [dict(r, author_name=self.name_of(r["author"]), author_badges=self.badges(r["author"])) for r in rows]}
+        return {"works": [dict(r, author_name=self.name_of(r["author"]), author_badges=self.badges(r["author"]),
+                               author_avatar=self.avatar_of(r["author"])) for r in rows]}
 
     def showcase_create(self, me: int, body):
         self.limit(me, "showcase")
@@ -437,7 +462,7 @@ class Community:
     def post_view(self, r):
         replies = self.one("SELECT COUNT(*) AS n FROM posts WHERE parent=? AND hidden=0", r["id"])["n"] if r["parent"] is None else None
         return {"id": r["id"], "author": r["author"], "author_name": self.name_of(r["author"]),
-                "author_badges": self.badges(r["author"]), "category": r["category"], "title": r["title"], "body": r["body"],
+                "author_badges": self.badges(r["author"]), "author_avatar": self.avatar_of(r["author"]), "category": r["category"], "title": r["title"], "body": r["body"],
                 "created": r["created"], "pinned": bool(r["pinned"]), "replies": replies}
 
     def forum_list(self, params):

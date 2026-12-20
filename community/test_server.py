@@ -51,6 +51,18 @@ class CommunityTest(unittest.TestCase):
         status, data = c.call("POST", "/v1/auth", {"account_id": 0, "user_id": 1, "username": "x", "argon_token": "ok-0"})
         self.assertEqual(status, 400)
 
+    def test_avatar(self):
+        _, me = self.a.call("GET", "/v1/me")
+        self.assertEqual(me["avatar"], {})
+        status, me = self.a.call("PUT", "/v1/me", {"avatar": {"type": "icon", "icon": 42, "c1": 5, "c2": 12, "glow": -1}})
+        self.assertEqual(status, 200, me)
+        self.assertEqual(me["avatar"]["icon"], 42)
+        status, _ = self.a.call("PUT", "/v1/me", {"avatar": {"type": "icon", "icon": "x"}})
+        self.assertEqual(status, 400)
+        self.a.call("POST", "/v1/forum", {"category": "help", "title": "t", "body": "b"})
+        _, data = self.b.call("GET", "/v1/forum")
+        self.assertEqual(data["posts"][0]["author_avatar"]["icon"], 42)
+
     def test_notice(self):
         _, data = self.a.call("GET", "/v1/notice")
         self.assertIsNone(data["notice"])

@@ -287,9 +287,13 @@ CCNode* nameRow(const std::string& name, bool dev, float size, ccColor3B color, 
 // A chip that works as a button; selected chips are filled.
 CCMenuItemSpriteExtra* chipButton(const std::string& caption, ccColor3B color, bool selected, CCObject* target, SEL_MenuHandler sel, int tag,
                                   float fontSize = 7.f) {
-    auto* label = kit::text(caption, fontSize, selected ? kit::kText : color, 1);
+    // Selected: filled with the colour (dark text on bright colours). Not selected: dark with coloured text.
+    const bool bright = (color.r * 299 + color.g * 587 + color.b * 114) / 1000 > 150;
+    const ccColor3B textColor = selected ? (bright ? ccColor3B{16, 18, 38} : kit::kText) : color;
+    auto* label = kit::text(caption, fontSize, textColor, 1);
     const CCSize size{label->getContentSize().width + 12.f, fontSize + 8.f};
-    auto* node = kit::card(size, size.height / 2.f, kit::rgba(color, selected ? .55f : .12f), kit::rgba(color, .7f), .7f);
+    auto* node = kit::card(size, size.height / 2.f, selected ? kit::rgba(color, 1.f) : kit::rgba(18, 20, 42, 1.f),
+                           kit::rgba(color, selected ? 1.f : .75f), .8f);
     label->setPosition({size.width / 2.f, size.height / 2.f});
     node->addChild(label);
     auto* item = CCMenuItemSpriteExtra::create(node, target, sel);
@@ -305,8 +309,43 @@ CCMenuItemSpriteExtra* hitArea(CCSize size, CCObject* target, SEL_MenuHandler se
     item->setTag(tag);
     return item;
 }
+// A player's picture: their GD icon (if they chose it) or the first letter of their name.
+CCNode* playerAvatar(const std::string& name, matjson::Value const& avatar, float radius, ccColor3B color = kit::kViolet) {
+    if (avatar["type"].asString().unwrapOr("") != "icon") return kit::avatar(name, color, radius);
+    auto* node = CCNode::create();
+    node->setContentSize({radius * 2.f, radius * 2.f});
+    node->setAnchorPoint({.5f, .5f});
+    auto* bg = CCDrawNode::create();
+    kit::fillCircle(bg, {radius, radius}, radius, kit::rgba(color, .55f));
+    kit::fillCircle(bg, {radius, radius}, radius - 1.f, kit::rgba(28, 26, 60, 1.f));
+    node->addChild(bg);
+    auto* gm = GameManager::get();
+    const int maxIcon = std::max(1, gm->countForType(IconType::Cube));
+    const int icon = std::clamp(static_cast<int>(avatar["icon"].asInt().unwrapOr(1)), 1, maxIcon);
+    auto col = [&](const char* key, int def) { return gm->colorForIdx(std::clamp(static_cast<int>(avatar[key].asInt().unwrapOr(def)), 0, 106)); };
+    auto* player = SimplePlayer::create(icon);
+    if (!player) return kit::avatar(name, color, radius);
+    player->updatePlayerFrame(icon, IconType::Cube);
+    player->setColor(col("c1", 0));
+    player->setSecondColor(col("c2", 3));
+    if (avatar["glow"].asInt().unwrapOr(-1) >= 0) player->setGlowOutline(col("glow", 3));
+    player->setScale(radius * 1.25f / 30.f);  // a cube is about 30 units wide
+    player->setPosition({radius, radius});
+    node->addChild(player);
+    return node;
+}
+// The logged-in player's current GD icon, as a profile picture.
+matjson::Value myGdIcon() {
+    auto* gm = GameManager::get();
+    return matjson::makeObject({{"type", "icon"},
+                                {"icon", static_cast<int>(gm->m_playerFrame.value())},
+                                {"c1", static_cast<int>(gm->m_playerColor.value())},
+                                {"c2", static_cast<int>(gm->m_playerColor2.value())},
+                                {"glow", gm->m_playerGlow ? static_cast<int>(gm->m_playerGlowColor.value()) : -1}});
+}
+
 // Avatar with the profile frame around it.
-CCNode* framedAvatar(const std::string& name, const std::string& frame, float radius) {
+CCNode* framedAvatar(const std::string& name, const std::string& frame, float radius, matjson::Value const& avatar = matjson::Value()) {
     auto* node = CCNode::create();
     auto* ring = CCDrawNode::create();
     ccColor3B ringColor{60, 64, 100};
@@ -316,7 +355,7 @@ CCNode* framedAvatar(const std::string& name, const std::string& frame, float ra
     if (frame == "neon") kit::fillCircle(ring, {0.f, 0.f}, radius + 1.6f, kit::rgba(kPink, 1.f));
     kit::fillCircle(ring, {0.f, 0.f}, radius + .6f, kit::rgba(16, 18, 38, 1.f));
     node->addChild(ring);
-    auto* av = kit::avatar(name, kit::kViolet, radius);
+    auto* av = playerAvatar(name, avatar, radius);
     av->setAnchorPoint({.5f, .5f});
     av->setPosition({0.f, 0.f});
     node->addChild(av);
@@ -684,7 +723,7 @@ private:
     void onDone(CCObject*) { this->onClose(nullptr); }
 };
 
-// Edit profile: about, looking for, skills, frame, notifications.
+// Edit profile: picture, about, looking for, skills, frame, notifications.
 class EditProfilePopup : public geode::Popup {
 public:
     static EditProfilePopup* create() {
@@ -698,11 +737,13 @@ public:
     }
 
 private:
-    static constexpr float kW = 420.f, kH = 280.f;
+    static constexpr float kW = 420.f, kH = 300.f;
+    static constexpr float kRight = 252.f;  // left edge of the right column
     TextInput* m_about = nullptr;
     std::string m_looking = "nothing";
     std::map<std::string, int> m_skills;
     std::string m_frame = "none";
+    bool m_useIcon = false;  // picture: GD icon (true) or first letter
     std::map<std::string, bool> m_notify{{"requests", true}, {"replies", true}, {"applications", true}};
     std::vector<CCNode*> m_dyn;
     bool m_busy = false;
@@ -728,6 +769,7 @@ private:
         if (m_looking.empty()) m_looking = "nothing";
         m_frame = str(me, "frame");
         if (m_frame.empty()) m_frame = "none";
+        m_useIcon = me["avatar"]["type"].asString().unwrapOr("") == "icon";
         for (auto* k : kSkills) m_skills[k] = static_cast<int>(me["skills"][k].asInt().unwrapOr(0));
         for (auto* k : kNotify) {
             if (me["notify"][k].isBool()) m_notify[k] = me["notify"][k].asBool().unwrapOr(true);
@@ -744,15 +786,15 @@ private:
         m_about->setString(str(me, "about"));
         m_mainLayer->addChildAtPosition(m_about, Anchor::BottomLeft, {kW / 2.f, kH - 52.f});
         label("Looking for", 8.f, kit::kText, {16.f, kH - 74.f}, false);
-        label("What I'm good at", 8.f, kit::kText, {16.f, kH - 110.f}, false);
-        label("Frame", 8.f, kit::kText, {250.f, kH - 110.f}, false);
-        label("Gold, Inferno, Galaxy: coming soon", 5.5f, kGold, {250.f, kH - 196.f}, false);
-        label("Notify me", 8.f, kit::kText, {16.f, 82.f}, false);
-        label("Your picture is your GD icon's first letter for now - uploads come later.", 5.5f, kit::kMuted, {250.f, 82.f}, false);
+        label("What I'm good at", 8.f, kit::kText, {16.f, kH - 112.f}, false);
+        label("Picture", 8.f, kit::kText, {kRight, kH - 112.f}, false);
+        label("Frame", 8.f, kit::kText, {kRight, kH - 160.f}, false);
+        label("Gold, Inferno, Galaxy: coming soon", 5.5f, kGold, {kRight, kH - 252.f}, false);
+        label("Notify me", 8.f, kit::kText, {16.f, kH - 208.f}, false);
         m_buttonMenu->addChildAtPosition(kit::button("Cancel", {74.f, 22.f}, kit::Style::Secondary, this, menu_selector(EditProfilePopup::onDone), 8.f),
-                                         Anchor::BottomRight, {-136.f, 22.f});
+                                         Anchor::BottomRight, {-136.f, 20.f});
         m_buttonMenu->addChildAtPosition(kit::button("Save", {90.f, 22.f}, kit::Style::Primary, this, menu_selector(EditProfilePopup::onSave), 9.f),
-                                         Anchor::BottomRight, {-58.f, 22.f});
+                                         Anchor::BottomRight, {-58.f, 20.f});
         rebuild();
         return true;
     }
@@ -803,10 +845,24 @@ private:
             plus->setTag(i * 2 + 1);
             button(plus, {224.f, y});
         }
+        // picture: preview + GD icon / letter / upload
+        auto const& me = community::me();
+        const std::string name = community::username();
+        dyn(framedAvatar(name, m_frame, 11.f, m_useIcon ? myGdIcon() : matjson::Value()), {kRight + 12.f, kH - 136.f});
+        const char* pics[] = {"GD icon", "Letter", "Upload"};
+        float px = kRight + 32.f;
+        for (int i = 0; i < 3; ++i) {
+            const bool sel = (i == 0 && m_useIcon) || (i == 1 && !m_useIcon);
+            auto* b = chipButton(pics[i], i == 2 ? kGreyChip : kit::kViolet, sel, this, menu_selector(EditProfilePopup::onPicture), i, 6.5f);
+            const float w = b->getContentSize().width;
+            button(b, {px + w / 2.f, kH - 136.f});
+            px += w + 4.f;
+        }
+        (void)me;
         // frames (the last three come later)
         for (int i = 0; i < 6; ++i) {
-            const float cx = 268.f + static_cast<float>(i % 3) * 46.f;
-            const float cy = kH - 136.f - static_cast<float>(i / 3) * 42.f;
+            const float cx = kRight + 20.f + static_cast<float>(i % 3) * 46.f;
+            const float cy = kH - 184.f - static_cast<float>(i / 3) * 42.f;
             const bool locked = i >= 3;
             const bool sel = m_frame == kFrames[i];
             auto* box = kit::card({40.f, 38.f}, 7.f, kit::rgba(30, 34, 66, sel ? 1.f : .7f), kit::rgba(kit::kViolet, sel ? 1.f : .3f), sel ? 1.f : .5f);
@@ -818,19 +874,19 @@ private:
             if (locked) {
                 if (auto* lock = kit::icon("lock", 8.f, kGold)) {
                     lock->setPosition({20.f, 23.f});
-                    box->addChild(lock);
+                    box->addChild(lock, 2);
                 }
             }
-            auto* name = kit::text(kFrameNames[i], 5.5f, locked ? kit::kMuted : kit::kText);
-            name->setPosition({20.f, 7.f});
-            box->addChild(name);
+            auto* fname = kit::text(kFrameNames[i], 5.5f, locked ? kit::kMuted : kit::kText);
+            fname->setPosition({20.f, 7.f});
+            box->addChild(fname, 2);
             auto* item = CCMenuItemSpriteExtra::create(box, this, menu_selector(EditProfilePopup::onFrame));
             item->setTag(i);
             button(item, {cx, cy});
         }
         // notifications
         for (int i = 0; i < 3; ++i) {
-            const float y = 66.f - static_cast<float>(i) * 17.f;
+            const float y = kH - 226.f - static_cast<float>(i) * 17.f;
             label(kNotifyNames[i], 7.f, kit::kText, {16.f, y}, true, 0);
             auto* t = CCMenuItemSpriteExtra::create(kit::Toggle::create(m_notify[kNotify[i]]), this, menu_selector(EditProfilePopup::onNotify));
             t->setTag(i);
@@ -849,6 +905,15 @@ private:
         const int tag = static_cast<CCNode*>(s)->getTag();
         auto& v = m_skills[kSkills[std::clamp(tag / 2, 0, 4)]];
         v = std::clamp(v + (tag % 2 ? 1 : -1), 0, 5);
+        later();
+    }
+    void onPicture(CCObject* s) {
+        const int i = static_cast<CCNode*>(s)->getTag();
+        if (i == 2) {
+            toast("Coming soon", "Uploaded pictures need to be checked before others see them", ToastKind::Info);
+            return;
+        }
+        m_useIcon = i == 0;
         later();
     }
     void onFrame(CCObject* s) {
@@ -876,6 +941,7 @@ private:
                                          {"looking_for", m_looking},
                                          {"skills", skills},
                                          {"frame", m_frame},
+                                         {"avatar", m_useIcon ? myGdIcon() : matjson::makeObject({{"type", "letter"}})},
                                          {"notify", notify}});
         Ref<EditProfilePopup> self = this;
         community::send("PUT", "/v1/me", body, [self](int status, matjson::Value const& res) {
@@ -1113,7 +1179,18 @@ void withLevelPicture(const std::string& name, std::function<void(std::int64_t)>
 
 // A small "?" that opens the intro page of a tab.
 CCMenuItemSpriteExtra* helpButton(CCObject* target, SEL_MenuHandler sel, int page) {
-    auto* b = kit::button("?", {18.f, 18.f}, kit::Style::Ghost, target, sel, 8.5f);
+    constexpr float r = 8.5f;
+    auto* face = CCNode::create();
+    face->setContentSize({r * 2.f, r * 2.f});
+    face->setAnchorPoint({.5f, .5f});
+    auto* d = CCDrawNode::create();
+    kit::fillCircle(d, {r, r}, r, kit::rgba(kit::kViolet, .9f));
+    kit::fillCircle(d, {r, r}, r - 1.f, kit::rgba(24, 22, 54, 1.f));
+    face->addChild(d);
+    auto* q = kit::text("?", 9.f, kit::kText, 1);
+    q->setPosition({r, r + .5f});
+    face->addChild(q);
+    auto* b = CCMenuItemSpriteExtra::create(face, target, sel);
     b->setTag(page);
     return b;
 }
@@ -1155,7 +1232,9 @@ std::string showcasePath(int sort) {
 // ---------------------------------------------------------------- header
 
 void NexMenu::buildCommunityHeader() {
-    addButton(kit::button("Support", {60.f, 20.f}, kit::Style::Ghost, this, menu_selector(NexMenu::onSupport), 7.5f, "heart"), 226.f, H - 25.f);
+    if (!m_fromEditor) {
+        addButton(kit::button("Support", {60.f, 20.f}, kit::Style::Ghost, this, menu_selector(NexMenu::onSupport), 7.5f, "heart"), 226.f, H - 25.f);
+    }
     const auto st = community::state();
     if (st == community::State::Off) return;
     constexpr float cx = W - 150.f, cy = H - 25.f, cw = 104.f;
@@ -1163,9 +1242,8 @@ void NexMenu::buildCommunityHeader() {
     addButton(hitArea({cw, 26.f}, this, menu_selector(NexMenu::onOpenProfileTab)), cx, cy);
     if (st == community::State::LoggedIn) {
         auto const& me = community::me();
-        add(kit::avatar(community::username(), kit::kViolet, 9.f), cx - cw / 2.f + 14.f, cy);
+        add(playerAvatar(community::username(), me["avatar"], 9.f), cx - cw / 2.f + 14.f, cy);
         add(nameRow(community::username(), community::isDev(), 7.f, kit::kText, 52.f), cx - cw / 2.f + 27.f, cy + 4.f);
-        (void)me;
         addText("GD verified", 5.5f, cx - cw / 2.f + 27.f, cy - 6.f, kit::kMuted);
     } else {
         addText(community::stateText(), 6.f, cx, cy, st == community::State::Failed ? kit::kWarn : kit::kMuted, 1, {.5f, .5f});
@@ -1272,7 +1350,7 @@ void NexMenu::buildForum() {
     // categories
     add(kit::card({100.f, 196.f}, 10.f, kit::rgba(30, 34, 66, .85f), kit::rgba(kit::kViolet, .3f), .6f), 66.f, 108.f);
     addText("CATEGORIES", 6.f, 26.f, 196.f, kit::kMuted, 1);
-    addButton(helpButton(this, menu_selector(NexMenu::onCommunityHelp), 2), 104.f, 196.f);
+    addButton(helpButton(this, menu_selector(NexMenu::onCommunityHelp), 2), 102.f, 195.f);
     static const char* names[] = {"All", "Help", "Feedback", "Showoff", "Off-topic"};
     static const char* keys[] = {"", "help", "feedback", "showoff", "offtopic"};
     for (int i = 0; i < 5; ++i) {
@@ -1319,7 +1397,7 @@ void NexMenu::buildForum() {
         const float y = 170.f - static_cast<float>(i - first) * 33.f;
         add(kit::card({314.f, 30.f}, 8.f, kit::rgba(30, 34, 66, .85f), kit::rgba(kit::kViolet, .3f), .6f), 285.f, y);
         addButton(hitArea({314.f, 30.f}, this, menu_selector(NexMenu::onForumOpen), static_cast<int>(i)), 285.f, y);
-        add(kit::avatar(str(p, "author_name"), categoryColor(str(p, "category")), 9.f), 144.f, y);
+        add(playerAvatar(str(p, "author_name"), p["author_avatar"], 9.f, categoryColor(str(p, "category"))), 144.f, y);
         auto* title = add(nameRow(shorten(str(p, "title"), 60), isDevAccount(p["author_badges"]), 8.f, kit::kText, 210.f, false), 158.f, y + 6.f);
         if (p["pinned"].asBool().unwrapOr(false)) {
             if (auto* pin = kit::icon("pin", 7.f, kGold)) add(pin, 162.f + title->getContentSize().width, y + 6.f);
@@ -1437,7 +1515,7 @@ void NexMenu::buildProfile() {
 
     // left card: picture, name, looking for, skills, edit
     add(kit::card({142.f, 196.f}, 10.f, kit::rgba(30, 34, 66, .85f), kit::rgba(kit::kViolet, .3f), .6f), 89.f, 108.f);
-    add(framedAvatar(name, str(me, "frame"), 22.f), 89.f, 172.f);
+    add(framedAvatar(name, str(me, "frame"), 22.f, me["avatar"]), 89.f, 172.f);
     auto* row = nameRow(name, community::isDev(), 9.f, kit::kText, 100.f);
     add(row, 89.f - row->getContentSize().width / 2.f, 140.f);
     addText("GD account verified", 6.f, 89.f, 129.f, kit::kMuted, 0, {.5f, .5f});
@@ -1475,7 +1553,7 @@ void NexMenu::buildProfile() {
         }
         add(draw, 98.f, y);
     }
-    addButton(helpButton(this, menu_selector(NexMenu::onCommunityHelp), 4), 148.f, 196.f);
+    addButton(helpButton(this, menu_selector(NexMenu::onCommunityHelp), 4), 142.f, 190.f);
     addButton(kit::button("Edit profile", {112.f, 20.f}, kit::Style::Secondary, this, menu_selector(NexMenu::onEditProfile), 8.f), 89.f, 24.f);
 
     // stats
@@ -1534,6 +1612,7 @@ void NexMenu::maybeShowCommunityIntro() {
 }
 
 void NexMenu::onOpenProfileTab(CCObject*) {
+    if (m_fromEditor) return;  // the community tabs are in the main menu's NexLevel menu
     m_tab = Tab::Profile;
     m_communityPage = 0;
     community::refreshMe();

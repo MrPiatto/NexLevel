@@ -104,10 +104,54 @@ CCNode* sized(CCSize size) {
 }
 } // namespace
 
-void fillCircle(CCDrawNode* draw, CCPoint centre, float radius, ccColor4F color) {
+void fillCircleSharp(CCDrawNode* draw, CCPoint centre, float radius, ccColor4F color) {
     if (radius <= 0.f) return;
     auto pts = circlePoints(centre, radius);
     draw->drawPolygon(pts.data(), static_cast<unsigned int>(pts.size()), color, 0.f, ccColor4F{0, 0, 0, 0});
+}
+
+namespace {
+constexpr int kCircleTag = 0x4E4C43;
+// resources/circle.png with mipmaps, so circles stay smooth at any size.
+CCTexture2D* circleTexture() {
+    static CCTexture2D* tex = nullptr;
+    static bool tried = false;
+    if (!tried) {
+        tried = true;
+        tex = CCTextureCache::sharedTextureCache()->addImage((std::string(GEODE_MOD_ID) + "/circle.png").c_str(), false);
+        if (tex) {
+            tex->retain();
+            const auto w = tex->getPixelsWide(), h = tex->getPixelsHigh();
+            if (w == h && w > 0 && (w & (w - 1)) == 0) {
+                tex->generateMipmap();
+                ccTexParams params{GL_LINEAR_MIPMAP_LINEAR, GL_LINEAR, GL_CLAMP_TO_EDGE, GL_CLAMP_TO_EDGE};
+                tex->setTexParameters(&params);
+            }
+        }
+    }
+    return tex;
+}
+} // namespace
+
+void fillCircle(CCDrawNode* draw, CCPoint centre, float radius, ccColor4F color, bool above) {
+    if (radius <= 0.f || !draw) return;
+    auto* tex = circleTexture();
+    auto* sprite = tex ? CCSprite::createWithTexture(tex) : nullptr;
+    if (!sprite || sprite->getContentSize().width <= 0.f) {
+        fillCircleSharp(draw, centre, radius, color);
+        return;
+    }
+    sprite->setScale(radius * 2.f / sprite->getContentSize().width);
+    sprite->setPosition(centre);
+    sprite->setColor({static_cast<GLubyte>(color.r * 255.f), static_cast<GLubyte>(color.g * 255.f), static_cast<GLubyte>(color.b * 255.f)});
+    sprite->setOpacity(static_cast<GLubyte>(std::clamp(color.a, 0.f, 1.f) * 255.f));
+    draw->addChild(sprite, above ? 1 : -1, kCircleTag);
+}
+
+void clearDraw(CCDrawNode* draw) {
+    if (!draw) return;
+    draw->clear();
+    while (auto* c = draw->getChildByTag(kCircleTag)) c->removeFromParent();
 }
 
 ccColor4F rgba(ccColor3B c, float a) { return {c.r / 255.f, c.g / 255.f, c.b / 255.f, a}; }
@@ -376,7 +420,7 @@ void Toggle::setOn(bool on) {
         return;
     }
     m_on = on;
-    m_draw->clear();
+    clearDraw(m_draw);
     const float w = 30.f, h = 15.f, r = h / 2.f;
     if (on) {
         drawGradientRoundedRect(m_draw, w, h, r, kTeal, kViolet, 1.f);
@@ -416,10 +460,10 @@ bool Gauge::init(float radius) {
 }
 void Gauge::setValue(float v, ccColor3B color, const std::string& centre, const std::string& caption) {
     v = std::clamp(v, 0.f, 1.f);
-    m_draw->clear();
+    clearDraw(m_draw);
     const CCPoint c{m_radius, m_radius};
-    fillCircle(m_draw, c, m_radius, rgba(40, 46, 80, .55f));
-    fillCircle(m_draw, c, m_radius - 6.f, rgba(16, 18, 36, 1.f));
+    fillCircle(m_draw, c, m_radius, rgba(40, 46, 80, .55f), false);   // under the arc
+    fillCircle(m_draw, c, m_radius - 6.f, rgba(16, 18, 36, 1.f), false);
     const float ringR = m_radius - 3.f;
     const int segs = 64;
     // Track, then the value arc clockwise from the top.
@@ -475,7 +519,7 @@ bool Chart::init(CCSize size, std::size_t capacity) {
 void Chart::setData(const std::vector<float>& values, float minTop) {
     const auto size = getContentSize();
     const float w = size.width, h = size.height;
-    m_draw->clear();
+    clearDraw(m_draw);
     auto pts = roundedRectPoints(w, h, 6.f);
     m_draw->drawPolygon(pts.data(), static_cast<unsigned int>(pts.size()), rgba(16, 18, 38, .85f), .6f, rgba(kViolet, .3f));
 
@@ -533,7 +577,7 @@ bool Meter::init(CCSize size) {
 void Meter::setValue(float v, ccColor3B color) {
     v = std::clamp(v, 0.f, 1.f);
     const auto s = getContentSize();
-    m_draw->clear();
+    clearDraw(m_draw);
     auto track = roundedRectPoints(s.width, s.height, s.height / 2.f, 4);
     m_draw->drawPolygon(track.data(), static_cast<unsigned int>(track.size()), rgba(50, 56, 92, .8f), 0.f, ccColor4F{0, 0, 0, 0});
     const float fw = std::max(s.height, s.width * v);

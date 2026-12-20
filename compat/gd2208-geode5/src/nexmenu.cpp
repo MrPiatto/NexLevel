@@ -191,8 +191,9 @@ void NexMenu::buildTab() {
         addText("Create Together. Build Beyond.  -  Forg3 Studios", 7.f, 23.f, H - 41.f, kit::kMuted);
     }
     if (m_fromEditor) {
-        m_statusDot = add(CCDrawNode::create(), W - 158.f, H - 25.f);
-        m_status = addText("", 8.f, W - 150.f, H - 25.f, kit::kMuted, 1);
+        m_statusDot = add(CCDrawNode::create(), W - 270.f, H - 25.f);
+        m_status = addText("", 8.f, W - 262.f, H - 25.f, kit::kMuted, 1);
+        buildCommunityHeader();  // the player's GD-verified chip, as in the main menu
     } else {
         m_statusDot = nullptr;
         m_status = nullptr;
@@ -606,7 +607,7 @@ void NexMenu::updateLive() {
     kit::setTextIfChanged(m_status, status);
     if (m_status) m_status->setColor(dot);
     if (m_statusDot) {
-        m_statusDot->clear();
+        kit::clearDraw(m_statusDot);
         kit::fillCircle(m_statusDot, {0, 0}, 5.f, kit::rgba(dot, .2f));
         kit::fillCircle(m_statusDot, {0, 0}, 3.f, kit::rgba(dot, 1.f));
     }

@@ -23,7 +23,13 @@ cocos2d::ccColor4F rgba(cocos2d::ccColor3B c, float a = 1.f);
 cocos2d::ccColor4F rgba(int r, int g, int b, float a = 1.f);
 
 // Filled circle as a polygon (CCDrawNode::drawDot renders as a square in GD).
-void fillCircle(cocos2d::CCDrawNode* draw, cocos2d::CCPoint centre, float radius, cocos2d::ccColor4F color);
+// Smooth (anti-aliased) circle: a tinted circle sprite added to `draw`, drawn above the draw node's
+// own shapes (or below them with above = false). Clear such a node with clearDraw, not clear().
+void fillCircle(cocos2d::CCDrawNode* draw, cocos2d::CCPoint centre, float radius, cocos2d::ccColor4F color, bool above = true);
+// Polygon circle (hard edge): for clipping stencils.
+void fillCircleSharp(cocos2d::CCDrawNode* draw, cocos2d::CCPoint centre, float radius, cocos2d::ccColor4F color);
+// draw->clear() plus the circles fillCircle added.
+void clearDraw(cocos2d::CCDrawNode* draw);
 
 // Rounded rectangle polygon (w x h, origin bottom-left).
 std::vector<cocos2d::CCPoint> roundedRectPoints(float w, float h, float r, int stepsPerCorner = 6);
