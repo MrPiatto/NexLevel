@@ -22,8 +22,8 @@ namespace nexlevel::mod {
 
 namespace {
 
-constexpr float kPanelH = 34.f;
-float panelWidth(bool inSession) { return inSession ? (kCollabFeatures ? 390.f : 330.f) : 190.f; }
+constexpr float kPanelW = 140.f;
+float panelHeight(bool inSession) { return inSession ? 158.f : 58.f; }
 
 // True if any popup (NexLevel's or GD's) is open over the editor.
 bool popupOpen() {
@@ -180,6 +180,7 @@ public:
                 kit::fillCircle(m_statusDot, {0.f, 0.f}, 2.6f, kit::rgba(color, 1.f));
             }
             if (m_detailLabel) kit::setTextIfChanged(m_detailLabel, detailText());
+            updatePanelPing();
         }
         updatePing();
     }
@@ -201,6 +202,8 @@ private:
     CCLabelTTF* m_statusLabel = nullptr;
     CCLabelTTF* m_detailLabel = nullptr;
     CCDrawNode* m_statusDot = nullptr;
+    CCDrawNode* m_pointer = nullptr;
+    CCLabelTTF* m_pingLabel = nullptr;
     bool m_open = false;
     std::string m_sig;
 
@@ -310,66 +313,137 @@ private:
         const auto n = sm->playerCount();
         std::string s = sm->role() == Role::Host ? "Hosting" : sm->peerName(session::SessionHost::kHostPeer) + "'s room";
         s += "  -  " + std::to_string(n + 1) + (n == 0 ? " player" : " players");
-        if (auto ms = ownPing()) s += "  -  " + std::to_string(*ms) + " ms";
         return s;
     }
 
-    void addPanelButton(CCMenu* menu, const std::string& caption, kit::Style style, SEL_MenuHandler sel, float x, int tag = 0) {
-        auto* b = kit::button(caption, {54.f, 18.f}, style, this, sel, 7.f);
-        b->setTag(tag);
-        b->setPosition({x, 0.f});
-        menu->addChild(b);
+    // One square button of the menu: icon over its name (and a count badge for the chat).
+    CCMenuItemSpriteExtra* tile(const char* iconName, const char* label, SEL_MenuHandler sel, bool enabled, std::size_t badge = 0) {
+        constexpr float tw = 40.f, th = 35.f;
+        auto* face = CCNodeRGBA::create();
+        face->setCascadeOpacityEnabled(true);
+        face->setContentSize({tw, th});
+        auto* bg = kit::card({tw, th}, 6.f, kit::rgba(30, 29, 69, .98f), kit::rgba(58, 47, 122, 1.f), .8f);
+        bg->setPosition({tw / 2.f, th / 2.f});
+        face->addChild(bg);
+        if (auto* ic = kit::icon(iconName, 12.f, kit::kText)) {
+            ic->setPosition({tw / 2.f, th / 2.f + 5.f});
+            face->addChild(ic);
+        }
+        auto* l = kit::text(label, 5.6f, {215, 218, 240}, 1);
+        l->setPosition({tw / 2.f, 7.5f});
+        if (l->getContentSize().width > tw - 4.f) l->setScale((tw - 4.f) / l->getContentSize().width);
+        face->addChild(l);
+        if (badge > 0) {
+            auto* dot = CCDrawNode::create();
+            kit::fillCircle(dot, {tw - 5.f, th - 5.f}, 4.5f, kit::rgba(196, 60, 255, 1.f));
+            face->addChild(dot);
+            auto* n = kit::text(badge > 9 ? "9+" : std::to_string(badge), 5.f, {255, 255, 255}, 1);
+            n->setPosition({tw - 5.f, th - 5.f});
+            face->addChild(n);
+        }
+        auto* item = CCMenuItemSpriteExtra::create(face, this, sel);
+        item->setEnabled(enabled);
+        if (!enabled) face->setOpacity(90);
+        return item;
     }
 
-    // Only called from open(), i.e. from the icon's own button (never while a strip button is pressed).
+    // The menu under the icon: status, ping, players and big buttons (in a room), or Host (not in one).
+    // Only called from open(), i.e. from the icon's own button (never while one of its buttons is pressed).
     void buildPanel() {
         m_panel->removeAllChildren();
         auto* sm = SessionManager::get();
         m_panelInSession = sm->inSession();
-        const float w = panelWidth(m_panelInSession);
-        auto* card = kit::card({w, kPanelH}, 9.f, kit::rgba(16, 14, 34, .95f), kit::rgba(kit::kViolet, 1.f), .9f);
+        const float w = kPanelW, h = panelHeight(m_panelInSession), top = h / 2.f, left = -w / 2.f;
+        auto* card = kit::card({w, h}, 9.f, kit::rgba(16, 14, 34, .97f), kit::rgba(kit::kViolet, 1.f), .9f);
         m_panel->addChild(card);
+        // Little arrow pointing at the icon (the menu is kept on screen, so it is not always centred).
+        m_pointer = CCDrawNode::create();
+        CCPoint tri[3] = {{-4.f, 0.f}, {4.f, 0.f}, {0.f, 4.f}};
+        m_pointer->drawPolygon(tri, 3, kit::rgba(kit::kViolet, 1.f), 0.f, kit::rgba(kit::kViolet, 0.f));
+        m_pointer->setPositionY(top - .3f);
+        m_panel->addChild(m_pointer);
+
         const auto status = currentStatus();
         const auto color = statusColor(status);
-        const float left = -w / 2.f + 12.f;
         m_statusDot = CCDrawNode::create();
-        m_statusDot->setPosition({left, 5.f});
+        m_statusDot->setPosition({left + 10.f, top - 11.f});
         kit::fillCircle(m_statusDot, {0.f, 0.f}, 2.6f, kit::rgba(color, 1.f));
         m_panel->addChild(m_statusDot);
-        m_statusLabel = kit::text(statusWord(status), 7.f, color, 1);
+        m_statusLabel = kit::text(statusWord(status), 7.5f, color, 1);
         m_statusLabel->setAnchorPoint({0.f, .5f});
-        m_statusLabel->setPosition({left + 6.f, 5.f});
+        m_statusLabel->setPosition({left + 16.f, top - 11.f});
         m_panel->addChild(m_statusLabel);
+        m_pingLabel = kit::text("", 7.f, color, 1);
+        m_pingLabel->setAnchorPoint({1.f, .5f});
+        m_pingLabel->setPosition({-left - 9.f, top - 11.f});
+        m_panel->addChild(m_pingLabel);
         m_detailLabel = kit::text(detailText(), 6.f, kit::kMuted, 0);
         m_detailLabel->setAnchorPoint({0.f, .5f});
-        m_detailLabel->setPosition({left - 3.f, -6.f});
-        const float maxW = m_panelInSession ? (kCollabFeatures ? 92.f : 120.f) : 100.f;  // the Lock button needs the room
-        if (m_detailLabel->getContentSize().width > maxW) m_detailLabel->setScale(maxW / m_detailLabel->getContentSize().width);
+        m_detailLabel->setPosition({left + 10.f, top - 22.f});
+        if (m_detailLabel->getContentSize().width > w - 20.f) m_detailLabel->setScale((w - 20.f) / m_detailLabel->getContentSize().width);
         m_panel->addChild(m_detailLabel);
+        updatePanelPing();
+
         auto* menu = CCMenu::create();
         menu->setPosition({0.f, 0.f});
         m_panel->addChild(menu);
-        menu->setTouchPriority(-510);  // GD's own buttons lie under the strip: it gets the touch first
-        const float right = w / 2.f - 32.f;
-        if (!sm->inSession()) {  // joining is done from the main menu (it needs the level download)
-            addPanelButton(menu, "Host", kit::Style::Primary, menu_selector(EditorBar::onMenu), right);
+        menu->setTouchPriority(-510);  // GD's own buttons lie under the menu: it gets the touch first
+        if (!m_panelInSession) {  // joining is done from the main menu (it needs the level download)
+            auto* host = kit::button("Host room", {w - 20.f, 18.f}, kit::Style::Primary, this, menu_selector(EditorBar::onMenu), 8.f);
+            host->setPosition({0.f, top - 44.f});
+            menu->addChild(host);
             return;
         }
-        if (auto self = sm->selfId(); kCollabFeatures && self && !sm->isViewOnly(*self)) {
-            addPanelButton(menu, "Lock", kit::Style::Ghost, menu_selector(EditorBar::onLock), right - 232.f);
+        // Who is here (up to 5), and "see all".
+        const auto self = sm->selfId();
+        float ax = left + 15.f;
+        std::size_t shown = 0;
+        for (const auto& p : sm->peers()) {
+            if (shown++ >= 5) break;
+            auto* av = kit::avatar(p.name, ui::peerColor(p.id), 6.f);
+            av->setPosition({ax, top - 37.f});
+            m_panel->addChild(av);
+            ax += 15.f;
         }
-        addPanelButton(menu, "Look here", kit::Style::Secondary, menu_selector(EditorBar::onLookHere), right - 174.f);
-        addPanelButton(menu, "Players", kit::Style::Secondary, menu_selector(EditorBar::onPlayers), right - 116.f);
-        addPanelButton(menu, "Chat", kit::Style::Secondary, menu_selector(EditorBar::onChat), right - 58.f);
-        addPanelButton(menu, "Menu", kit::Style::Primary, menu_selector(EditorBar::onMenu), right);
+        auto* allLabel = kit::text("see all", 6.f, {200, 160, 255}, 1);
+        auto* all = CCMenuItemSpriteExtra::create(allLabel, this, menu_selector(EditorBar::onPlayers));
+        all->setPosition({ax + 4.f + allLabel->getContentSize().width / 2.f, top - 37.f});
+        menu->addChild(all);
+        // Buttons: 3 x 2.
+        const bool canLock = kCollabFeatures && self && !sm->isViewOnly(*self);
+        CCMenuItemSpriteExtra* tiles[6] = {
+            tile("players", "Players", menu_selector(EditorBar::onPlayers), true),
+            tile("chat", "Chat", menu_selector(EditorBar::onChat), true, sm->chatUnread()),
+            tile("pin", "Look here", menu_selector(EditorBar::onLookHere), true),
+            tile("lock", "Lock", menu_selector(EditorBar::onLock), canLock),
+            tile("eye", "Follow", menu_selector(EditorBar::onFollow), sm->playerCount() > 0),
+            tile("room", "Menu", menu_selector(EditorBar::onMenu), true),
+        };
+        for (int i = 0; i < 6; ++i) {
+            const float x = -44.f + static_cast<float>(i % 3) * 44.f;
+            const float y = top - 67.f - static_cast<float>(i / 3) * 39.f;
+            tiles[i]->setPosition({x, y});
+            menu->addChild(tiles[i]);
+        }
+        auto* leave = kit::button(sm->role() == Role::Host ? "Close room" : "Leave room", {w - 20.f, 15.f}, kit::Style::Danger, this,
+                                  menu_selector(EditorBar::onLeave), 7.f);
+        leave->setPosition({0.f, -top + 12.f});
+        menu->addChild(leave);
     }
 
-    // The strip hangs under the icon, its right end lined up with the icon's (kept on screen).
+    void updatePanelPing() {
+        if (!m_pingLabel) return;
+        auto ms = ownPing();
+        kit::setTextIfChanged(m_pingLabel, ms ? std::to_string(*ms) + " ms" : "");
+        if (ms) m_pingLabel->setColor(ui::pingColor(*ms));
+    }
+
+    // The menu hangs under the icon, its right end a little past the icon's (kept on screen).
     CCPoint panelPos(float dy) const {
         const auto win = CCDirector::sharedDirector()->getWinSize();
-        const float w = panelWidth(m_panelInSession);
-        const float x = std::clamp(m_iconPos.x + m_side / 2.f - w / 2.f, w / 2.f + 6.f, win.width - w / 2.f - 6.f);
-        return {x, m_iconPos.y - m_side / 2.f - kPanelH / 2.f - 5.f + dy};
+        const float w = kPanelW, h = panelHeight(m_panelInSession);
+        const float x = std::clamp(m_iconPos.x + m_side / 2.f + 14.f - w / 2.f, w / 2.f + 6.f, win.width - w / 2.f - 6.f);
+        return {x, m_iconPos.y - m_side / 2.f - h / 2.f - 7.f + dy};
     }
 
     void open() {
@@ -378,6 +452,7 @@ private:
         m_panel->setVisible(true);
         m_panel->stopAllActions();
         m_panel->setPosition(panelPos(8.f));
+        if (m_pointer) m_pointer->setPositionX(std::clamp(m_iconPos.x - panelPos(0.f).x, -kPanelW / 2.f + 12.f, kPanelW / 2.f - 12.f));
         m_panel->runAction(CCEaseOut::create(CCMoveTo::create(.14f, panelPos(0.f)), 2.f));
         m_sig.clear();
     }
@@ -408,6 +483,32 @@ private:
     void onChat(CCObject*) {
         close(true);
         openMenu(NexMenu::Tab::Chat);
+    }
+    // Follow the camera of the other player (with several, choose one in the Players tab).
+    void onFollow(CCObject*) {
+        close(true);
+        auto* sm = SessionManager::get();
+        const auto self = sm->selfId();
+        std::vector<session::PeerInfo> others;
+        for (const auto& p : sm->peers()) {
+            if (!self || p.id != *self) others.push_back(p);
+        }
+        if (others.size() != 1) {
+            openMenu(NexMenu::Tab::Players);
+            return;
+        }
+        sm->setFollow(others.front().id);
+        if (nexlevel::mod::focusOnPlayer(others.front().id)) notify("Following " + others.front().name + " - touch the editor to stop");
+        else sm->setFollow(std::nullopt);
+    }
+    void onLeave(CCObject*) {
+        close(true);
+        const bool host = SessionManager::get()->role() == Role::Host;
+        geode::createQuickPopup(host ? "Close the room?" : "Leave the room?",
+                                host ? "Everyone in the room will be disconnected. Your level is saved." : "You can join again with the room code.",
+                                "Cancel", host ? "Close" : "Leave", [](FLAlertLayer*, bool yes) {
+                                    if (yes) SessionManager::get()->leave();
+                                });
     }
     void onLookHere(CCObject*) {
         close(true);
