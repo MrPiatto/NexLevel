@@ -8,9 +8,11 @@
 
 #include "community_client.hpp"
 #include "geode_compat.hpp"
+#include "level_thumbs.hpp"
 #include "toast.hpp"
 #include "ui_common.hpp"
 
+#include <Geode/utils/base64.hpp>
 #include <Geode/utils/web.hpp>
 
 #include <algorithm>
@@ -22,6 +24,8 @@
 #include <functional>
 #include <map>
 #include <set>
+#include <span>
+#include <deque>
 #include <sstream>
 
 using namespace geode::prelude;
@@ -176,9 +180,54 @@ std::pair<ccColor3B, ccColor3B> thumbColors(const std::string& name) {
     for (char c : name) h = h * 31 + static_cast<unsigned char>(c);
     return sets[h % 6];
 }
-CCNode* thumbnail(const std::string& name, CCSize size) {
+// Level pictures from the server, kept for the session (downloaded once each).
+std::map<std::int64_t, Ref<CCTexture2D>> g_pictures;
+std::set<std::int64_t> g_picturesAsked;
+std::deque<arc::TaskHandle<void>> g_pictureTasks;
+CCTexture2D* picture(std::int64_t id) {
+    if (id <= 0 || std::string(community::kServerUrl).empty()) return nullptr;
+    if (auto it = g_pictures.find(id); it != g_pictures.end()) return it->second;
+    if (!g_picturesAsked.insert(id).second) return nullptr;
+    g_pictureTasks.push_back(geode::async::spawn(
+        web::WebRequest().timeout(compat::seconds(15)).header("User-Agent", "NexLevel-mod").get(std::string(community::kServerUrl) + "/v1/image/" +
+                                                                                                  std::to_string(id)),
+        [id](web::WebResponse res) {
+            if (!res.ok()) return;
+            std::vector<std::uint8_t> data(res.data().begin(), res.data().end());
+            queueInMainThread([id, data = std::move(data)]() mutable {
+                auto* image = new CCImage();
+                if (image->initWithImageData(data.data(), static_cast<int>(data.size()))) {
+                    auto* tex = new CCTexture2D();
+                    if (tex->initWithImage(image)) {
+                        g_pictures[id] = tex;
+                        community::bump();  // redraw with the picture
+                    }
+                    tex->release();
+                }
+                image->release();
+            });
+        }));
+    while (g_pictureTasks.size() > 40) g_pictureTasks.pop_front();
+    return nullptr;
+}
+
+// Picture of a level: the real one when there is one (taken in its editor), otherwise colours.
+CCNode* thumbnail(const std::string& name, CCSize size, std::int64_t pictureId = 0) {
     auto [a, b] = thumbColors(name);
     auto* node = kit::gradientPill(size, 6.f, a, b, 235);
+    if (auto* tex = picture(pictureId)) {
+        auto* stencil = CCDrawNode::create();
+        auto pts = kit::roundedRectPoints(size.width, size.height, 6.f, 6);
+        stencil->drawPolygon(pts.data(), static_cast<unsigned int>(pts.size()), kit::rgba(255, 255, 255, 1.f), 0.f, ccColor4F{0, 0, 0, 0});
+        auto* clip = CCClippingNode::create(stencil);
+        auto* sprite = CCSprite::createWithTexture(tex);
+        const CCSize ts = sprite->getContentSize();
+        if (ts.width > 0.f && ts.height > 0.f) sprite->setScale(std::max(size.width / ts.width, size.height / ts.height));
+        sprite->setPosition({size.width / 2.f, size.height / 2.f});
+        clip->addChild(sprite);
+        node->addChild(clip);
+        return node;
+    }
     // a few "blocks" along the bottom, like a level
     auto* draw = CCDrawNode::create();
     const float s = std::max(4.f, size.height / 6.f);
@@ -1049,6 +1098,19 @@ private:
     void onDone(CCObject*) { this->onClose(nullptr); }
 };
 
+// Uploads the picture of the player's level `name` (taken in its editor), then calls next(id or 0).
+void withLevelPicture(const std::string& name, std::function<void(std::int64_t)> next) {
+    const auto png = levelThumbPng(name);
+    if (png.empty()) {
+        next(0);
+        return;
+    }
+    const auto b64 = utils::base64::encode(std::span<const std::uint8_t>(png.data(), png.size()), utils::base64::Base64Variant::Normal);
+    community::send("POST", "/v1/image", matjson::makeObject({{"png", b64}}), [next](int status, matjson::Value const& res) {
+        next(status == 200 ? res["id"].asInt().unwrapOr(0) : 0);
+    });
+}
+
 // A small "?" that opens the intro page of a tab.
 CCMenuItemSpriteExtra* helpButton(CCObject* target, SEL_MenuHandler sel, int page) {
     auto* b = kit::button("?", {18.f, 18.f}, kit::Style::Ghost, target, sel, 8.5f);
@@ -1175,7 +1237,7 @@ void NexMenu::buildRecruit() {
         auto const& r = g_recruit.items[i];
         const float y = 158.f - static_cast<float>(i - first) * 52.f;
         add(kit::card({W - 32.f, 48.f}, 9.f, kit::rgba(30, 34, 66, .85f), kit::rgba(kit::kViolet, .3f), .6f), W / 2.f, y);
-        add(thumbnail(str(r, "level_name"), {66.f, 38.f}), 56.f, y);
+        add(thumbnail(str(r, "level_name"), {66.f, 38.f}, num(r, "image_id")), 56.f, y);
         auto* title = addText(shorten(str(r, "level_name"), 40), 9.5f, 96.f, y + 14.f, kit::kText, 1);
         if (title->getContentSize().width > 230.f) title->setScale(230.f / title->getContentSize().width);
         auto* by = add(nameRow("by " + str(r, "author_name"), isDevAccount(r["author_badges"]), 6.5f, kit::kMuted, 110.f, false), 96.f, y + 3.f);
@@ -1318,7 +1380,7 @@ void NexMenu::buildShowcase() {
         const float cx = 86.f + static_cast<float>(k % 3) * 144.f;
         const float cy = 141.f - static_cast<float>(k / 3) * 89.f;
         add(kit::card({136.f, 84.f}, 9.f, kit::rgba(30, 34, 66, .85f), kit::rgba(kit::kViolet, .3f), .6f), cx, cy);
-        add(thumbnail(str(s, "level_name"), {128.f, 36.f}), cx, cy + 19.f);
+        add(thumbnail(str(s, "level_name"), {128.f, 36.f}, num(s, "image_id")), cx, cy + 19.f);
         addButton(hitArea({128.f, 36.f}, this, menu_selector(NexMenu::onShowcaseOpen), static_cast<int>(i)), cx, cy + 19.f);
         if (s["made_with_nexlevel"].asInt().unwrapOr(0) != 0) {
             auto* c = kit::chip("Made with NexLevel", kit::kTeal, 5.f);
@@ -1436,7 +1498,7 @@ void NexMenu::buildProfile() {
     for (std::size_t i = 0; i < works.size() && i < 3; ++i) {
         const float cx = 211.f + static_cast<float>(i) * 93.f;
         add(kit::card({88.f, 52.f}, 9.f, kit::rgba(30, 34, 66, .85f), kit::rgba(kit::kViolet, .3f), .6f), cx, 122.f);
-        add(thumbnail(str(works[i], "level_name"), {80.f, 24.f}), cx, 133.f);
+        add(thumbnail(str(works[i], "level_name"), {80.f, 24.f}, num(works[i], "image_id")), cx, 133.f);
         auto* t = addText(shorten(str(works[i], "level_name"), 24), 7.f, cx - 40.f, 113.f, kit::kText, 1);
         if (t->getContentSize().width > 80.f) t->setScale(80.f / t->getContentSize().width);
         addText(shorten(str(works[i], "difficulty"), 24), 5.5f, cx - 40.f, 103.f, kit::kMuted);
@@ -1534,7 +1596,7 @@ void NexMenu::onRecruitManage(CCObject* sender) {
 void NexMenu::onNewRequest(CCObject*) {
     if (!communityGate("post a request")) return;
     auto* p = FormPopup::create(
-        "New request", "Players who are good at it get a notification",
+        "New request", "The level's picture comes from your editor (open it there once)",
         {{"Level name", "Neon Abyss", 40}, {"Level ID (optional)", "128403551", 10, true}, {"Info", "Extreme Demon - 42% done", 80},
          {"What you need", "Need someone for the drop at 60-85%. Glow + neon style.", 300}},
         {{"decorator", "Decorator", kPink}, {"layout", "Layout builder", kit::kTeal}, {"playtester", "Playtester", kGold}}, true, "Looking for",
@@ -1543,7 +1605,11 @@ void NexMenu::onNewRequest(CCObject*) {
             for (auto const& r : chosen) roles.emplace_back(r);
             auto body = matjson::makeObject({{"level_name", v[0]}, {"info", v[2]}, {"description", v[3]}, {"roles", roles}});
             if (auto id = parseId(v[1])) body["level_id"] = id;
-            sendForm(form, "POST", "/v1/recruit", body, "Request posted", &g_recruit);
+            Ref<FormPopup> keep = form;
+            withLevelPicture(v[0], [keep, body](std::int64_t picture) mutable {
+                if (picture > 0) body["image_id"] = picture;
+                sendForm(keep.data(), "POST", "/v1/recruit", body, "Request posted", &g_recruit);
+            });
         });
     if (p) p->show();
 }
@@ -1562,7 +1628,7 @@ void NexMenu::onNewPost(CCObject*) {
 
 void NexMenu::onShowWork(CCObject*) {
     if (!communityGate("post in Showcase")) return;
-    auto* p = FormPopup::create("Show your work", "Your level in Showcase and on your profile",
+    auto* p = FormPopup::create("Show your work", "The level's picture comes from your editor (open it there once)",
                                 {{"Level name", "BloodLimit", 40}, {"Level ID (optional)", "128403551", 10, true}, {"Difficulty", "Hard", 40},
                                  {"Credits", "MrPiatto + spotyguys", 120}},
                                 {{"nexlevel", "Made with NexLevel", kit::kTeal}}, true, "Built together in NexLevel rooms?", "Post",
@@ -1572,7 +1638,11 @@ void NexMenu::onShowWork(CCObject*) {
                                                                      {"credits", v[3]},
                                                                      {"made_with_nexlevel", chosen.contains("nexlevel")}});
                                     if (auto id = parseId(v[1])) body["level_id"] = id;
-                                    sendForm(form, "POST", "/v1/showcase", body, "Posted in Showcase", &g_showcase);
+                                    Ref<FormPopup> keep = form;
+                                    withLevelPicture(v[0], [keep, body](std::int64_t picture) mutable {
+                                        if (picture > 0) body["image_id"] = picture;
+                                        sendForm(keep.data(), "POST", "/v1/showcase", body, "Posted in Showcase", &g_showcase);
+                                    });
                                 });
     if (p) p->show();
 }

@@ -17,6 +17,8 @@ import os
 import re
 import secrets
 import sqlite3
+import base64
+import struct
 import threading
 import time
 import unicodedata
@@ -25,6 +27,8 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 DAY = 86400
+RAW = "__raw__"  # handler result key: (bytes, content type) sent as is
+MAX_IMAGE = 400 * 1024
 SESSION_TTL = 30 * DAY
 RECRUIT_TTL = 14 * DAY
 ROLES = ("decorator", "layout", "playtester")
@@ -37,7 +41,7 @@ ROLE_MATCH = {"decorator": ("deco",), "layout": ("layout",), "playtester": ("pla
 # Actions per account and window (seconds): anti-spam.
 LIMITS = {
     "post": (5, 600), "reply": (20, 600), "recruit": (3, DAY), "apply": (20, DAY),
-    "showcase": (5, DAY), "report": (20, DAY), "room": (30, DAY), "objects": (120, 3600), "like": (120, 3600), "profile": (30, 3600), "auth": (10, 600),
+    "showcase": (5, DAY), "report": (20, DAY), "image": (30, DAY), "room": (30, DAY), "objects": (120, 3600), "like": (120, 3600), "profile": (30, 3600), "auth": (10, 600),
 }
 MAX = {"notice": 140, "title": 80, "body": 2000, "about": 300, "level_name": 40, "info": 80, "credits": 120, "message": 300, "reason": 300}
 
@@ -71,6 +75,9 @@ CREATE TABLE IF NOT EXISTS reports (
 CREATE TABLE IF NOT EXISTS notifications (
     id INTEGER PRIMARY KEY, account_id INTEGER NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL, ref INTEGER,
     created INTEGER NOT NULL, read INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS images (
+    id INTEGER PRIMARY KEY, author INTEGER NOT NULL, data BLOB NOT NULL, created INTEGER NOT NULL,
+    hidden INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS notices (
     id INTEGER PRIMARY KEY, text TEXT NOT NULL, created INTEGER NOT NULL, expires INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS idx_posts_parent ON posts(parent, id);
@@ -155,6 +162,11 @@ class Community:
         self.db = sqlite3.connect(db_path, check_same_thread=False, isolation_level=None)
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA)
+        for table in ("recruit", "showcase"):  # added after the first release
+            try:
+                self.db.execute(f"ALTER TABLE {table} ADD COLUMN image_id INTEGER")
+            except sqlite3.OperationalError:
+                pass
         self.lock = threading.Lock()
         self.admins = {int(a) for a in admins}
         self.filter = WordFilter(words)
@@ -252,7 +264,7 @@ class Community:
         acc = self.account(account_id)
         if not acc or acc["banned"]:
             raise ApiError(404, "No NexLevel profile for this account")
-        works = self.q("SELECT id, level_name, level_id, difficulty FROM showcase WHERE author=? AND hidden=0 ORDER BY id DESC LIMIT 6",
+        works = self.q("SELECT id, level_name, level_id, difficulty, image_id FROM showcase WHERE author=? AND hidden=0 ORDER BY id DESC LIMIT 6",
                        account_id)
         return {
             "account_id": account_id, "username": acc["username"], "badges": self.badges(account_id),
@@ -315,6 +327,7 @@ class Community:
             out.append({"id": r["id"], "author": r["author"], "author_name": self.name_of(r["author"]),
                         "author_badges": self.badges(r["author"]), "level_name": r["level_name"], "level_id": r["level_id"],
                         "info": r["info"], "roles": roles, "description": r["description"], "created": r["created"],
+                        "image_id": r["image_id"],
                         "applied": n})
         return {"requests": out}
 
@@ -330,8 +343,9 @@ class Community:
         if level_id is not None and (not isinstance(level_id, int) or level_id <= 0):
             raise ApiError(400, "Bad level ID")
         self.check_words(level_name, info, description)
-        rid = self.run("INSERT INTO recruit(author, level_name, level_id, info, roles, description, created) VALUES (?,?,?,?,?,?,?)",
-                       me, level_name, level_id, info, json.dumps(sorted(set(roles))), description, now())
+        image_id = self.own_image(me, body.get("image_id"))
+        rid = self.run("INSERT INTO recruit(author, level_name, level_id, info, roles, description, created, image_id) VALUES (?,?,?,?,?,?,?,?)",
+                       me, level_name, level_id, info, json.dumps(sorted(set(roles))), description, now(), image_id)
         # Tell the people who are good at / looking for what is needed.
         wanted = {m for r in roles for m in ROLE_MATCH[r]}
         for acc in self.q("SELECT account_id, skills, looking_for FROM accounts WHERE banned=0 AND account_id!=?", me):
@@ -390,9 +404,10 @@ class Community:
         if level_id is not None and (not isinstance(level_id, int) or level_id <= 0):
             raise ApiError(400, "Bad level ID")
         self.check_words(level_name, credits, difficulty)
-        sid = self.run("""INSERT INTO showcase(author, level_name, level_id, difficulty, credits, made_with_nexlevel, created)
-                          VALUES (?,?,?,?,?,?,?)""", me, level_name, level_id, difficulty, credits,
-                       1 if body.get("made_with_nexlevel") else 0, now())
+        image_id = self.own_image(me, body.get("image_id"))
+        sid = self.run("""INSERT INTO showcase(author, level_name, level_id, difficulty, credits, made_with_nexlevel, created, image_id)
+                          VALUES (?,?,?,?,?,?,?,?)""", me, level_name, level_id, difficulty, credits,
+                       1 if body.get("made_with_nexlevel") else 0, now(), image_id)
         return {"id": sid}
 
     def showcase_like(self, me: int, sid: int, like: bool):
@@ -458,7 +473,7 @@ class Community:
     def report(self, me: int, body):
         self.limit(me, "report")
         kind = body.get("kind")
-        if kind not in ("post", "recruit", "showcase", "profile"):
+        if kind not in ("post", "recruit", "showcase", "profile", "image"):
             raise ApiError(400, "Bad report")
         try:
             target = int(body.get("target"))
@@ -489,7 +504,7 @@ class Community:
 
     def admin_hide(self, me: int, body):
         self.admin_only(me)
-        table = {"post": "posts", "recruit": "recruit", "showcase": "showcase"}.get(body.get("kind"))
+        table = {"post": "posts", "recruit": "recruit", "showcase": "showcase", "image": "images"}.get(body.get("kind"))
         if not table:
             raise ApiError(400, "Bad kind")
         target = int(body.get("target"))
@@ -514,6 +529,33 @@ class Community:
             for table in ("posts", "recruit", "showcase"):
                 self.run(f"UPDATE {table} SET hidden=1 WHERE author=?", target)
         return {"ok": True}
+
+    # -- level pictures (taken by the mod in the editor): small PNGs
+    def image_upload(self, me: int, body):
+        self.limit(me, "image")
+        try:
+            data = base64.b64decode(body.get("png", ""), validate=True)
+        except (ValueError, TypeError):
+            raise ApiError(400, "Bad picture")
+        if len(data) > MAX_IMAGE or len(data) < 33 or data[:8] != b"\x89PNG\r\n\x1a\n" or data[12:16] != b"IHDR":
+            raise ApiError(400, "Bad picture")
+        width, height = struct.unpack(">II", data[16:24])
+        if not (16 <= width <= 640 and 16 <= height <= 400):
+            raise ApiError(400, "Picture too big")
+        return {"id": self.run("INSERT INTO images(author, data, created) VALUES (?,?,?)", me, data, now())}
+
+    def image_get(self, iid: int):
+        r = self.one("SELECT data FROM images WHERE id=? AND hidden=0", iid)
+        if not r:
+            raise ApiError(404, "Not found")
+        return {RAW: (bytes(r["data"]), "image/png")}
+
+    def own_image(self, me: int, image_id):
+        if image_id is None:
+            return None
+        if not isinstance(image_id, int) or not self.one("SELECT id FROM images WHERE id=? AND author=?", image_id, me):
+            raise ApiError(400, "Bad picture")
+        return image_id
 
     # -- system notices (e.g. "server restart in 10 minutes"): shown to everyone running the mod
     def notice(self):
@@ -565,6 +607,8 @@ class Community:
             ("POST", r"/v1/admin/hide", lambda m, b, p, h: self.admin_hide(need(h), b)),
             ("POST", r"/v1/admin/pin", lambda m, b, p, h: self.admin_pin(need(h), b)),
             ("POST", r"/v1/admin/ban", lambda m, b, p, h: self.admin_ban(need(h), b)),
+            ("POST", r"/v1/image", lambda m, b, p, h: self.image_upload(need(h), b)),
+            ("GET", r"/v1/image/(\d+)", lambda m, b, p, h: self.image_get(int(m[1]))),
             ("GET", r"/v1/notice", lambda m, b, p, h: self.notice()),
             ("POST", r"/v1/admin/notice", lambda m, b, p, h: self.notice_set(need(h), b)),
             ("DELETE", r"/v1/admin/notice", lambda m, b, p, h: self.notice_clear(need(h))),
@@ -601,6 +645,7 @@ class Community:
 # ---------------------------------------------------------------- HTTP
 
 MAX_BODY = 16 * 1024
+MAX_IMAGE_BODY = 600 * 1024  # POST /v1/image only (a base64 PNG)
 
 
 def make_handler(service: Community):
@@ -609,11 +654,21 @@ def make_handler(service: Community):
 
         def _serve(self, method):
             length = int(self.headers.get("Content-Length") or 0)
-            if length > MAX_BODY:
+            limit = MAX_IMAGE_BODY if self.path == "/v1/image" else MAX_BODY
+            if length > limit:
                 status, data = 413, {"error": "Too big"}
             else:
                 raw = self.rfile.read(length) if length else b""
                 status, data = service.handle(method, self.path, self.headers, raw)
+            if isinstance(data, dict) and RAW in data:  # a picture, not JSON
+                out, ctype = data[RAW]
+                self.send_response(status)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Cache-Control", "public, max-age=86400")
+                self.send_header("Content-Length", str(len(out)))
+                self.end_headers()
+                self.wfile.write(out)
+                return
             out = json.dumps(data).encode()
             self.send_response(status)
             self.send_header("Content-Type", "application/json")

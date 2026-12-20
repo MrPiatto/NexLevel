@@ -64,6 +64,34 @@ class CommunityTest(unittest.TestCase):
         _, data = self.a.call("GET", "/v1/notice")
         self.assertIsNone(data["notice"])
 
+    def test_images(self):
+        import base64, struct, zlib
+        def png(w, h):
+            raw = b"".join(b"\x00" + b"\x00\x00\x00" * w for _ in range(h))
+            def chunk(t, d):
+                return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d))
+            return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
+        status, data = self.a.call("POST", "/v1/image", {"png": base64.b64encode(png(320, 180)).decode()})
+        self.assertEqual(status, 200, data)
+        iid = data["id"]
+        status, data = self.a.call("POST", "/v1/image", {"png": base64.b64encode(png(2000, 180)).decode()})
+        self.assertEqual(status, 400)
+        status, data = self.a.call("POST", "/v1/image", {"png": base64.b64encode(b"GIF89a....").decode()})
+        self.assertEqual(status, 400)
+        status, data = Client(self.svc).call("GET", f"/v1/image/{iid}")
+        self.assertEqual(status, 200)
+        self.assertTrue(data[server.RAW][0].startswith(b"\x89PNG"))
+        # used by a request (only your own pictures)
+        status, _ = self.b.call("POST", "/v1/recruit", {"level_name": "X", "description": "y", "roles": ["layout"], "image_id": iid})
+        self.assertEqual(status, 400)
+        status, _ = self.a.call("POST", "/v1/recruit", {"level_name": "X", "description": "y", "roles": ["layout"], "image_id": iid})
+        self.assertEqual(status, 200)
+        _, data = self.b.call("GET", "/v1/recruit")
+        self.assertEqual(data["requests"][0]["image_id"], iid)
+        self.dev.call("POST", "/v1/admin/hide", {"kind": "image", "target": iid})
+        status, _ = self.b.call("GET", f"/v1/image/{iid}")
+        self.assertEqual(status, 404)
+
     def test_activity(self):
         self.a.call("POST", "/v1/me/activity", {"kind": "room_hosted"})
         self.a.call("POST", "/v1/me/activity", {"kind": "collab"})

@@ -10,6 +10,7 @@
 #include "toast.hpp"
 #include "timelapse.hpp"
 #include "creators.hpp"
+#include "level_thumbs.hpp"
 
 #include <Geode/modify/EditorPauseLayer.hpp>
 #include <Geode/modify/MenuLayer.hpp>
@@ -1168,6 +1169,7 @@ class $modify(NLEditorPauseLayer, EditorPauseLayer) {
     // Players don't even see Save / Save and Play / Save and Exit: only Resume and Exit, centred,
     // with a line saying why. (Found by their labels, which are the same in every GD version.)
     bool init(LevelEditorLayer* layer) {
+        nexlevel::mod::captureLevelThumb(layer);  // the level's picture for Recruit / Showcase
         if (!EditorPauseLayer::init(layer)) return false;
         if (!layer || !nexlevel::mod::SessionManager::get()->saveLocked(layer->m_level)) return true;
         auto labelOf = [](CCNode* item) {

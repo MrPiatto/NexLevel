@@ -35,7 +35,7 @@ sudo tee /etc/caddy/Caddyfile >/dev/null <<EOF
 $DOMAIN {
     reverse_proxy 127.0.0.1:8090
     request_body {
-        max_size 16KB
+        max_size 1MB
     }
 }
 EOF
