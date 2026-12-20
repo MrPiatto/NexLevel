@@ -3,6 +3,7 @@
 #include <Geode/ui/NineSlice.hpp>
 
 #include <algorithm>
+#include <set>
 #include <cmath>
 #include <cctype>
 #include <cstring>
@@ -214,6 +215,17 @@ bool tealish(ccColor4F c) { return c.g > .55f && c.r < .35f; }
 CCSprite* icon(const std::string& name, float size, ccColor3B color) {
     auto* s = CCSprite::create(spriteName(("icon_" + name + ".png").c_str()).c_str());
     if (!s) return nullptr;
+    // Mipmaps once per icon texture: small icons stay smooth instead of jagged.
+    static std::set<CCTexture2D*> smooth;
+    if (auto* tex = s->getTexture(); tex && !smooth.contains(tex)) {
+        smooth.insert(tex);
+        const auto w = tex->getPixelsWide(), h = tex->getPixelsHigh();
+        if (w == h && w > 0 && (w & (w - 1)) == 0) {
+            tex->generateMipmap();
+            ccTexParams params{GL_LINEAR_MIPMAP_LINEAR, GL_LINEAR, GL_CLAMP_TO_EDGE, GL_CLAMP_TO_EDGE};
+            tex->setTexParameters(&params);
+        }
+    }
     if (s->getContentSize().width > 0.f) s->setScale(size / s->getContentSize().width);
     s->setColor(color);
     return s;

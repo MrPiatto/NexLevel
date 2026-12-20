@@ -244,16 +244,11 @@ CCNode* thumbnail(const std::string& name, CCSize size, std::int64_t pictureId =
     node->addChild(draw);
     return node;
 }
-// The developer's gold star.
+// The developer's gold star (a smooth icon, upright and centred).
 CCNode* goldStar(float r) {
-    auto* draw = CCDrawNode::create();
-    std::vector<CCPoint> pts{{0.f, 0.f}};
-    for (int i = 0; i <= 10; ++i) {
-        const float rad = (i % 2 == 0) ? r : r * .45f;
-        const float a = 3.14159265f / 2.f + static_cast<float>(i) * 3.14159265f / 5.f;
-        pts.push_back({rad * std::cos(a), rad * std::sin(a)});
-    }
-    draw->drawPolygon(pts.data(), static_cast<unsigned int>(pts.size()), kit::rgba(kGold, 1.f), 0.f, ccColor4F{0, 0, 0, 0});
+    if (auto* star = kit::icon("star", r * 2.2f, kGold)) return star;
+    auto* draw = CCDrawNode::create();  // fallback if the icon is missing
+    kit::fillCircle(draw, {0.f, 0.f}, r * .8f, kit::rgba(kGold, 1.f));
     return draw;
 }
 // "Name ✓ ★" on one line, vertically centred on y = 0, starting at x = 0. Content size = its width.

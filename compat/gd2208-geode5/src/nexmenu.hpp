@@ -88,6 +88,9 @@ protected:
     void onJoinPublic(cocos2d::CCObject* sender);
     void onRefreshRooms(cocos2d::CCObject*);
     void onTogglePublic(cocos2d::CCObject*);
+    void onSetVisibility(cocos2d::CCObject* sender);  // tag: SessionManager::Visibility
+    // Players / Chat / History when not in a room: what the tab is for (+ Host in the editor).
+    void buildEmptyRoomState(const char* icon, const char* title, const char* text);
     void onToggleLock(cocos2d::CCObject*);
     void onMaxPlayers(cocos2d::CCObject* sender);
     void onProfile(cocos2d::CCObject* sender);

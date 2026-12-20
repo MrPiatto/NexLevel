@@ -345,56 +345,74 @@ void NexMenu::buildRoom() {
         return;
     }
 
-    // In a room: code card, stats, leave.
+    // In a room: code card, stats, room settings + buttons (as in the previews).
     const bool host = role == Role::Host;
-    add(kit::card({428.f, 74.f}, 12.f, glass, edge, .8f), W / 2.f, kContentTop - 37.f);
+    add(kit::card({428.f, 70.f}, 12.f, glass, edge, .8f), W / 2.f, kContentTop - 35.f);
     if (host) {
-        addText("ROOM CODE", 7.f, 32.f, kContentTop - 16.f, kit::kMuted, 1);
-        // Name shown in the room list (empty = the level's name).
-        if (kCollabFeatures) {
-        addText("NAME", 6.5f, 196.f, kContentTop - 16.f, kit::kMuted, 1);
-        add(kit::card({118.f, 16.f}, 6.f, kit::rgba(12, 14, 30, 1.f), kit::rgba(kit::kTeal, .4f), .6f), 286.f, kContentTop - 16.f);
-        m_roomNameInput = TextInput::create(140.f, "Level name", "chatFont.fnt");
+        addText("ROOM CODE", 6.5f, 30.f, kContentTop - 12.f, kit::kMuted, 1);
+        m_codeText = addText("Preparing...", 21.f, 30.f, kContentTop - 34.f, kit::kText, 1);
+        m_onlineText = addText("", 7.f, 30.f, kContentTop - 56.f, kit::kMuted);
+        addButton(kit::button("Copy", {86.f, 24.f}, kit::Style::Primary, this, menu_selector(NexMenu::onCopy), 10.f), W - 72.f, kContentTop - 28.f);
+        using V = SessionManager::Visibility;
+        const auto vis = sm->visibility();
+        auto* chip = kit::chip(vis == V::Public ? "Public" : vis == V::Private ? "Private" : "Hidden",
+                               vis == V::Public ? kit::kGood : vis == V::Private ? kit::kWarn : kit::kMuted, 6.f);
+        add(chip, W - 108.f + chip->getContentSize().width / 2.f, kContentTop - 56.f);
+        addText(vis == V::Hidden ? "code only" : "listed in Rooms", 6.f, W - 104.f + chip->getContentSize().width, kContentTop - 56.f, kit::kMuted);
+    } else {
+        addText("CONNECTED TO", 6.5f, 30.f, kContentTop - 12.f, kit::kMuted, 1);
+        m_codeText = addText(sm->peerName(session::SessionHost::kHostPeer) + "'s room", 17.f, 30.f, kContentTop - 34.f, kit::kText, 1);
+        m_onlineText = addText("", 7.f, 30.f, kContentTop - 56.f, kit::kMuted);
+    }
+
+    const float tileY = kContentTop - 98.f;
+    const char* captions[] = {"PLAYERS", "OBJECTS", "UPTIME"};
+    CCLabelTTF** values[] = {&m_statPlayers, &m_statObjects, &m_statUptime};
+    for (int i = 0; i < 3; ++i) {
+        const float cx = 16.f + 68.f + static_cast<float>(i) * 146.f;
+        add(kit::card({136.f, 46.f}, 10.f, glass, edge, .7f), cx, tileY);
+        *values[i] = addText("-", 15.f, cx, tileY + 5.f, kit::kText, 1, {.5f, .5f});
+        addText(captions[i], 6.f, cx, tileY - 13.f, kit::kMuted, 1, {.5f, .5f});
+    }
+
+    // Bottom card: room name + who can join (host), and the buttons.
+    const float cardH = host && kCollabFeatures ? 68.f : 40.f;
+    add(kit::card({428.f, cardH}, 12.f, glass, edge, .8f), W / 2.f, 10.f + cardH / 2.f);
+    if (host && kCollabFeatures) {
+        addText("ROOM NAME", 6.f, 30.f, 68.f, kit::kMuted, 1);
+        add(kit::card({178.f, 18.f}, 7.f, kit::rgba(12, 14, 30, 1.f), kit::rgba(kit::kTeal, .5f), .6f), 30.f + 89.f, 53.f);
+        m_roomNameInput = TextInput::create(168.f, "Level name", "chatFont.fnt");
         m_roomNameInput->hideBG();
         compat::alignLeft(m_roomNameInput);
         m_roomNameInput->setFilter(" !#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[]^_abcdefghijklmnopqrstuvwxyz{|}~");
         m_roomNameInput->setMaxCharCount(21);
         m_roomNameInput->setString(SessionManager::roomName());
         m_roomNameInput->setCallback([](std::string const& text) { SessionManager::get()->setRoomName(text); });
-        m_roomNameInput->setScale(.8f);
-        add(m_roomNameInput, 286.f, kContentTop - 16.f);
+        add(m_roomNameInput, 30.f + 89.f, 53.f);
+        addText("WHO CAN JOIN", 6.f, 230.f, 68.f, kit::kMuted, 1);
+        using V = SessionManager::Visibility;
+        const auto vis = sm->visibility();
+        const char* names[] = {"Public", "Private", "Hidden"};
+        const V kinds[] = {V::Public, V::Private, V::Hidden};
+        float x = 230.f;
+        for (int i = 0; i < 3; ++i) {
+            const bool sel = vis == kinds[i];
+            auto* b = kit::button(names[i], {54.f, 18.f}, sel ? kit::Style::Primary : kit::Style::Secondary, this,
+                                  menu_selector(NexMenu::onSetVisibility), 7.5f);
+            b->setTag(static_cast<int>(kinds[i]));
+            addButton(b, x + 27.f, 53.f);
+            x += 60.f;
         }
-        m_codeText = addText("Preparing...", 19.f, 32.f, kContentTop - 37.f, kit::kText, 1);
-        m_onlineText = addText("", 7.5f, 32.f, kContentTop - 59.f, kit::kMuted);
-        addButton(kit::button("Copy", {84.f, 26.f}, kit::Style::Primary, this, menu_selector(NexMenu::onCopy), 9.5f),
-                  W - 70.f, kContentTop - 37.f);
-    } else {
-        addText("CONNECTED TO", 7.f, 32.f, kContentTop - 16.f, kit::kMuted, 1);
-        m_codeText = addText(sm->peerName(session::SessionHost::kHostPeer) + "'s room", 16.f, 32.f, kContentTop - 37.f, kit::kText, 1);
-        m_onlineText = addText("", 7.5f, 32.f, kContentTop - 59.f, kit::kMuted);
     }
-
-    const float tileY = kContentTop - 110.f;
-    const char* captions[] = {"PLAYERS", "OBJECTS", "UPTIME"};
-    CCLabelTTF** values[] = {&m_statPlayers, &m_statObjects, &m_statUptime};
-    for (int i = 0; i < 3; ++i) {
-        const float cx = 16.f + 70.f + static_cast<float>(i) * 144.f;
-        add(kit::card({136.f, 54.f}, 10.f, glass, edge, .7f), cx, tileY);
-        *values[i] = addText("-", 15.f, cx, tileY + 6.f, kit::kText, 1, {.5f, .5f});
-        addText(captions[i], 6.5f, cx, tileY - 13.f, kit::kMuted, 1, {.5f, .5f});
-    }
-
+    const float by = 25.f;
+    float bx = 30.f;
     if (m_fromEditor) {
-        addButton(kit::button("Look here", {120.f, 26.f}, kit::Style::Secondary, this, menu_selector(NexMenu::onLookHere), 9.f),
-                  W / 2.f - 70.f, 40.f);
-        addButton(kit::button(host ? "Close room" : "Leave room", {120.f, 26.f}, kit::Style::Danger, this,
-                              menu_selector(NexMenu::onLeave), 9.5f), W / 2.f + 70.f, 40.f);
-    } else {
-        addButton(kit::button(host ? "Close room" : "Leave room", {150.f, 26.f}, kit::Style::Danger, this,
-                              menu_selector(NexMenu::onLeave), 9.5f), W / 2.f, 40.f);
+        addButton(kit::button("Look here", {92.f, 20.f}, kit::Style::Secondary, this, menu_selector(NexMenu::onLookHere), 8.f), bx + 46.f, by);
+        bx += 98.f;
     }
-    addText(m_fromEditor ? "Look here = a ring everyone sees where you are looking" : host ? "Everything is saved into this level automatically" : "Your edits are shared live with everyone", 7.f, W / 2.f, 16.f,
-            kit::kMuted, 0, {.5f, .5f});
+    addButton(kit::button("Post in Recruit", {104.f, 20.f}, kit::Style::Secondary, this, menu_selector(NexMenu::onNewRequest), 8.f), bx + 52.f, by);
+    addButton(kit::button(host ? "Close room" : "Leave room", {104.f, 20.f}, kit::Style::Danger, this, menu_selector(NexMenu::onLeave), 8.5f),
+              W - 82.f, by);
 }
 
 // ---------------------------------------------------------------- Players
@@ -402,86 +420,76 @@ void NexMenu::buildPlayers() {
     auto* sm = SessionManager::get();
     auto peers = sm->peers();
     if (peers.empty()) {
-        addText("No room yet", 12.f, W / 2.f, 140.f, kit::kText, 1, {.5f, .5f});
-        addText("Host or join a room in the Room tab.", 8.f, W / 2.f, 122.f, kit::kMuted, 0, {.5f, .5f});
+        buildEmptyRoomState("players", "Players", "Everyone in your room, their ping, Follow and the host tools.");
         return;
     }
-    addText("PLAYERS  " + std::to_string(peers.size()) + "/16", 7.5f, 24.f, kContentTop - 6.f, kit::kMuted, 1);
-    addText("PING", 7.f, 306.f, kContentTop - 6.f, kit::kMuted, 1, {.5f, .5f});
-    addButton(kit::button("Copy credits", {78.f, 15.f}, kit::Style::Ghost, this, menu_selector(NexMenu::onCopyCredits), 6.5f),
-              W - 60.f, kContentTop - 6.f);
     const auto self = sm->selfId();
     const bool host = sm->role() == Role::Host;
-    if (host) {
-        addButton(kit::button("Bans (" + std::to_string(sm->savedBans().size()) + ")", {60.f, 15.f}, kit::Style::Ghost, this,
-                              menu_selector(NexMenu::onBans), 6.5f),
-                  250.f, kContentTop - 6.f);  // left of the PING column (it overlapped the header)
-    }
-    const std::size_t maxRows = 6;
     std::map<sync::PeerId, std::size_t> placed;  // objects in the level per player (credits)
     if (const auto* room = sm->view()) {
         for (const auto& [id, _] : room->objects()) {
             if (!sync::isLevelSettings(id)) ++placed[id.peer()];
         }
     }
+    constexpr std::size_t maxRows = 5;
     for (std::size_t i = 0; i < peers.size() && i < maxRows; ++i) {
         const auto& p = peers[i];
-        const float y = kContentTop - 26.f - static_cast<float>(i) * 29.f;
-        add(kit::card({428.f, 25.f}, 8.f, kit::rgba(30, 34, 66, i % 2 ? .55f : .85f), kit::rgba(kit::kViolet, .15f), .5f), W / 2.f, y);
-        add(kit::avatar(p.name, ui::peerColor(p.id), 9.f), 32.f, y);
-        auto* name = addText(p.name, 9.f, 48.f, y, kit::kText, 1);
-        if (name->getContentSize().width > 120.f) name->setScale(120.f / name->getContentSize().width);
-        float chipX = 48.f + std::min(name->getContentSize().width * name->getScale(), 120.f) + 6.f;
-        auto addChip = [&](const std::string& t, ccColor3B c) {
-            auto* ch = kit::chip(t, c, 6.f);
-            ch->setAnchorPoint({0.f, .5f});
-            add(ch, chipX, y);
-            chipX += ch->getContentSize().width + 4.f;
-        };
-        if (p.id == session::SessionHost::kHostPeer) addChip("HOST", kit::kViolet);
-        if (self && p.id == *self) addChip("YOU", kit::kTeal);
-        if (p.role == session::PeerRole::CoHost) addChip("CO-HOST", kit::kTeal);
-        if (p.role == session::PeerRole::Spectator) addChip("SPECTATOR", kit::kMuted);
-        else if (p.viewOnly) addChip("VIEW ONLY", kit::kWarn);
-        if (auto it = placed.find(p.id); it != placed.end()) addChip(std::to_string(it->second) + " obj", kit::kMuted);
+        const float y = kContentTop - 17.f - static_cast<float>(i) * 35.f;
+        add(kit::card({428.f, 32.f}, 10.f, kit::rgba(30, 34, 66, .85f), kit::rgba(kit::kViolet, .28f), .6f), W / 2.f, y);
+        add(kit::avatar(p.name, ui::peerColor(p.id), 11.f), 36.f, y);
         const bool isSelf = self && p.id == *self;
-        if (m_fromEditor && !isSelf) {
+        auto* name = addText(p.name, 9.f, 54.f, y + 6.f, kit::kText, 1);
+        if (name->getContentSize().width > 130.f) name->setScale(130.f / name->getContentSize().width);
+        // role chip + what they're doing
+        const bool isHost = p.id == session::SessionHost::kHostPeer;
+        const char* role = isHost ? "Host" : p.role == session::PeerRole::CoHost ? "Co-host" : p.role == session::PeerRole::Spectator ? "Spectator"
+                                 : p.viewOnly ? "View only" : "Player";
+        const ccColor3B roleColor = isHost ? kit::kViolet : p.role == session::PeerRole::CoHost ? kit::kTeal
+                                    : p.role == session::PeerRole::Spectator ? kit::kWarn : p.viewOnly ? kit::kWarn : kit::kMuted;
+        auto* chip = kit::chip(role, roleColor, 5.5f);
+        add(chip, 54.f + chip->getContentSize().width / 2.f, y - 7.f);
+        std::string doing = isSelf ? "you" : p.role == session::PeerRole::Spectator ? "watching" : "editing";
+        if (auto it = placed.find(p.id); it != placed.end()) doing += "  -  " + std::to_string(it->second) + " objects";
+        addText(doing, 6.f, 58.f + chip->getContentSize().width, y - 7.f, kit::kMuted);
+
+        if (isSelf) {
+            addText("-", 8.f, 238.f, y, kit::kMuted, 0, {.5f, .5f});
+        } else if (isHost) {
+            addText("host", 7.f, 238.f, y, kit::kMuted, 0, {.5f, .5f});
+        } else {
+            auto* label = addText("...", 8.f, 238.f, y, kit::kMuted, 1, {.5f, .5f});
+            m_pingRows.push_back({p.id, label, nullptr});
+        }
+        if (isSelf) continue;
+        if (m_fromEditor) {
             bool here = false;
             for (auto& pr : sm->presences()) here = here || pr.peer == p.id;
             if (here) {
-                auto* go = kit::button("Go", {28.f, 17.f}, kit::Style::Secondary, this, menu_selector(NexMenu::onGoTo), 7.f);
-                go->setTag(p.id);
-                addButton(go, 224.f, y);
                 const bool following = sm->following() == p.id;
-                auto* fl = kit::button(following ? "Stop" : "Follow", {38.f, 17.f}, following ? kit::Style::Primary : kit::Style::Secondary,
-                                       this, menu_selector(NexMenu::onFollow), 6.5f);
+                auto* fl = kit::button(following ? "Stop" : "Follow", {54.f, 18.f}, following ? kit::Style::Primary : kit::Style::Secondary, this,
+                                       menu_selector(NexMenu::onFollow), 7.5f);
                 fl->setTag(p.id);
-                addButton(fl, 260.f, y);
+                addButton(fl, 292.f, y);
             }
         }
-
-        if (p.id != session::SessionHost::kHostPeer) {
-            auto* label = addText("...", 8.f, 306.f, y, kit::kMuted, 1, {.5f, .5f});
-            m_pingRows.push_back({p.id, label, nullptr});
-        } else {
-            addText("host", 7.5f, 306.f, y, kit::kMuted, 0, {.5f, .5f});
-        }
         if (p.accountId != 0) {
-            auto* b = kit::button("Profile", {36.f, 17.f}, kit::Style::Secondary, this, menu_selector(NexMenu::onProfile), 6.5f);
+            auto* b = kit::button("Profile", {54.f, 18.f}, kit::Style::Secondary, this, menu_selector(NexMenu::onProfile), 7.5f);
             b->setTag(static_cast<int>(p.accountId));
-            addButton(b, 346.f, y);
+            addButton(b, 352.f, y);
         }
         // Host: everyone; co-host: players who are not the host or another co-host.
-        const bool canManage = host ? p.id != session::SessionHost::kHostPeer
-                                    : sm->selfCoHost() && !isSelf && p.id != session::SessionHost::kHostPeer && p.role != session::PeerRole::CoHost;
+        const bool canManage = host ? !isHost : sm->selfCoHost() && !isHost && p.role != session::PeerRole::CoHost;
         if (canManage) {
-            auto* b = kit::button("Manage", {52.f, 17.f}, kit::Style::Danger, this, menu_selector(NexMenu::onManage), 6.5f);
+            auto* b = kit::button("Manage", {54.f, 18.f}, kit::Style::Danger, this, menu_selector(NexMenu::onManage), 7.5f);
             b->setTag(p.id);
             addButton(b, 412.f, y);
         }
     }
-    if (peers.size() > maxRows) {
-        addText("+" + std::to_string(peers.size() - maxRows) + " more", 8.f, W / 2.f, 14.f, kit::kMuted, 0, {.5f, .5f});
+    if (peers.size() > maxRows) addText("+" + std::to_string(peers.size() - maxRows) + " more", 7.f, W / 2.f, 14.f, kit::kMuted, 0, {.5f, .5f});
+    addButton(kit::button("Copy credits", {78.f, 16.f}, kit::Style::Ghost, this, menu_selector(NexMenu::onCopyCredits), 6.5f), 60.f, 14.f);
+    if (host) {
+        addText("Bans: " + std::to_string(sm->savedBans().size()), 6.5f, W - 128.f, 14.f, kit::kMuted, 0, {1.f, .5f});
+        addButton(kit::button("Bans", {60.f, 16.f}, kit::Style::Secondary, this, menu_selector(NexMenu::onBans), 7.f), W - 82.f, 14.f);
     }
 }
 
@@ -489,28 +497,41 @@ void NexMenu::buildPlayers() {
 void NexMenu::buildNetwork() {
     const auto glass = kit::rgba(30, 34, 66, .85f);
     const auto edge = kit::rgba(kit::kViolet, .3f);
-    // Left column: quality gauge + connection details.
-    add(kit::card({150.f, 192.f}, 12.f, glass, edge, .8f), 16.f + 75.f, 18.f + 96.f);
-    addText("INTERNET QUALITY", 6.5f, 91.f, kContentTop - 8.f, kit::kMuted, 1, {.5f, .5f});
-    m_gauge = add(kit::Gauge::create(36.f), 91.f, kContentTop - 56.f);
-    m_qualityText = addText("Measuring...", 11.f, 91.f, kContentTop - 102.f, kit::kText, 1, {.5f, .5f});
-    m_viaText = addText("Connection: -", 7.f, 26.f, 62.f, kit::kMuted);
-    m_ipText = addText("IP: hidden", 7.f, 26.f, 48.f, kit::kMuted);
-    m_portText = addText("PORT: -", 7.f, 26.f, 34.f, kit::kMuted);
-    addButton(kit::button(m_showIp ? "Hide IP" : "Show IP", {58.f, 16.f}, kit::Style::Secondary, this,
-                          menu_selector(NexMenu::onToggleIp), 6.5f), 128.f, 48.f);
-
-    // Right column: ping chart + stat tiles.
-    add(kit::card({270.f, 192.f}, 12.f, glass, edge, .8f), 174.f + 135.f, 18.f + 96.f);
-    addText("PING  -  LAST 60 SECONDS", 6.5f, 186.f, kContentTop - 8.f, kit::kMuted, 1);
-    m_chart = add(kit::Chart::create({250.f, 96.f}, session::RttTracker::kHistory), 309.f, kContentTop - 70.f);
-    const char* captions[] = {"PING", "AVG", "JITTER", "LOSS"};
-    CCLabelTTF** values[] = {&m_tilePing, &m_tileAvg, &m_tileJitter, &m_tileLoss};
+    auto* sm = SessionManager::get();
+    // Connection: how, your ping, quality, loss.
+    add(kit::card({428.f, 88.f}, 12.f, glass, edge, .8f), W / 2.f, kContentTop - 44.f);
+    addText("CONNECTION", 6.5f, 30.f, kContentTop - 12.f, kit::kMuted, 1);
+    addButton(kit::button(m_showIp ? "Hide IP" : "Show IP", {52.f, 14.f}, kit::Style::Ghost, this, menu_selector(NexMenu::onToggleIp), 6.f),
+              W - 52.f, kContentTop - 12.f);
+    const char* captions[] = {"connection", "your ping", "quality", "packet loss"};
+    CCLabelTTF** values[] = {&m_viaText, &m_tilePing, &m_qualityText, &m_tileLoss};
     for (int i = 0; i < 4; ++i) {
-        const float cx = 184.f + 31.f + static_cast<float>(i) * 63.f;
-        add(kit::card({58.f, 40.f}, 8.f, kit::rgba(16, 18, 38, .9f), kit::rgba(kit::kTeal, .22f), .6f), cx, 46.f);
-        *values[i] = addText("-", 10.f, cx, 50.f, kit::kText, 1, {.5f, .5f});
-        addText(captions[i], 5.5f, cx, 35.f, kit::kMuted, 1, {.5f, .5f});
+        const float x = 30.f + static_cast<float>(i) * 104.f;
+        *values[i] = addText("-", 12.f, x, kContentTop - 36.f, kit::kText, 1);
+        addText(captions[i], 6.5f, x, kContentTop - 52.f, kit::kMuted);
+    }
+    addText("Encrypted end to end - the relay only passes data, it can't read your level.", 6.f, 30.f, kContentTop - 74.f, kit::kMuted);
+    m_ipText = addText("", 6.f, W - 30.f, kContentTop - 74.f, kit::kMuted, 0, {1.f, .5f});
+
+    // Ping of each player.
+    add(kit::card({428.f, 104.f}, 12.f, glass, edge, .8f), W / 2.f, 8.f + 52.f);
+    addText("PING OF EACH PLAYER", 6.5f, 30.f, 102.f, kit::kMuted, 1);
+    std::vector<const session::PeerInfo*> others;
+    const auto self = sm->selfId();
+    const auto& peers = sm->peers();
+    for (const auto& p : peers) {
+        if (!(self && p.id == *self) && p.id != session::SessionHost::kHostPeer) others.push_back(&p);
+    }
+    if (others.empty()) {
+        addText(sm->inSession() ? "Nobody else in the room yet" : "Not in a room", 7.5f, W / 2.f, 60.f, kit::kMuted, 0, {.5f, .5f});
+    }
+    for (std::size_t i = 0; i < others.size() && i < 4; ++i) {
+        const float y = 84.f - static_cast<float>(i) * 19.f;
+        auto* n = addText(others[i]->name, 7.5f, 30.f, y, kit::kText, 1);
+        if (n->getContentSize().width > 90.f) n->setScale(90.f / n->getContentSize().width);
+        auto* meter = add(kit::Meter::create({240.f, 6.f}), 250.f, y);
+        auto* label = addText("...", 7.5f, W - 30.f, y, kit::kMuted, 1, {1.f, .5f});
+        m_pingRows.push_back({others[i]->id, label, meter});
     }
 }
 
@@ -637,7 +658,7 @@ void NexMenu::updateLive() {
     }
 
     // Network tab.
-    if (m_gauge || m_chart) {
+    if (m_gauge || m_chart || m_qualityText) {
         auto info = sm->connectionInfo();
         const auto q = session::qualityFor(info.ping);
         if (m_gauge) {
@@ -653,7 +674,8 @@ void NexMenu::updateLive() {
         kit::setTextIfChanged(m_tileAvg, info.ping.ms ? msText(info.ping.avgMs) : "-");
         kit::setTextIfChanged(m_tileJitter, info.ping.ms ? msText(info.ping.jitterMs) : "-");
         kit::setTextIfChanged(m_tileLoss, info.ping.ms ? std::to_string(static_cast<int>(info.ping.lossPercent + .5f)) + "%" : "-");
-        kit::setTextIfChanged(m_viaText, "Connection: " + (info.via.empty() ? std::string("-") : info.via));
+        kit::setTextIfChanged(m_viaText, info.via.empty() ? std::string("-") : info.via);
+        if (m_viaText && m_viaText->getContentSize().width > 96.f) m_viaText->setScale(96.f / m_viaText->getContentSize().width);
         kit::setTextIfChanged(m_ipText, "IP: " + (m_showIp ? info.localIp + (info.publicIp.empty() ? "" : " / " + info.publicIp) : std::string("hidden")));
         kit::setTextIfChanged(m_portText, "PORT: " + (info.port ? std::to_string(info.port) : std::string("-")));
     }
@@ -737,26 +759,27 @@ void NexMenu::onLeave(CCObject*) {
 void NexMenu::buildChat() {
     auto* sm = SessionManager::get();
     if (!sm->inSession()) {
-        addText("No room yet", 12.f, W / 2.f, 140.f, kit::kText, 1, {.5f, .5f});
-        addText("Chat with everyone in your room here.", 8.f, W / 2.f, 122.f, kit::kMuted, 0, {.5f, .5f});
+        buildEmptyRoomState("chat", "Chat", "Talk with everyone in your room. In the editor, press T.");
         return;
     }
-    add(kit::card({428.f, 150.f}, 10.f, kit::rgba(30, 34, 66, .85f), kit::rgba(kit::kViolet, .3f), .8f), W / 2.f, kContentTop - 80.f);
+    add(kit::card({428.f, 160.f}, 12.f, kit::rgba(30, 34, 66, .85f), kit::rgba(kit::kViolet, .3f), .8f), W / 2.f, kContentTop - 80.f);
     m_chatLines.clear();
     buildChatLines();
-    add(kit::card({340.f, 24.f}, 8.f, kit::rgba(12, 14, 30, 1.f), kit::rgba(kit::kTeal, .45f), .7f), 16.f + 170.f, 26.f);
+    add(kit::card({344.f, 24.f}, 12.f, kit::rgba(12, 14, 30, 1.f), kit::rgba(kit::kTeal, .55f), .7f), 16.f + 172.f, 24.f);
     // Bigger text, written from the left like a chat box (scaled up, so created narrower).
     constexpr float kChatScale = 1.35f;
-    m_chatInput = TextInput::create(326.f / kChatScale, "Message...  (@Name to mention, /mute Name)", "chatFont.fnt");
+    m_chatInput = TextInput::create(326.f / kChatScale, "Write a message...  (@name to mention, /mute name)", "chatFont.fnt");
     m_chatInput->setScale(kChatScale);
     compat::alignLeft(m_chatInput);
     m_chatInput->hideBG();
     m_chatInput->setCommonFilter(compat::kChatFilter);
     m_chatInput->setMaxCharCount(static_cast<int>(session::kMaxChatLen));
-    add(m_chatInput, 16.f + 170.f, 26.f);
-    addButton(kit::button("Send", {72.f, 24.f}, kit::Style::Primary, this, menu_selector(NexMenu::onSendChat), 9.f), 404.f, 26.f);
+    add(m_chatInput, 16.f + 172.f, 24.f);
+    addButton(kit::button("Send", {72.f, 24.f}, kit::Style::Primary, this, menu_selector(NexMenu::onSendChat), 9.f), 406.f, 24.f);
 }
 
+// Messages as bubbles under the sender's name (newest at the bottom; a name is not repeated for
+// messages in a row from the same player).
 void NexMenu::buildChatLines() {
     auto* sm = SessionManager::get();
     for (auto* n : m_chatLines) {
@@ -767,20 +790,42 @@ void NexMenu::buildChatLines() {
     m_chatShown = sm->chatCount();
     auto keep = [this](CCNode* n) { m_chatLines.push_back(n); return n; };
     const auto& log = sm->chatLog();
-    constexpr std::size_t kLines = 9;
-    const std::size_t first = log.size() > kLines ? log.size() - kLines : 0;
-    float y = kContentTop - 14.f;
-    if (log.empty()) keep(addText("No messages yet - say hi!", 8.f, W / 2.f, kContentTop - 80.f, kit::kMuted, 0, {.5f, .5f}));
+    if (log.empty()) {
+        keep(addText("No messages yet - say hi!", 8.f, W / 2.f, kContentTop - 80.f, kit::kMuted, 0, {.5f, .5f}));
+        return;
+    }
+    constexpr float kTop = kContentTop - 8.f, kBottom = 44.f, kBubble = 15.f, kName = 10.f, kGap = 3.f;
+    // From the newest back: how many fit.
+    std::size_t first = log.size();
+    float used = 0.f;
+    while (first > 0) {
+        const bool named = first - 1 == 0 || log[first - 2].peer != log[first - 1].peer;
+        const float h = kBubble + kGap + (named ? kName : 0.f);
+        if (used + h > kTop - kBottom) break;
+        used += h;
+        --first;
+    }
+    float y = kTop;
     for (std::size_t i = first; i < log.size(); ++i) {
         const auto& line = log[i];
-        auto* who = addText(line.name + ":", 7.5f, 26.f, y, ui::peerColor(line.peer), 1);
-        keep(who);
-        const float x = 26.f + who->getContentSize().width + 5.f;
-        auto* text = addText(line.text, 7.5f, x, y, kit::kText);
-        keep(text);
-        const float room = 444.f - x;
-        if (text->getContentSize().width > room) text->setScale(room / text->getContentSize().width);
-        y -= 16.f;
+        const bool named = i == first || log[i - 1].peer != line.peer;
+        if (named) {
+            keep(addText(line.name, 6.8f, 30.f, y - 4.f, ui::peerColor(line.peer), 1));
+            y -= kName;
+        }
+        auto* text = kit::text(line.text, 7.5f, kit::kText);
+        float tw = text->getContentSize().width;
+        if (tw > 380.f) {
+            text->setScale(380.f / tw);
+            tw = 380.f;
+        }
+        const bool mention = line.text.find('@') != std::string::npos;
+        keep(add(kit::card({tw + 14.f, kBubble}, 7.f, kit::rgba(mention ? kit::kViolet : ccColor3B{40, 44, 84}, mention ? .35f : .9f),
+                           kit::rgba(kit::kViolet, mention ? .9f : .35f), .6f),
+                 28.f + (tw + 14.f) / 2.f, y - kBubble / 2.f));
+        text->setAnchorPoint({0.f, .5f});
+        keep(add(text, 35.f, y - kBubble / 2.f));
+        y -= kBubble + kGap;
     }
 }
 
@@ -788,54 +833,76 @@ void NexMenu::buildChatLines() {
 void NexMenu::buildHistory() {
     auto* sm = SessionManager::get();
     if (!sm->inSession()) {
-        addText("No room yet", 12.f, W / 2.f, 140.f, kit::kText, 1, {.5f, .5f});
-        addText("Who placed, deleted and edited what shows up here.", 8.f, W / 2.f, 122.f, kit::kMuted, 0, {.5f, .5f});
+        buildEmptyRoomState("history", "History", "Who placed, deleted and edited what, and the host's restore points.");
         if (kCollabFeatures && !sm->timeline().empty()) {  // the last session can still be replayed
-            addButton(kit::button("Last session's timelapse", {150.f, 24.f}, kit::Style::Secondary, this, menu_selector(NexMenu::onTimelapse), 8.f),
-                      W / 2.f, 88.f);
+            addButton(kit::button("Last session's timelapse", {150.f, 22.f}, kit::Style::Secondary, this, menu_selector(NexMenu::onTimelapse), 8.f),
+                      W / 2.f, 40.f);
         }
         return;
     }
     const bool host = sm->role() == Role::Host;
-    const float listW = host ? 290.f : 428.f;
+    const float listW = host ? 272.f : 428.f;
     const float listX = 16.f + listW / 2.f;
-    add(kit::card({listW, 176.f}, 10.f, kit::rgba(30, 34, 66, .85f), kit::rgba(kit::kViolet, .3f), .8f), listX, kContentTop - 92.f);
-    addText("HISTORY", 7.f, 26.f, kContentTop - 12.f, kit::kMuted, 1);
-    if (kCollabFeatures) addButton(kit::button("Timelapse", {62.f, 15.f}, kit::Style::Ghost, this, menu_selector(NexMenu::onTimelapse), 6.5f),
-              16.f + listW - 40.f, kContentTop - 12.f);
+    add(kit::card({listW, 194.f}, 12.f, kit::rgba(30, 34, 66, .85f), kit::rgba(kit::kViolet, .3f), .8f), listX, kContentTop - 97.f);
+    addText("WHO DID WHAT", 6.5f, 30.f, kContentTop - 12.f, kit::kMuted, 1);
+    if (kCollabFeatures && !host) {
+        addButton(kit::button("Session timelapse", {96.f, 15.f}, kit::Style::Ghost, this, menu_selector(NexMenu::onTimelapse), 6.5f),
+                  16.f + listW - 56.f, kContentTop - 12.f);
+    }
     const auto& log = sm->history();
-    if (log.empty()) addText("Nothing changed yet", 8.f, listX, kContentTop - 92.f, kit::kMuted, 0, {.5f, .5f});
+    if (log.empty()) addText("Nothing changed yet", 8.f, listX, kContentTop - 97.f, kit::kMuted, 0, {.5f, .5f});
     constexpr std::size_t kLines = 10;
     const std::size_t first = log.size() > kLines ? log.size() - kLines : 0;
-    float y = kContentTop - 28.f;
-    for (std::size_t i = log.size(); i-- > first; y -= 15.f) {  // newest on top
+    float y = kContentTop - 30.f;
+    for (std::size_t i = log.size(); i-- > first; y -= 16.5f) {  // newest on top
         const auto& line = log[i];
-        addText(line.time, 6.5f, 26.f, y, kit::kMuted);
-        auto* who = addText(line.name, 7.f, 56.f, y, ui::peerColor(line.peer), 1);
+        addText(line.time, 6.3f, 30.f, y, kit::kMuted);
+        auto* dot = CCDrawNode::create();
+        kit::fillCircle(dot, {0.f, 0.f}, 2.6f, kit::rgba(ui::peerColor(line.peer), 1.f));
+        add(dot, 62.f, y);
+        auto* who = addText(line.name, 7.f, 69.f, y, ui::peerColor(line.peer), 1);
         if (who->getContentSize().width > 80.f) who->setScale(80.f / who->getContentSize().width);
         const float whoW = std::min(who->getContentSize().width * who->getScale(), 80.f);
-        auto* what = addText(line.text, 7.f, 56.f + whoW + 6.f, y, kit::kText);
-        const float room = listW - 60.f - whoW;
+        auto* what = addText(line.text, 7.f, 69.f + whoW + 5.f, y, kit::kText);
+        const float room = listW - 70.f - whoW;
         if (what->getContentSize().width > room) what->setScale(room / what->getContentSize().width);
     }
     if (!host) return;
     // Restore points: copies of the room every 5 minutes; "Open" makes one a level in My Levels.
-    const float rx = 16.f + listW + 8.f + 65.f;
-    add(kit::card({130.f, 176.f}, 10.f, kit::rgba(30, 34, 66, .85f), kit::rgba(kit::kViolet, .3f), .8f), rx, kContentTop - 92.f);
-    addText("RESTORE POINTS", 7.f, rx, kContentTop - 12.f, kit::kMuted, 1, {.5f, .5f});
+    const float rw = 148.f, rx = W - 16.f - rw / 2.f;
+    add(kit::card({rw, 194.f}, 12.f, kit::rgba(30, 34, 66, .85f), kit::rgba(kit::kViolet, .3f), .8f), rx, kContentTop - 97.f);
+    addText("RESTORE POINTS", 6.5f, rx - rw / 2.f + 12.f, kContentTop - 12.f, kit::kMuted, 1);
     m_restorePoints = sm->restorePoints();
     if (m_restorePoints.empty()) {
-        addText("Every 5 minutes", 7.f, rx, kContentTop - 86.f, kit::kMuted, 0, {.5f, .5f});
-        addText("while you host", 7.f, rx, kContentTop - 98.f, kit::kMuted, 0, {.5f, .5f});
+        addText("Every 5 minutes", 7.f, rx, kContentTop - 80.f, kit::kMuted, 0, {.5f, .5f});
+        addText("while you host", 7.f, rx, kContentTop - 92.f, kit::kMuted, 0, {.5f, .5f});
     }
-    float ry = kContentTop - 32.f;
-    for (std::size_t i = 0; i < m_restorePoints.size() && i < 7; ++i, ry -= 21.f) {
-        addText(m_restorePoints[i].label, 7.f, rx - 58.f, ry, kit::kText);
-        auto* b = kit::button("Open", {36.f, 15.f}, kit::Style::Secondary, this, menu_selector(NexMenu::onOpenRestore), 6.5f);
+    float ry = kContentTop - 36.f;
+    for (std::size_t i = 0; i < m_restorePoints.size() && i < 5; ++i, ry -= 27.f) {
+        add(kit::card({rw - 16.f, 23.f}, 7.f, kit::rgba(40, 44, 84, .9f), kit::rgba(kit::kViolet, .3f), .5f), rx, ry);
+        auto* l = addText(m_restorePoints[i].label, 7.f, rx - rw / 2.f + 14.f, ry, kit::kText, 1);
+        if (l->getContentSize().width > 80.f) l->setScale(80.f / l->getContentSize().width);
+        auto* b = kit::button("Open", {38.f, 16.f}, kit::Style::Secondary, this, menu_selector(NexMenu::onOpenRestore), 7.f);
         b->setTag(static_cast<int>(i));
-        addButton(b, rx + 40.f, ry);
+        addButton(b, rx + rw / 2.f - 30.f, ry);
     }
-    addText("Restore points open as a new level in My Levels", 6.f, W / 2.f, 12.f, kit::kMuted, 0, {.5f, .5f});
+    if (kCollabFeatures) {
+        addButton(kit::button("Session timelapse", {rw - 20.f, 18.f}, kit::Style::Secondary, this, menu_selector(NexMenu::onTimelapse), 7.5f), rx, 24.f);
+    }
+}
+
+void NexMenu::buildEmptyRoomState(const char* icon, const char* title, const char* text) {
+    add(kit::card({428.f, 150.f}, 14.f, kit::rgba(30, 34, 66, .6f), kit::rgba(kit::kViolet, .25f), .6f), W / 2.f, kContentTop - 86.f);
+    auto* circle = CCDrawNode::create();
+    kit::fillCircle(circle, {0.f, 0.f}, 18.f, kit::rgba(kit::kViolet, .8f));
+    kit::fillCircle(circle, {0.f, 0.f}, 16.8f, kit::rgba(28, 26, 60, 1.f));
+    add(circle, W / 2.f, kContentTop - 40.f);
+    if (auto* ic = kit::icon(icon, 16.f, kit::kViolet)) add(ic, W / 2.f, kContentTop - 40.f);
+    addText(std::string(title) + " - no room yet", 11.f, W / 2.f, kContentTop - 74.f, kit::kText, 1, {.5f, .5f});
+    addText(text, 7.f, W / 2.f, kContentTop - 90.f, kit::kMuted, 0, {.5f, .5f});
+    if (m_fromEditor) {
+        addButton(kit::button("Host room", {120.f, 22.f}, kit::Style::Primary, this, menu_selector(NexMenu::onHost), 9.f), W / 2.f, kContentTop - 120.f);
+    }
 }
 
 void NexMenu::onBans(CCObject*) { showBanList(); }
@@ -941,6 +1008,19 @@ void NexMenu::onJoinPublic(CCObject* sender) {
 void NexMenu::onRefreshRooms(CCObject*) {
     SessionManager::get()->refreshPublicRooms();
     buildTab();
+}
+
+void NexMenu::onSetVisibility(CCObject* sender) {
+    using V = SessionManager::Visibility;
+    const auto v = static_cast<V>(static_cast<CCNode*>(sender)->getTag());
+    auto* sm = SessionManager::get();
+    if (sm->visibility() == v) return;
+    sm->setVisibility(v);
+    notify(v == V::Public    ? "Public room - anyone can join it from the main menu"
+           : v == V::Private ? "Private room - listed, players ask you to join"
+                             : "Hidden room - only people with the code can join",
+           NotificationIcon::Info);
+    m_structure.clear();  // rebuilt by the next refresh (not inside this button's own click)
 }
 
 void NexMenu::onTogglePublic(CCObject*) {
