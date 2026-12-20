@@ -7,7 +7,7 @@
 #include "toast.hpp"
 
 #include <Geode/utils/web.hpp>
-#include <argon/argon.hpp>
+#include <argon.hpp>
 
 #include <algorithm>
 #include <chrono>
@@ -197,7 +197,8 @@ void autoLogin() {
     auto* am = GJAccountManager::sharedState();
     const std::string name = am ? std::string(am->m_username) : "";
     const int userId = GameManager::sharedState()->m_playerUserID.value();
-    keep(geode::async::spawn(argon::startAuth(argon::getGameAccountData()), [account, userId, name](Result<std::string> res) {
+    argon::overrideAccount(argon::getGameAccountData());  // read here, on the main thread
+    keep(geode::async::spawn(argon::startAuth(), [account, userId, name](Result<std::string> res) {
         if (res.isErr()) {
             log::warn("NexLevel community: GD account check failed: {}", res.unwrapErr());
             g_state = State::Failed;

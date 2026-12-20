@@ -76,6 +76,15 @@ setup_geode_mod(${PROJECT_NAME})
 
 target_link_libraries(${PROJECT_NAME} nexlevel_core)
 
-# Argon: checks the player's GD account for the community server (automatic login).
-CPMAddPackage("gh:GlobedGD/argon@1.4.1")
-target_link_libraries(${PROJECT_NAME} argon)
+# Argon (MIT, Globed team): checks the player's GD account for the community server (automatic
+# login). For GD 2.2091 Argon is published as a separate mod; it is compiled into NexLevel instead,
+# so players don't have to install anything else.
+CPMAddPackage(NAME argon_src GITHUB_REPOSITORY GlobedGD/argon GIT_TAG v2.0.0-beta.1 DOWNLOAD_ONLY YES)
+CPMAddPackage(NAME glaze GITHUB_REPOSITORY stephenberry/glaze GIT_TAG v8.0.0)
+file(GLOB ARGON_SOURCES ${argon_src_SOURCE_DIR}/src/*.cpp)
+set(ARGON_C_SOURCES ${argon_src_SOURCE_DIR}/src/external/monocypher.c)
+set_source_files_properties(${ARGON_C_SOURCES} PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
+target_sources(${PROJECT_NAME} PRIVATE ${ARGON_SOURCES} ${ARGON_C_SOURCES})
+target_include_directories(${PROJECT_NAME} PRIVATE ${argon_src_SOURCE_DIR}/include ${argon_src_SOURCE_DIR}/src)
+target_compile_definitions(${PROJECT_NAME} PRIVATE argon_EXPORTS)
+target_link_libraries(${PROJECT_NAME} glaze::glaze)

@@ -22,6 +22,7 @@ import struct
 import threading
 import time
 import unicodedata
+import urllib.error
 import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -140,19 +141,27 @@ class WordFilter:
         return any(w in joined for w in self.words)
 
 
-def argon_check(account_id: int, user_id: int, username: str, token: str) -> bool:
-    """Argon strong check: the token is valid for this account and the username matches."""
-    query = urllib.parse.urlencode({"account_id": account_id, "user_id": user_id, "username": username, "authtoken": token})
-    req = urllib.request.Request(f"https://argon.globed.dev/v1/validation/check_strong?{query}",
-                                 headers={"User-Agent": "NexLevel-community/1"})
+def argon_check(account_id: int, user_id: int, username: str, token: str):
+    """Argon v2 (GD 2.2091): the token is valid and belongs to this account (the token's own account
+    data is the truth, not what the client says)."""
+    req = urllib.request.Request("https://argon.globed.dev/v2/token/validate", method="POST",
+                                 data=json.dumps({"token": token}).encode(),
+                                 headers={"User-Agent": "NexLevel-community/1", "Content-Type": "application/json"})
     try:
         with urllib.request.urlopen(req, timeout=8) as resp:
             if resp.status != 200:
                 return False
             data = json.loads(resp.read().decode())
+    except urllib.error.HTTPError as e:
+        if e.code in (400, 401, 403):
+            return False
+        raise ApiError(503, "Could not reach the account check, try again")
     except Exception:
         raise ApiError(503, "Could not reach the account check, try again")
-    return bool(data.get("valid"))
+    acc = data.get("account_data") or {}
+    if not data.get("valid") or int(acc.get("account_id", -1)) != account_id:
+        return False
+    return acc  # the real user ID and username, from the token
 
 
 # ---------------------------------------------------------------- the service
@@ -231,8 +240,12 @@ class Community:
         if account_id <= 0:
             raise ApiError(400, "Log in to your Geometry Dash account first")
         self.limit(account_id, "auth")
-        if not self.verify(account_id, user_id, username, token):
+        checked = self.verify(account_id, user_id, username, token)
+        if not checked:
             raise ApiError(401, "Your Geometry Dash account could not be verified")
+        if isinstance(checked, dict):  # trust the token's data over the client's
+            username = str(checked.get("username") or username)[:20]
+            user_id = int(checked.get("user_id") or user_id)
         acc = self.account(account_id)
         if acc and acc["banned"]:
             raise ApiError(403, "This account is banned from the NexLevel community")
