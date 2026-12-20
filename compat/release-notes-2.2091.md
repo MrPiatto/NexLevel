@@ -1,8 +1,17 @@
-# NexLevel v1.1.4 for Geometry Dash 2.2091
+# NexLevel 2.0 - Community Update (Geometry Dash 2.2091)
 
-- **Fixed duplicated objects:** when another player changed an object, the old copy could stay visible next to the new one. Leftover copies are now cleaned up and never sent to the room.
+- **Community tabs** in the main-menu NexLevel menu: **Recruit** (find decorators, layout builders, playtesters), **Forum**, **Showcase** (your levels, likes) and **Profile**.
+- **Automatic login** with your GD account, checked with Argon. Nothing to sign up for.
+- **Real pictures of the levels**, taken in the editor.
+- **Notifications** for requests that match your skills, replies, applications and server notices.
+- **Support NexLevel** button (optional).
+- **Fixed duplicated objects:** leftover copies are cleaned up and never sent to the room.
 
-Rooms work with players on v1.0.9 to v1.1.3.
+Rooms work with players on v1.0.9 to v1.1.4.
+
+## v1.1.4
+
+- **Fixed duplicated objects:** when another player changed an object, the old copy could stay visible next to the new one.
 
 ## v1.1.3
 

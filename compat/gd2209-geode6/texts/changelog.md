@@ -1,5 +1,17 @@
-# v1.1.4
+# v2.0.0 - Community Update
+- **NexLevel community**, in the NexLevel menu of the main menu (new tabs **Rooms, Recruit, Forum, Showcase, Profile, Settings**):
+  - **Recruit:** looking for a decorator, a layout builder or playtesters? Post a request; players who are good at it get a notification. Apply to other people's requests, see who applied to yours.
+  - **Forum:** Help, Feedback, Showoff and Off-topic, with replies and search.
+  - **Showcase:** post your levels (ID, difficulty, credits, "Made with NexLevel"), like the others', open them in GD.
+  - **Profile:** linked to your GD account, with a frame, what you're looking for, what you're good at and your stats (rooms hosted, objects placed, collabs).
+- **Automatic login with your GD account** (checked with Argon): nothing to sign up for, no password.
+- **Real level pictures:** NexLevel takes a small picture of your level in the editor (when you pause), used in Recruit, Showcase and your profile.
+- **Notifications:** new requests that match your skills, replies, applications, and notices from Forg3 Studios (for example before a server restart).
+- **Support NexLevel:** a "Buy us a coffee" button that explains what it pays for. Totally optional.
+- A short tour the first time, and a **?** on every community tab.
 - **Fixed duplicated objects (for real this time):** when another player changed an object, the old copy could stay visible on your screen next to the new one. NexLevel now always takes the old copy off the screen, and cleans up any leftover copy it finds instead of sending it to the room.
+- Smaller download.
+- Rooms still work with players on v1.0.9 to v1.1.4 (they don't see the community tabs).
 
 # v1.1.3
 - **Start positions are no longer deleted.** The host's own start positions were lost when the level was saved from the room (host outside the editor, opening the editor again, closing the room). They stay personal unless "Share start positions" is on.

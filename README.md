@@ -9,7 +9,7 @@
 **Real-time collaborative level editing for Geometry Dash.**
 Build the same level with your friends, at the same time, from anywhere.
 
-![Version](https://img.shields.io/badge/version-1.1.4-ff5078)
+![Version](https://img.shields.io/badge/version-2.0.0-ff5078)
 ![Geometry Dash 2.2091](https://img.shields.io/badge/Geometry%20Dash-2.2091-6c5ce7)
 ![Geode v6](https://img.shields.io/badge/Geode-v6-14c8b4)
 ![Windows](https://img.shields.io/badge/platform-Windows-0078d4)
@@ -20,11 +20,20 @@ by **Forg3 Studios**
 
 <img src=".github/media/preview.gif" width="300" alt="NexLevel v1.0.8: object locks">
 
-> **Status:** v1.1.4. If something doesn't work, please [open an issue](../../issues).
+> **Status:** v2.0.0 - Community Update. If something doesn't work, please [open an issue](../../issues).
 
 ---
 
-## 🆕 New in v1.0.8 (GD 2.2091)
+## 🆕 New in v2.0 - Community Update
+
+- **🤝 Recruit:** find decorators, layout builders and playtesters for your level, or apply to someone else's.
+- **💬 Forum:** help, feedback, showoff and off-topic.
+- **🏆 Showcase:** post your levels and like the others'.
+- **🪪 Profiles** linked to your GD account (automatic login with Argon, no password), with skills, "looking for" and stats.
+- **🖼️ Real level pictures**, taken in the editor.
+- **🔔 Notifications** for matching requests, replies, applications and server notices.
+
+## New in v1.0.8 (GD 2.2091)
 
 - **🖱️ Live mouse pointers:** see where everyone's mouse is, with their name.
 - **✏️ "Editing" outlines:** the objects someone has selected are outlined in their colour.
@@ -115,6 +124,10 @@ supported (its last version is v1.0.9).
 **Is it on the Geode mod list?**
 No, NexLevel is only on GitHub: get it from [Releases](../../releases). Once installed, it tells you
 when an update is out and installs it with one click.
+
+**Do I need an account for the community?**
+No. NexLevel uses the GD account you're logged in with, checked by [Argon](https://github.com/GlobedGD/argon).
+Without a GD account you can read Recruit, Forum and Showcase, but not post.
 
 **Mac, Android, iOS?**
 Not yet. NexLevel is Windows only for now.

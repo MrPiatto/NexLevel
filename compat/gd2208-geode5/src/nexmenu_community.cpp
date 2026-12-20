@@ -207,7 +207,7 @@ CCTexture2D* picture(std::int64_t id) {
                 image->release();
             });
         }));
-    while (g_pictureTasks.size() > 40) g_pictureTasks.pop_front();
+    while (g_pictureTasks.size() > 200) g_pictureTasks.pop_front();
     return nullptr;
 }
 

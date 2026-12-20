@@ -165,6 +165,7 @@ void NexMenu::buildTab() {
     // Keep what the player typed across rebuilds.
     std::string typedCode = m_codeInput ? std::string(m_codeInput->getString()) : Mod::get()->getSavedValue<std::string>("last-code", "");
     std::string typedChat = m_chatInput ? std::string(m_chatInput->getString()) : std::string();
+    std::string typedSearch = m_searchInput ? std::string(m_searchInput->getString()) : m_forumQuery;  // kept while lists reload
     for (auto* n : m_dynamic) n->removeFromParent();
     m_dynamic.clear();
     m_codeInput = m_relayInput = m_chatInput = m_roomNameInput = m_searchInput = nullptr;
@@ -246,6 +247,7 @@ void NexMenu::buildTab() {
     }
     if (m_codeInput) m_codeInput->setString(typedCode);
     if (m_chatInput) m_chatInput->setString(typedChat);
+    if (m_searchInput) m_searchInput->setString(typedSearch);
     SessionManager::get()->setChatOpen(m_tab == Tab::Chat);
     updateLive();
 }

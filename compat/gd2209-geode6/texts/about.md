@@ -32,8 +32,12 @@ Tabs: **Room** (code, players, objects, uptime), **Players** (ping, profiles, Go
 - Dropped connections reconnect on their own, without losing work.
 - Autosave into the host's level while the room changes. Only the host keeps the level: players can't save someone else's room.
 
+## Community (main menu)
+Tap the NexLevel logo in the main menu: **Recruit** (find decorators, layout builders, playtesters), **Forum**, **Showcase** (your levels) and **Profile**. You're logged in automatically with your GD account; without one you can read but not post.
+
 ## Privacy and online connections
-NexLevel does **not** collect, upload or sell any data, and has no analytics.
+NexLevel does **not** sell any data and has no analytics.
+- **Community server (Forg3 Studios):** to log you in, NexLevel asks Argon (argon.globed.dev, by the Globed team) to confirm your GD account; your GD password is never sent anywhere. The community server then keeps your GD account ID, username, what you write (profile, requests, posts, replies), your likes, the pictures of the levels you post (taken in your editor when you pause; they stay on your PC until you post) and simple stats (rooms hosted, rooms joined, objects placed in rooms). Everything you post is public in the mod. IPs are not logged. Reports and moderation are handled by Forg3 Studios.
 - **Who sees what:** the people in your room see your GD username, your GD account ID (for the profile button), where you are looking in the editor, your mouse pointer and selection over the level, your playtest icon and your chat messages. Nothing is shared outside your room.
 - **Relay servers:** to work on any network (including mobile data), rooms go through a Forg3 Studios relay server (official list, or your own one set in the settings). The relay only forwards **encrypted** data: it cannot read levels, names or chat. Like any server, it sees your IP address to connect you; IPs are used only in memory for anti-abuse limits and are never logged or stored; the relay log has connection counts only.
 - **Direct connections:** without a relay, players connect to the host directly (UPnP or same Wi-Fi), so the host's and players' IPs are visible to each other's computers, as in any online game. Your IP is hidden in the menu until you tap Show.

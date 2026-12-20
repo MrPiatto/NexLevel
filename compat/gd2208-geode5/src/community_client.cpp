@@ -38,7 +38,7 @@ std::int64_t unixNow() {
 
 void keep(arc::TaskHandle<void> task) {
     g_tasks.push_back(std::move(task));
-    while (g_tasks.size() > 64) g_tasks.pop_front();
+    while (g_tasks.size() > 256) g_tasks.pop_front();  // dropping a handle cancels its request: keep plenty
 }
 
 int gdAccount() {
