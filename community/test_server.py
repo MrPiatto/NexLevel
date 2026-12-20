@@ -1,0 +1,195 @@
+import json
+import threading
+import time
+import unittest
+import urllib.request
+
+import server
+from server import Community, make_handler
+
+
+def fake_verify(account_id, user_id, username, token):
+    return token == f"ok-{account_id}"
+
+
+class Client:
+    def __init__(self, svc):
+        self.svc = svc
+        self.session = None
+
+    def call(self, method, path, body=None, token=None):
+        headers = {}
+        if token or self.session:
+            headers["Authorization"] = "Bearer " + (token or self.session)
+        raw = json.dumps(body).encode() if body is not None else b""
+        return self.svc.handle(method, path, headers, raw)
+
+    def login(self, account_id, name):
+        status, data = self.call("POST", "/v1/auth", {"account_id": account_id, "user_id": account_id + 1000,
+                                                      "username": name, "argon_token": f"ok-{account_id}"})
+        assert status == 200, data
+        self.session = data["session"]
+        return data
+
+
+class CommunityTest(unittest.TestCase):
+    def setUp(self):
+        self.svc = Community(":memory:", admins=[1], words=["badword"], verify=fake_verify)
+        self.dev, self.a, self.b = Client(self.svc), Client(self.svc), Client(self.svc)
+        self.dev.login(1, "MrPiatto")
+        self.a.login(2, "Ktusy")
+        self.b.login(3, "spotyguys")
+
+    def test_auth(self):
+        c = Client(self.svc)
+        status, data = c.call("POST", "/v1/auth", {"account_id": 9, "user_id": 1, "username": "x", "argon_token": "nope"})
+        self.assertEqual(status, 401)
+        status, _ = c.call("GET", "/v1/me")
+        self.assertEqual(status, 401)
+        status, _ = c.call("GET", "/v1/me", token="made-up")
+        self.assertEqual(status, 401)
+        status, data = c.call("POST", "/v1/auth", {"account_id": 0, "user_id": 1, "username": "x", "argon_token": "ok-0"})
+        self.assertEqual(status, 400)
+
+    def test_dev_badge(self):
+        _, me = self.dev.call("GET", "/v1/me")
+        self.assertEqual(me["badges"], ["dev"])
+        _, other = self.a.call("GET", "/v1/profile/2")
+        self.assertEqual(other["badges"], [])
+
+    def test_profile_update_and_validation(self):
+        status, p = self.a.call("PUT", "/v1/me", {"about": "Deco main", "looking_for": "building",
+                                                   "skills": {"deco": 5, "layout": 2}, "frame": "neon"})
+        self.assertEqual(status, 200, p)
+        self.assertEqual(p["skills"], {"deco": 5, "layout": 2})
+        self.assertEqual(self.a.call("PUT", "/v1/me", {"frame": "gold"})[0], 403)  # paid frame: not yet
+        self.assertEqual(self.a.call("PUT", "/v1/me", {"skills": {"deco": 9}})[0], 400)
+        self.assertEqual(self.a.call("PUT", "/v1/me", {"looking_for": "money"})[0], 400)
+        self.assertEqual(self.a.call("PUT", "/v1/me", {"about": "b a d w o r d"})[0], 400)
+        self.assertEqual(self.a.call("PUT", "/v1/me", {"about": "x" * 301})[0], 400)
+
+    def test_recruit_notifies_matching_players(self):
+        self.b.call("PUT", "/v1/me", {"skills": {"deco": 4}})
+        self.dev.call("PUT", "/v1/me", {"skills": {"layout": 5}})
+        status, r = self.a.call("POST", "/v1/recruit", {"level_name": "Neon Abyss", "info": "Extreme Demon",
+                                                         "roles": ["decorator"], "description": "Need deco 60-85%"})
+        self.assertEqual(status, 200, r)
+        _, nb = self.b.call("GET", "/v1/notifications")
+        self.assertEqual(nb["unread"], 1)
+        self.assertIn("matches your skill: deco", nb["notifications"][0]["text"])
+        _, nd = self.dev.call("GET", "/v1/notifications")
+        self.assertEqual(nd["unread"], 0)  # layout is not what was asked
+        # notifications off: nothing
+        self.b.call("PUT", "/v1/me", {"notify": {"requests": False}})
+        self.a.call("POST", "/v1/recruit", {"level_name": "Other", "roles": ["decorator"], "description": "x"})
+        self.assertEqual(self.b.call("GET", "/v1/notifications")[1]["unread"], 1)
+
+    def test_recruit_apply_flow(self):
+        _, r = self.a.call("POST", "/v1/recruit", {"level_name": "Sky", "roles": ["layout", "playtester"], "description": "d"})
+        rid = r["id"]
+        self.assertEqual(self.a.call("POST", f"/v1/recruit/{rid}/apply", {})[0], 400)  # own request
+        self.assertEqual(self.b.call("POST", f"/v1/recruit/{rid}/apply", {"message": "me!"})[0], 200)
+        self.assertEqual(self.b.call("POST", f"/v1/recruit/{rid}/apply", {})[0], 409)
+        _, apps = self.a.call("GET", f"/v1/recruit/{rid}/applications")
+        self.assertEqual(apps["applications"][0]["username"], "spotyguys")
+        self.assertEqual(self.b.call("GET", f"/v1/recruit/{rid}/applications")[0], 404)  # not the author
+        _, na = self.a.call("GET", "/v1/notifications")
+        self.assertIn("spotyguys applied", na["notifications"][0]["text"])
+        _, lst = self.b.call("GET", "/v1/recruit?role=layout")
+        self.assertEqual(lst["requests"][0]["applied"], 1)
+        self.assertEqual(self.b.call("GET", "/v1/recruit?role=decorator")[1]["requests"], [])
+        self.a.call("POST", f"/v1/recruit/{rid}/close")
+        self.assertEqual(self.b.call("GET", "/v1/recruit")[1]["requests"], [])
+        self.assertEqual(self.a.call("POST", "/v1/recruit", {"level_name": "x", "roles": ["boss"], "description": "d"})[0], 400)
+
+    def test_recruit_expires_after_14_days(self):
+        _, r = self.a.call("POST", "/v1/recruit", {"level_name": "Old", "roles": ["layout"], "description": "d"})
+        self.svc.run("UPDATE recruit SET created=? WHERE id=?", int(time.time()) - 15 * 86400, r["id"])
+        self.assertEqual(self.b.call("GET", "/v1/recruit")[1]["requests"], [])
+        self.assertEqual(self.b.call("POST", f"/v1/recruit/{r['id']}/apply", {})[0], 404)
+
+    def test_showcase_and_likes(self):
+        _, s = self.a.call("POST", "/v1/showcase", {"level_name": "BloodLimit", "level_id": 128403551, "difficulty": "Hard",
+                                                     "credits": "MrPiatto + spotyguys", "made_with_nexlevel": True})
+        self.assertEqual(self.b.call("POST", f"/v1/showcase/{s['id']}/like")[1]["likes"], 1)
+        self.assertEqual(self.b.call("POST", f"/v1/showcase/{s['id']}/like")[1]["likes"], 1)  # once per account
+        self.assertEqual(self.dev.call("POST", f"/v1/showcase/{s['id']}/like")[1]["likes"], 2)
+        self.assertEqual(self.b.call("DELETE", f"/v1/showcase/{s['id']}/like")[1]["likes"], 1)
+        _, lst = self.b.call("GET", "/v1/showcase?filter=nexlevel")
+        self.assertEqual(lst["works"][0]["likes"], 1)
+        self.assertEqual(self.a.call("POST", "/v1/showcase", {"level_name": "x", "level_id": -4})[0], 400)
+        _, prof = self.b.call("GET", "/v1/profile/2")
+        self.assertEqual(prof["works"][0]["level_name"], "BloodLimit")
+
+    def test_forum(self):
+        status, p = self.a.call("POST", "/v1/forum", {"category": "help", "title": "Glow?", "body": "How do I glow"})
+        self.assertEqual(status, 200)
+        self.b.call("POST", f"/v1/forum/{p['id']}/reply", {"body": "Use additive blending"})
+        _, t = self.b.call("GET", f"/v1/forum/{p['id']}")
+        self.assertEqual(len(t["replies"]), 1)
+        self.assertEqual(t["post"]["replies"], 1)
+        self.assertIn("replied", self.a.call("GET", "/v1/notifications")[1]["notifications"][0]["text"])
+        self.assertEqual(self.b.call("GET", "/v1/forum?q=glow")[1]["posts"][0]["id"], p["id"])
+        self.assertEqual(self.b.call("GET", "/v1/forum?category=feedback")[1]["posts"], [])
+        self.assertEqual(self.a.call("POST", "/v1/forum", {"category": "spam", "title": "x", "body": "y"})[0], 400)
+        self.assertEqual(self.a.call("POST", "/v1/forum", {"category": "help", "title": "B4DW0RD", "body": "y"})[0], 400)
+        # pinned first
+        _, p2 = self.dev.call("POST", "/v1/forum", {"category": "feedback", "title": "v1.1.4 out", "body": "fixed"})
+        self.assertEqual(self.a.call("POST", "/v1/admin/pin", {"target": p["id"]})[0], 403)
+        self.dev.call("POST", "/v1/admin/pin", {"target": p["id"]})
+        self.assertEqual(self.b.call("GET", "/v1/forum")[1]["posts"][0]["id"], p["id"])
+
+    def test_rate_limit(self):
+        codes = [self.a.call("POST", "/v1/forum", {"category": "help", "title": f"t{i}", "body": "b"})[0] for i in range(7)]
+        self.assertEqual(codes[:5], [200] * 5)
+        self.assertEqual(codes[5], 429)
+
+    def test_reports_and_moderation(self):
+        _, p = self.b.call("POST", "/v1/forum", {"category": "offtopic", "title": "spam", "body": "buy stuff"})
+        self.assertEqual(self.a.call("POST", "/v1/report", {"kind": "post", "target": p["id"], "reason": "spam"})[0], 200)
+        self.assertEqual(self.a.call("GET", "/v1/admin/reports")[0], 403)
+        _, reps = self.dev.call("GET", "/v1/admin/reports")
+        self.assertEqual(reps["reports"][0]["target"], p["id"])
+        self.dev.call("POST", "/v1/admin/hide", {"kind": "post", "target": p["id"]})
+        self.assertEqual(self.a.call("GET", "/v1/forum")[1]["posts"], [])
+        self.assertEqual(self.dev.call("GET", "/v1/admin/reports")[1]["reports"], [])
+
+    def test_ban(self):
+        self.b.call("POST", "/v1/forum", {"category": "help", "title": "hi", "body": "x"})
+        self.assertEqual(self.dev.call("POST", "/v1/admin/ban", {"account_id": 1})[0], 400)  # not the admin
+        self.dev.call("POST", "/v1/admin/ban", {"account_id": 3})
+        self.assertEqual(self.b.call("GET", "/v1/me")[0], 401)  # session gone
+        self.assertEqual(self.a.call("GET", "/v1/forum")[1]["posts"], [])  # content hidden
+        c = Client(self.svc)
+        status, _ = c.call("POST", "/v1/auth", {"account_id": 3, "user_id": 1, "username": "s", "argon_token": "ok-3"})
+        self.assertEqual(status, 403)
+        self.assertEqual(self.a.call("GET", "/v1/profile/3")[0], 404)
+
+    def test_bad_input_never_crashes(self):
+        for method, path, raw in [("POST", "/v1/forum", b"{not json"), ("POST", "/v1/forum", b"[1,2]"),
+                                  ("POST", "/v1/report", json.dumps({"kind": "post", "target": "x"}).encode()),
+                                  ("GET", "/v1/nope", b""), ("GET", "/v1/profile/abc", b"")]:
+            status, data = self.svc.handle(method, path, {"Authorization": "Bearer " + self.a.session}, raw)
+            self.assertIn(status, (400, 404), (path, data))
+
+    def test_http_server(self):
+        from http.server import ThreadingHTTPServer
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(self.svc))
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        port = httpd.server_address[1]
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/v1/health") as r:
+                self.assertEqual(json.loads(r.read()), {"ok": True})
+            req = urllib.request.Request(f"http://127.0.0.1:{port}/v1/me", headers={"Authorization": "Bearer " + self.a.session})
+            with urllib.request.urlopen(req) as r:
+                self.assertEqual(json.loads(r.read())["username"], "Ktusy")
+            big = urllib.request.Request(f"http://127.0.0.1:{port}/v1/forum", data=b"x" * 20000, method="POST")
+            with self.assertRaises(urllib.error.HTTPError) as e:
+                urllib.request.urlopen(big)
+            self.assertEqual(e.exception.code, 413)
+        finally:
+            httpd.shutdown()
+
+
+if __name__ == "__main__":
+    unittest.main()

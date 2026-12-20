@@ -1,0 +1,60 @@
+# NexLevel community server
+
+Profiles, Recruit, Showcase, Forum, notifications and reports for the NexLevel menu.
+Python 3.10+ standard library only, one SQLite file. Runs next to the relay.
+
+## Accounts
+
+Players log in with their Geometry Dash account. The mod gets a token from Argon
+(`argon.globed.dev`, the account check Globed uses); this server checks it once with
+Argon's strong check (account, user id and username must match) and hands out its own
+session token (30 days). Accounts in `NEXLEVEL_ADMINS` are admins and get the developer
+star (`"badges": ["dev"]`).
+
+## API (JSON)
+
+| Method | Path | Login | What |
+|---|---|---|---|
+| POST | /v1/auth | - | `{account_id, user_id, username, argon_token}` -> `{session, profile}` |
+| GET / PUT | /v1/me | yes | own profile / update about, looking_for, skills (0-5), frame (free ones), notify |
+| GET | /v1/profile/{account} | - | public profile |
+| GET / POST | /v1/recruit | POST | open requests (`?role=decorator\|layout\|playtester`), new request |
+| POST | /v1/recruit/{id}/apply, /close | yes | apply / close own |
+| GET | /v1/recruit/{id}/applications | author | who applied |
+| GET / POST | /v1/showcase | POST | `?sort=top`, `?filter=nexlevel` / add work |
+| POST / DELETE | /v1/showcase/{id}/like | yes | like / unlike |
+| GET / POST | /v1/forum | POST | `?category=`, `?q=` / new post |
+| GET | /v1/forum/{id} | - | post + replies |
+| POST | /v1/forum/{id}/reply | yes | reply |
+| POST | /v1/report | yes | `{kind: post\|recruit\|showcase\|profile, target, reason}` |
+| GET | /v1/notifications, POST /v1/notifications/read | yes | |
+| GET /v1/admin/reports, POST /v1/admin/hide, /pin, /ban | | admin | moderation |
+
+Safety built in: rate limits per account, word filter (`NEXLEVEL_WORDS` file, one word
+per line, also catches l33t spelling and spaces), length limits, requests close after
+14 days, banned accounts lose their sessions and their posts are hidden. No IPs or
+tokens are logged; session tokens are stored hashed.
+
+## Run
+
+```
+NEXLEVEL_DB=/var/lib/nexlevel/community.db NEXLEVEL_ADMINS=<your GD account id> \
+NEXLEVEL_WORDS=/etc/nexlevel/words.txt python3 server.py --host 127.0.0.1 --port 8090
+```
+
+It listens on localhost only: put HTTPS in front (Caddy needs a domain name pointing at
+the server, e.g. `community.example.com`):
+
+```
+community.example.com {
+    reverse_proxy 127.0.0.1:8090
+}
+```
+
+systemd: see `nexlevel-community.service`.
+
+## Tests
+
+```
+python3 -m unittest test_server -v
+```

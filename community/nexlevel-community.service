@@ -1,0 +1,19 @@
+[Unit]
+Description=NexLevel community server
+After=network-online.target
+
+[Service]
+User=nexlevel
+Environment=NEXLEVEL_DB=/var/lib/nexlevel/community.db
+Environment=NEXLEVEL_WORDS=/etc/nexlevel/words.txt
+# Your Geometry Dash account ID (admin + developer star). Several: 1,2,3
+Environment=NEXLEVEL_ADMINS=0
+ExecStart=/usr/bin/python3 /opt/nexlevel/community/server.py --host 127.0.0.1 --port 8090
+Restart=always
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/nexlevel
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

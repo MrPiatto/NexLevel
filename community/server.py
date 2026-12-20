@@ -1,0 +1,611 @@
+#!/usr/bin/env python3
+"""NexLevel community server: profiles, Recruit, Showcase, Forum, notifications, reports.
+
+Python 3.10+ standard library only (no pip install on the server). One SQLite file.
+Players log in with their Geometry Dash account, checked with Argon (argon.globed.dev):
+the mod gets an Argon token, this server checks it once and hands out its own session token.
+
+Run:   NEXLEVEL_DB=/var/lib/nexlevel/community.db NEXLEVEL_ADMINS=12345 python3 server.py --port 8090
+Put it behind HTTPS (Caddy/nginx): session tokens must never travel in clear text.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import secrets
+import sqlite3
+import threading
+import time
+import unicodedata
+import urllib.parse
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+DAY = 86400
+SESSION_TTL = 30 * DAY
+RECRUIT_TTL = 14 * DAY
+ROLES = ("decorator", "layout", "playtester")
+LOOKING_FOR = ("building", "deco", "layout", "playtesting", "nothing")
+SKILLS = ("layout", "deco", "effects", "gameplay", "playtesting")
+CATEGORIES = ("help", "feedback", "showoff", "offtopic")
+FREE_FRAMES = ("none", "violet", "neon")
+# Which skill or "looking for" a recruit role is for (notifications).
+ROLE_MATCH = {"decorator": ("deco",), "layout": ("layout",), "playtester": ("playtesting",)}
+# Actions per account and window (seconds): anti-spam.
+LIMITS = {
+    "post": (5, 600), "reply": (20, 600), "recruit": (3, DAY), "apply": (20, DAY),
+    "showcase": (5, DAY), "report": (20, DAY), "like": (120, 3600), "profile": (30, 3600), "auth": (10, 600),
+}
+MAX = {"title": 80, "body": 2000, "about": 300, "level_name": 40, "info": 80, "credits": 120, "message": 300, "reason": 300}
+
+SCHEMA = """
+PRAGMA journal_mode=WAL;
+CREATE TABLE IF NOT EXISTS accounts (
+    account_id INTEGER PRIMARY KEY, user_id INTEGER, username TEXT NOT NULL, created INTEGER NOT NULL,
+    banned INTEGER NOT NULL DEFAULT 0, about TEXT NOT NULL DEFAULT '', looking_for TEXT NOT NULL DEFAULT 'nothing',
+    skills TEXT NOT NULL DEFAULT '{}', frame TEXT NOT NULL DEFAULT 'none',
+    notify TEXT NOT NULL DEFAULT '{"requests":true,"replies":true,"applications":true}',
+    rooms_hosted INTEGER NOT NULL DEFAULT 0, objects_placed INTEGER NOT NULL DEFAULT 0, collabs INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, account_id INTEGER NOT NULL, expires INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS recruit (
+    id INTEGER PRIMARY KEY, author INTEGER NOT NULL, level_name TEXT NOT NULL, level_id INTEGER, info TEXT NOT NULL,
+    roles TEXT NOT NULL, description TEXT NOT NULL, created INTEGER NOT NULL, closed INTEGER NOT NULL DEFAULT 0,
+    hidden INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS applications (
+    id INTEGER PRIMARY KEY, recruit_id INTEGER NOT NULL, account_id INTEGER NOT NULL, message TEXT NOT NULL,
+    created INTEGER NOT NULL, UNIQUE(recruit_id, account_id));
+CREATE TABLE IF NOT EXISTS showcase (
+    id INTEGER PRIMARY KEY, author INTEGER NOT NULL, level_name TEXT NOT NULL, level_id INTEGER, difficulty TEXT NOT NULL,
+    credits TEXT NOT NULL, made_with_nexlevel INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL,
+    hidden INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS likes (showcase_id INTEGER NOT NULL, account_id INTEGER NOT NULL, PRIMARY KEY (showcase_id, account_id));
+CREATE TABLE IF NOT EXISTS posts (
+    id INTEGER PRIMARY KEY, author INTEGER NOT NULL, parent INTEGER, category TEXT, title TEXT, body TEXT NOT NULL,
+    created INTEGER NOT NULL, pinned INTEGER NOT NULL DEFAULT 0, hidden INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS reports (
+    id INTEGER PRIMARY KEY, reporter INTEGER NOT NULL, kind TEXT NOT NULL, target INTEGER NOT NULL, reason TEXT NOT NULL,
+    created INTEGER NOT NULL, resolved INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS notifications (
+    id INTEGER PRIMARY KEY, account_id INTEGER NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL, ref INTEGER,
+    created INTEGER NOT NULL, read INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS idx_posts_parent ON posts(parent, id);
+CREATE INDEX IF NOT EXISTS idx_notif_account ON notifications(account_id, id);
+"""
+
+
+class ApiError(Exception):
+    def __init__(self, status: int, message: str):
+        super().__init__(message)
+        self.status = status
+        self.message = message
+
+
+# ---------------------------------------------------------------- helpers
+
+def now() -> int:
+    return int(time.time())
+
+
+def hash_token(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def clean_text(value, field: str, required: bool = True) -> str:
+    """Trimmed, no control characters, within the field's length limit."""
+    if value is None:
+        value = ""
+    if not isinstance(value, str):
+        raise ApiError(400, f"{field} must be text")
+    value = "".join(ch for ch in value if ch in "\n" or unicodedata.category(ch)[0] != "C").strip()
+    if required and not value:
+        raise ApiError(400, f"{field} is empty")
+    if len(value) > MAX.get(field, 200):
+        raise ApiError(400, f"{field} is too long (max {MAX.get(field, 200)})")
+    return value
+
+
+class WordFilter:
+    """Blocks posts with listed words (one per line in a file), also when written with symbols or spaces."""
+
+    LEET = str.maketrans({"0": "o", "1": "i", "3": "e", "4": "a", "5": "s", "7": "t", "@": "a", "$": "s", "!": "i"})
+
+    def __init__(self, words):
+        self.words = [w for w in (self.norm(w) for w in words) if w]
+
+    @classmethod
+    def from_file(cls, path):
+        if not path or not os.path.exists(path):
+            return cls([])
+        with open(path, encoding="utf-8") as f:
+            return cls(line.strip() for line in f if line.strip() and not line.startswith("#"))
+
+    def norm(self, text: str) -> str:
+        text = unicodedata.normalize("NFKD", text.lower()).translate(self.LEET)
+        return re.sub(r"[^a-z0-9]", "", text)
+
+    def blocked(self, *texts) -> bool:
+        joined = self.norm(" ".join(t for t in texts if t))
+        return any(w in joined for w in self.words)
+
+
+def argon_check(account_id: int, user_id: int, username: str, token: str) -> bool:
+    """Argon strong check: the token is valid for this account and the username matches."""
+    query = urllib.parse.urlencode({"account_id": account_id, "user_id": user_id, "username": username, "authtoken": token})
+    req = urllib.request.Request(f"https://argon.globed.dev/v1/validation/check_strong?{query}",
+                                 headers={"User-Agent": "NexLevel-community/1"})
+    try:
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            if resp.status != 200:
+                return False
+            data = json.loads(resp.read().decode())
+    except Exception:
+        raise ApiError(503, "Could not reach the account check, try again")
+    return bool(data.get("valid"))
+
+
+# ---------------------------------------------------------------- the service
+
+class Community:
+    def __init__(self, db_path: str, admins=(), words=(), verify=argon_check):
+        self.db = sqlite3.connect(db_path, check_same_thread=False, isolation_level=None)
+        self.db.row_factory = sqlite3.Row
+        self.db.executescript(SCHEMA)
+        self.lock = threading.Lock()
+        self.admins = {int(a) for a in admins}
+        self.filter = WordFilter(words)
+        self.verify = verify
+        self.hits: dict[tuple[int, str], list[float]] = {}
+
+    # -- plumbing
+    def q(self, sql, *args):
+        with self.lock:
+            return self.db.execute(sql, args).fetchall()
+
+    def one(self, sql, *args):
+        rows = self.q(sql, *args)
+        return rows[0] if rows else None
+
+    def run(self, sql, *args) -> int:
+        with self.lock:
+            cur = self.db.execute(sql, args)
+            return cur.lastrowid
+
+    def limit(self, account_id: int, action: str):
+        count, window = LIMITS[action]
+        key = (account_id, action)
+        t = time.time()
+        with self.lock:
+            recent = [x for x in self.hits.get(key, []) if t - x < window]
+            if len(recent) >= count:
+                raise ApiError(429, "Slow down a little and try again later")
+            recent.append(t)
+            self.hits[key] = recent
+
+    def check_words(self, *texts):
+        if self.filter.blocked(*texts):
+            raise ApiError(400, "Your text contains words that aren't allowed")
+
+    def account(self, account_id: int):
+        return self.one("SELECT * FROM accounts WHERE account_id=?", account_id)
+
+    def badges(self, account_id: int):
+        return ["dev"] if account_id in self.admins else []
+
+    def name_of(self, account_id: int) -> str:
+        row = self.account(account_id)
+        return row["username"] if row else "?"
+
+    def notify(self, account_id: int, kind: str, text: str, ref=None, pref=None):
+        acc = self.account(account_id)
+        if not acc or acc["banned"]:
+            return
+        if pref and not json.loads(acc["notify"]).get(pref, True):
+            return
+        self.run("INSERT INTO notifications(account_id, kind, text, ref, created) VALUES (?,?,?,?,?)",
+                 account_id, kind, text, ref, now())
+
+    # -- auth
+    def auth(self, body):
+        try:
+            account_id, user_id = int(body["account_id"]), int(body["user_id"])
+            username, token = str(body["username"])[:20], str(body["argon_token"])
+        except (KeyError, ValueError, TypeError):
+            raise ApiError(400, "Missing account data")
+        if account_id <= 0:
+            raise ApiError(400, "Log in to your Geometry Dash account first")
+        self.limit(account_id, "auth")
+        if not self.verify(account_id, user_id, username, token):
+            raise ApiError(401, "Your Geometry Dash account could not be verified")
+        acc = self.account(account_id)
+        if acc and acc["banned"]:
+            raise ApiError(403, "This account is banned from the NexLevel community")
+        if acc:
+            self.run("UPDATE accounts SET username=?, user_id=? WHERE account_id=?", username, user_id, account_id)
+        else:
+            self.run("INSERT INTO accounts(account_id, user_id, username, created) VALUES (?,?,?,?)",
+                     account_id, user_id, username, now())
+        session = secrets.token_urlsafe(32)
+        self.run("INSERT INTO sessions(token_hash, account_id, expires) VALUES (?,?,?)",
+                 hash_token(session), account_id, now() + SESSION_TTL)
+        self.run("DELETE FROM sessions WHERE expires < ?", now())
+        return {"session": session, "expires_in": SESSION_TTL, "profile": self.profile(account_id)}
+
+    def who(self, headers) -> int:
+        auth = headers.get("Authorization", "")
+        if not auth.startswith("Bearer "):
+            raise ApiError(401, "Log in first")
+        row = self.one("SELECT account_id, expires FROM sessions WHERE token_hash=?", hash_token(auth[7:].strip()))
+        if not row or row["expires"] < now():
+            raise ApiError(401, "Session expired, log in again")
+        acc = self.account(row["account_id"])
+        if not acc or acc["banned"]:
+            raise ApiError(403, "This account is banned from the NexLevel community")
+        return row["account_id"]
+
+    # -- profiles
+    def profile(self, account_id: int):
+        acc = self.account(account_id)
+        if not acc or acc["banned"]:
+            raise ApiError(404, "No NexLevel profile for this account")
+        works = self.q("SELECT id, level_name, level_id, difficulty FROM showcase WHERE author=? AND hidden=0 ORDER BY id DESC LIMIT 6",
+                       account_id)
+        return {
+            "account_id": account_id, "username": acc["username"], "badges": self.badges(account_id),
+            "about": acc["about"], "looking_for": acc["looking_for"], "skills": json.loads(acc["skills"]),
+            "frame": acc["frame"],
+            "stats": {"rooms_hosted": acc["rooms_hosted"], "objects_placed": acc["objects_placed"], "collabs": acc["collabs"]},
+            "works": [dict(w) for w in works],
+        }
+
+    def update_profile(self, me: int, body):
+        self.limit(me, "profile")
+        acc = self.account(me)
+        about = clean_text(body.get("about", acc["about"]), "about", required=False)
+        self.check_words(about)
+        looking = body.get("looking_for", acc["looking_for"])
+        if looking not in LOOKING_FOR:
+            raise ApiError(400, "Unknown 'looking for' value")
+        skills = body.get("skills", json.loads(acc["skills"]))
+        if not isinstance(skills, dict) or any(k not in SKILLS or not isinstance(v, int) or not 0 <= v <= 5 for k, v in skills.items()):
+            raise ApiError(400, "Skills are a level from 0 to 5 for: " + ", ".join(SKILLS))
+        frame = body.get("frame", acc["frame"])
+        if frame not in FREE_FRAMES:
+            raise ApiError(403, "This frame isn't available yet")
+        notify = body.get("notify", json.loads(acc["notify"]))
+        if not isinstance(notify, dict) or any(k not in ("requests", "replies", "applications") or not isinstance(v, bool) for k, v in notify.items()):
+            raise ApiError(400, "Bad notification settings")
+        self.run("UPDATE accounts SET about=?, looking_for=?, skills=?, frame=?, notify=? WHERE account_id=?",
+                 about, looking, json.dumps({k: v for k, v in skills.items() if v > 0}), frame, json.dumps(notify), me)
+        return self.profile(me)
+
+    # -- recruit
+    def recruit_list(self, params):
+        role = params.get("role")
+        rows = self.q("SELECT * FROM recruit WHERE closed=0 AND hidden=0 AND created>? ORDER BY id DESC LIMIT 50",
+                      now() - RECRUIT_TTL)
+        out = []
+        for r in rows:
+            roles = json.loads(r["roles"])
+            if role and role not in roles:
+                continue
+            n = self.one("SELECT COUNT(*) AS n FROM applications WHERE recruit_id=?", r["id"])["n"]
+            out.append({"id": r["id"], "author": r["author"], "author_name": self.name_of(r["author"]),
+                        "author_badges": self.badges(r["author"]), "level_name": r["level_name"], "level_id": r["level_id"],
+                        "info": r["info"], "roles": roles, "description": r["description"], "created": r["created"],
+                        "applied": n})
+        return {"requests": out}
+
+    def recruit_create(self, me: int, body):
+        self.limit(me, "recruit")
+        level_name = clean_text(body.get("level_name"), "level_name")
+        info = clean_text(body.get("info"), "info", required=False)
+        description = clean_text(body.get("description"), "body")
+        roles = body.get("roles")
+        if not isinstance(roles, list) or not roles or any(r not in ROLES for r in roles):
+            raise ApiError(400, "Pick at least one role: " + ", ".join(ROLES))
+        level_id = body.get("level_id")
+        if level_id is not None and (not isinstance(level_id, int) or level_id <= 0):
+            raise ApiError(400, "Bad level ID")
+        self.check_words(level_name, info, description)
+        rid = self.run("INSERT INTO recruit(author, level_name, level_id, info, roles, description, created) VALUES (?,?,?,?,?,?,?)",
+                       me, level_name, level_id, info, json.dumps(sorted(set(roles))), description, now())
+        # Tell the people who are good at / looking for what is needed.
+        wanted = {m for r in roles for m in ROLE_MATCH[r]}
+        for acc in self.q("SELECT account_id, skills, looking_for FROM accounts WHERE banned=0 AND account_id!=?", me):
+            skills = json.loads(acc["skills"])
+            match = next((w for w in wanted if skills.get(w, 0) >= 3 or acc["looking_for"] == w), None)
+            if match:
+                self.notify(acc["account_id"], "request", f"{level_name} needs a {', '.join(roles)} - matches your skill: {match}",
+                            rid, pref="requests")
+        return {"id": rid}
+
+    def recruit_apply(self, me: int, rid: int, body):
+        self.limit(me, "apply")
+        r = self.one("SELECT * FROM recruit WHERE id=? AND closed=0 AND hidden=0 AND created>?", rid, now() - RECRUIT_TTL)
+        if not r:
+            raise ApiError(404, "This request is closed")
+        if r["author"] == me:
+            raise ApiError(400, "That's your own request")
+        message = clean_text(body.get("message", ""), "message", required=False)
+        self.check_words(message)
+        try:
+            self.run("INSERT INTO applications(recruit_id, account_id, message, created) VALUES (?,?,?,?)", rid, me, message, now())
+        except sqlite3.IntegrityError:
+            raise ApiError(409, "You already applied")
+        self.notify(r["author"], "application", f"{self.name_of(me)} applied to {r['level_name']}", rid, pref="applications")
+        return {"ok": True}
+
+    def recruit_applications(self, me: int, rid: int):
+        r = self.one("SELECT author FROM recruit WHERE id=?", rid)
+        if not r or (r["author"] != me and me not in self.admins):
+            raise ApiError(404, "Request not found")
+        rows = self.q("SELECT account_id, message, created FROM applications WHERE recruit_id=? ORDER BY id", rid)
+        return {"applications": [dict(x, username=self.name_of(x["account_id"])) for x in rows]}
+
+    def recruit_close(self, me: int, rid: int):
+        r = self.one("SELECT author FROM recruit WHERE id=?", rid)
+        if not r or (r["author"] != me and me not in self.admins):
+            raise ApiError(404, "Request not found")
+        self.run("UPDATE recruit SET closed=1 WHERE id=?", rid)
+        return {"ok": True}
+
+    # -- showcase
+    def showcase_list(self, params):
+        order = "likes DESC, s.id DESC" if params.get("sort") == "top" else "s.id DESC"
+        since = now() - 7 * DAY if params.get("sort") == "top" else 0
+        only = "AND s.made_with_nexlevel=1" if params.get("filter") == "nexlevel" else ""
+        rows = self.q(f"""SELECT s.*, (SELECT COUNT(*) FROM likes l WHERE l.showcase_id=s.id) AS likes FROM showcase s
+                          WHERE s.hidden=0 AND s.created>=? {only} ORDER BY {order} LIMIT 60""", since)
+        return {"works": [dict(r, author_name=self.name_of(r["author"]), author_badges=self.badges(r["author"])) for r in rows]}
+
+    def showcase_create(self, me: int, body):
+        self.limit(me, "showcase")
+        level_name = clean_text(body.get("level_name"), "level_name")
+        credits = clean_text(body.get("credits", ""), "credits", required=False)
+        difficulty = clean_text(body.get("difficulty", ""), "info", required=False)
+        level_id = body.get("level_id")
+        if level_id is not None and (not isinstance(level_id, int) or level_id <= 0):
+            raise ApiError(400, "Bad level ID")
+        self.check_words(level_name, credits, difficulty)
+        sid = self.run("""INSERT INTO showcase(author, level_name, level_id, difficulty, credits, made_with_nexlevel, created)
+                          VALUES (?,?,?,?,?,?,?)""", me, level_name, level_id, difficulty, credits,
+                       1 if body.get("made_with_nexlevel") else 0, now())
+        return {"id": sid}
+
+    def showcase_like(self, me: int, sid: int, like: bool):
+        self.limit(me, "like")
+        if not self.one("SELECT id FROM showcase WHERE id=? AND hidden=0", sid):
+            raise ApiError(404, "Not found")
+        if like:
+            self.run("INSERT OR IGNORE INTO likes(showcase_id, account_id) VALUES (?,?)", sid, me)
+        else:
+            self.run("DELETE FROM likes WHERE showcase_id=? AND account_id=?", sid, me)
+        return {"likes": self.one("SELECT COUNT(*) AS n FROM likes WHERE showcase_id=?", sid)["n"]}
+
+    # -- forum
+    def post_view(self, r):
+        replies = self.one("SELECT COUNT(*) AS n FROM posts WHERE parent=? AND hidden=0", r["id"])["n"] if r["parent"] is None else None
+        return {"id": r["id"], "author": r["author"], "author_name": self.name_of(r["author"]),
+                "author_badges": self.badges(r["author"]), "category": r["category"], "title": r["title"], "body": r["body"],
+                "created": r["created"], "pinned": bool(r["pinned"]), "replies": replies}
+
+    def forum_list(self, params):
+        cat = params.get("category")
+        search = (params.get("q") or "").strip()[:60]
+        sql, args = "SELECT * FROM posts WHERE parent IS NULL AND hidden=0", []
+        if cat in CATEGORIES:
+            sql += " AND category=?"
+            args.append(cat)
+        if search:
+            sql += " AND (title LIKE ? OR body LIKE ?)"
+            args += [f"%{search}%"] * 2
+        sql += " ORDER BY pinned DESC, id DESC LIMIT 50"
+        return {"posts": [self.post_view(r) for r in self.q(sql, *args)]}
+
+    def forum_thread(self, pid: int):
+        root = self.one("SELECT * FROM posts WHERE id=? AND parent IS NULL AND hidden=0", pid)
+        if not root:
+            raise ApiError(404, "Post not found")
+        replies = self.q("SELECT * FROM posts WHERE parent=? AND hidden=0 ORDER BY id LIMIT 200", pid)
+        return {"post": self.post_view(root), "replies": [self.post_view(r) for r in replies]}
+
+    def forum_post(self, me: int, body):
+        self.limit(me, "post")
+        cat = body.get("category")
+        if cat not in CATEGORIES:
+            raise ApiError(400, "Pick a category: " + ", ".join(CATEGORIES))
+        title = clean_text(body.get("title"), "title")
+        text = clean_text(body.get("body"), "body")
+        self.check_words(title, text)
+        return {"id": self.run("INSERT INTO posts(author, category, title, body, created) VALUES (?,?,?,?,?)", me, cat, title, text, now())}
+
+    def forum_reply(self, me: int, pid: int, body):
+        self.limit(me, "reply")
+        root = self.one("SELECT * FROM posts WHERE id=? AND parent IS NULL AND hidden=0", pid)
+        if not root:
+            raise ApiError(404, "Post not found")
+        text = clean_text(body.get("body"), "body")
+        self.check_words(text)
+        rid = self.run("INSERT INTO posts(author, parent, body, created) VALUES (?,?,?,?)", me, pid, text, now())
+        if root["author"] != me:
+            self.notify(root["author"], "reply", f"{self.name_of(me)} replied to \"{root['title']}\"", pid, pref="replies")
+        return {"id": rid}
+
+    # -- reports, notifications
+    def report(self, me: int, body):
+        self.limit(me, "report")
+        kind = body.get("kind")
+        if kind not in ("post", "recruit", "showcase", "profile"):
+            raise ApiError(400, "Bad report")
+        try:
+            target = int(body.get("target"))
+        except (TypeError, ValueError):
+            raise ApiError(400, "Bad report")
+        reason = clean_text(body.get("reason", ""), "reason", required=False)
+        self.run("INSERT INTO reports(reporter, kind, target, reason, created) VALUES (?,?,?,?,?)", me, kind, target, reason, now())
+        return {"ok": True}
+
+    def notifications(self, me: int, params):
+        after = int(params.get("after", 0) or 0)
+        rows = self.q("SELECT * FROM notifications WHERE account_id=? AND id>? ORDER BY id DESC LIMIT 50", me, after)
+        return {"notifications": [dict(r) for r in rows],
+                "unread": self.one("SELECT COUNT(*) AS n FROM notifications WHERE account_id=? AND read=0", me)["n"]}
+
+    def notifications_read(self, me: int):
+        self.run("UPDATE notifications SET read=1 WHERE account_id=?", me)
+        return {"ok": True}
+
+    # -- admin (the developer's account and the ones in NEXLEVEL_ADMINS)
+    def admin_only(self, me: int):
+        if me not in self.admins:
+            raise ApiError(403, "Admins only")
+
+    def admin_reports(self, me: int):
+        self.admin_only(me)
+        return {"reports": [dict(r) for r in self.q("SELECT * FROM reports WHERE resolved=0 ORDER BY id DESC LIMIT 100")]}
+
+    def admin_hide(self, me: int, body):
+        self.admin_only(me)
+        table = {"post": "posts", "recruit": "recruit", "showcase": "showcase"}.get(body.get("kind"))
+        if not table:
+            raise ApiError(400, "Bad kind")
+        target = int(body.get("target"))
+        self.run(f"UPDATE {table} SET hidden=1 WHERE id=?", target)
+        self.run("UPDATE reports SET resolved=1 WHERE kind=? AND target=?", body["kind"], target)
+        return {"ok": True}
+
+    def admin_pin(self, me: int, body):
+        self.admin_only(me)
+        self.run("UPDATE posts SET pinned=? WHERE id=? AND parent IS NULL", 1 if body.get("pinned", True) else 0, int(body.get("target")))
+        return {"ok": True}
+
+    def admin_ban(self, me: int, body):
+        self.admin_only(me)
+        target = int(body.get("account_id"))
+        if target in self.admins:
+            raise ApiError(400, "Admins can't be banned")
+        banned = 1 if body.get("banned", True) else 0
+        self.run("UPDATE accounts SET banned=? WHERE account_id=?", banned, target)
+        if banned:
+            self.run("DELETE FROM sessions WHERE account_id=?", target)
+            for table in ("posts", "recruit", "showcase"):
+                self.run(f"UPDATE {table} SET hidden=1 WHERE author=?", target)
+        return {"ok": True}
+
+    # -- routing: (method, regex) -> handler(me, match, body, params, headers)
+    def routes(self):
+        need = self.who
+        return [
+            ("POST", r"/v1/auth", lambda m, b, p, h: self.auth(b)),
+            ("GET", r"/v1/me", lambda m, b, p, h: self.profile(need(h))),
+            ("PUT", r"/v1/me", lambda m, b, p, h: self.update_profile(need(h), b)),
+            ("GET", r"/v1/profile/(\d+)", lambda m, b, p, h: self.profile(int(m[1]))),
+            ("GET", r"/v1/recruit", lambda m, b, p, h: self.recruit_list(p)),
+            ("POST", r"/v1/recruit", lambda m, b, p, h: self.recruit_create(need(h), b)),
+            ("POST", r"/v1/recruit/(\d+)/apply", lambda m, b, p, h: self.recruit_apply(need(h), int(m[1]), b)),
+            ("GET", r"/v1/recruit/(\d+)/applications", lambda m, b, p, h: self.recruit_applications(need(h), int(m[1]))),
+            ("POST", r"/v1/recruit/(\d+)/close", lambda m, b, p, h: self.recruit_close(need(h), int(m[1]))),
+            ("GET", r"/v1/showcase", lambda m, b, p, h: self.showcase_list(p)),
+            ("POST", r"/v1/showcase", lambda m, b, p, h: self.showcase_create(need(h), b)),
+            ("POST", r"/v1/showcase/(\d+)/like", lambda m, b, p, h: self.showcase_like(need(h), int(m[1]), True)),
+            ("DELETE", r"/v1/showcase/(\d+)/like", lambda m, b, p, h: self.showcase_like(need(h), int(m[1]), False)),
+            ("GET", r"/v1/forum", lambda m, b, p, h: self.forum_list(p)),
+            ("POST", r"/v1/forum", lambda m, b, p, h: self.forum_post(need(h), b)),
+            ("GET", r"/v1/forum/(\d+)", lambda m, b, p, h: self.forum_thread(int(m[1]))),
+            ("POST", r"/v1/forum/(\d+)/reply", lambda m, b, p, h: self.forum_reply(need(h), int(m[1]), b)),
+            ("POST", r"/v1/report", lambda m, b, p, h: self.report(need(h), b)),
+            ("GET", r"/v1/notifications", lambda m, b, p, h: self.notifications(need(h), p)),
+            ("POST", r"/v1/notifications/read", lambda m, b, p, h: self.notifications_read(need(h))),
+            ("GET", r"/v1/admin/reports", lambda m, b, p, h: self.admin_reports(need(h))),
+            ("POST", r"/v1/admin/hide", lambda m, b, p, h: self.admin_hide(need(h), b)),
+            ("POST", r"/v1/admin/pin", lambda m, b, p, h: self.admin_pin(need(h), b)),
+            ("POST", r"/v1/admin/ban", lambda m, b, p, h: self.admin_ban(need(h), b)),
+            ("GET", r"/v1/health", lambda m, b, p, h: {"ok": True}),
+        ]
+
+    def handle(self, method: str, path: str, headers, raw_body: bytes):
+        """Returns (status, json-able dict). Never raises."""
+        try:
+            url = urllib.parse.urlsplit(path)
+            params = {k: v[0] for k, v in urllib.parse.parse_qs(url.query).items()}
+            body = {}
+            if raw_body:
+                try:
+                    body = json.loads(raw_body.decode("utf-8"))
+                except (UnicodeDecodeError, json.JSONDecodeError):
+                    raise ApiError(400, "Bad JSON")
+                if not isinstance(body, dict):
+                    raise ApiError(400, "Bad JSON")
+            for verb, pattern, fn in self.routes():
+                m = re.fullmatch(pattern, url.path)
+                if m and verb == method:
+                    return 200, fn(m, body, params, headers)
+            raise ApiError(404, "Not found")
+        except ApiError as e:
+            return e.status, {"error": e.message}
+        except (ValueError, KeyError, TypeError):
+            return 400, {"error": "Bad request"}
+        except Exception as e:  # never leak details to clients
+            print("internal error:", repr(e), flush=True)
+            return 500, {"error": "Server error"}
+
+
+# ---------------------------------------------------------------- HTTP
+
+MAX_BODY = 16 * 1024
+
+
+def make_handler(service: Community):
+    class Handler(BaseHTTPRequestHandler):
+        server_version = "NexLevelCommunity/1"
+
+        def _serve(self, method):
+            length = int(self.headers.get("Content-Length") or 0)
+            if length > MAX_BODY:
+                status, data = 413, {"error": "Too big"}
+            else:
+                raw = self.rfile.read(length) if length else b""
+                status, data = service.handle(method, self.path, self.headers, raw)
+            out = json.dumps(data).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(out)))
+            self.end_headers()
+            self.wfile.write(out)
+
+        def do_GET(self):
+            self._serve("GET")
+
+        def do_POST(self):
+            self._serve("POST")
+
+        def do_PUT(self):
+            self._serve("PUT")
+
+        def do_DELETE(self):
+            self._serve("DELETE")
+
+        def log_message(self, fmt, *args):  # no IPs or tokens in the log
+            pass
+
+    return Handler
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--port", type=int, default=8090)
+    args = ap.parse_args()
+    admins = [a for a in os.environ.get("NEXLEVEL_ADMINS", "").split(",") if a.strip()]
+    words = WordFilter.from_file(os.environ.get("NEXLEVEL_WORDS", "")).words
+    service = Community(os.environ.get("NEXLEVEL_DB", "community.db"), admins=admins, words=words)
+    httpd = ThreadingHTTPServer((args.host, args.port), make_handler(service))
+    print(f"NexLevel community server on {args.host}:{args.port}", flush=True)
+    httpd.serve_forever()
+
+
+if __name__ == "__main__":
+    main()
