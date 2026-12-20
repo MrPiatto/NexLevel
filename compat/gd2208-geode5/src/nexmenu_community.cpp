@@ -911,6 +911,151 @@ private:
     void onDone(CCObject*) { this->onClose(nullptr); }
 };
 
+// What the community tabs are for: a short tour the first time, and the "?" of each tab.
+struct IntroPage {
+    const char* icon;
+    ccColor3B color;
+    const char* title;
+    const char* subtitle;
+    std::vector<const char*> points;
+};
+const std::vector<IntroPage>& introPages() {
+    static const std::vector<IntroPage> pages = {
+        {"nex", kit::kViolet, "Welcome to the NexLevel community", "Find people to build with, get help, show your levels.",
+         {"Recruit: find decorators, layout builders and playtesters - or join someone's level.",
+          "Forum: ask, help, give feedback, show off.",
+          "Showcase: post your levels and like the others'.",
+          "Profile: your GD account is your NexLevel account. Nothing to sign up for."}},
+        {"players", kPink, "Recruit", "Build a level together with the right people.",
+         {"Need a decorator, a layout builder or playtesters? Post a request with what you need.",
+          "Apply to someone else's request: they get a notification and can contact you.",
+          "Set what you're good at in your profile: you're told when a request matches you.",
+          "Requests close by themselves after 14 days."}},
+        {"chat", kit::kTeal, "Forum", "Questions, feedback and everything about building.",
+         {"Pick a category: Help, Feedback, Showoff or Off-topic.",
+          "Tap a post to read the replies and answer.",
+          "Search finds posts by their title and text.",
+          "Be nice: no ads, no level stealing, no personal info. Use Report if something's wrong."}},
+        {"eye", kGold, "Showcase", "Show what you built.",
+         {"Post your level with its ID, difficulty and credits.",
+          "Like the levels you enjoy: Top this week shows the most liked.",
+          "Made with NexLevel: levels built together in NexLevel rooms.",
+          "Tap a level's picture to open it in Geometry Dash."}},
+        {"crown", kit::kViolet, "Profile", "Your NexLevel card, linked to your GD account.",
+         {"Checked with Argon: no password, it logs in by itself.",
+          "Edit profile: frame, what you're looking for, what you're good at.",
+          "Stats grow as you host rooms, join collabs and place objects.",
+          "Only what you write is public."}},
+    };
+    return pages;
+}
+
+class IntroPopup : public geode::Popup {
+public:
+    // tour: all pages with Back / Next; otherwise just `page`.
+    static IntroPopup* create(int page, bool tour) {
+        auto* ret = new IntroPopup();
+        ret->m_page = page;
+        ret->m_tour = tour;
+        if (ret->init()) {
+            ret->autorelease();
+            return ret;
+        }
+        delete ret;
+        return nullptr;
+    }
+
+private:
+    static constexpr float kW = 340.f, kH = 236.f;
+    int m_page = 0;
+    bool m_tour = false;
+    std::vector<CCNode*> m_dyn;
+
+    bool init() override {
+        if (!Popup::init(kW, kH, "square02b_001.png", {0, 0, 80, 80})) return false;
+        m_bgSprite->setVisible(false);
+        if (m_closeBtn) m_closeBtn->setVisible(false);
+        rebuild();
+        return true;
+    }
+    void put(CCNode* n, Anchor a, CCPoint off, bool button = false) {
+        if (button) m_buttonMenu->addChildAtPosition(n, a, off);
+        else m_mainLayer->addChildAtPosition(n, a, off);
+        m_dyn.push_back(n);
+    }
+    void rebuild() {
+        for (auto* n : m_dyn) n->removeFromParent();
+        m_dyn.clear();
+        auto const& pages = introPages();
+        m_page = std::clamp(m_page, 0, static_cast<int>(pages.size()) - 1);
+        auto const& p = pages[static_cast<std::size_t>(m_page)];
+        auto* panel = kit::card({kW, kH}, 14.f, kit::rgba(16, 18, 38, .98f), kit::rgba(p.color, .9f), 1.f);
+        panel->setZOrder(-10);
+        put(panel, Anchor::Center, {0.f, 0.f});
+        auto* circle = CCDrawNode::create();
+        kit::fillCircle(circle, {0.f, 0.f}, 16.f, kit::rgba(p.color, .9f));
+        kit::fillCircle(circle, {0.f, 0.f}, 14.8f, kit::rgba(28, 26, 60, 1.f));
+        put(circle, Anchor::Top, {0.f, -30.f});
+        if (auto* ic = kit::icon(p.icon, 15.f, p.color)) put(ic, Anchor::Top, {0.f, -30.f});
+        auto* title = kit::text(p.title, 12.5f, kit::kText, 1);
+        if (title->getContentSize().width > kW - 30.f) title->setScale((kW - 30.f) / title->getContentSize().width);
+        put(title, Anchor::Top, {0.f, -58.f});
+        put(kit::text(p.subtitle, 7.f, kit::kMuted), Anchor::Top, {0.f, -73.f});
+        put(kit::card({kW - 36.f, 92.f}, 9.f, kit::rgba(30, 34, 66, .9f), kit::rgba(p.color, .35f), .6f), Anchor::Top, {0.f, -132.f});
+        for (std::size_t i = 0; i < p.points.size(); ++i) {
+            const float y = -98.f - static_cast<float>(i) * 22.f;
+            if (auto* check = kit::icon("check", 8.f, p.color)) put(check, Anchor::TopLeft, {32.f, y});
+            auto* l = kit::wrappedText(p.points[i], 6.8f, kW - 82.f, kit::kText);
+            l->setAnchorPoint({0.f, .5f});
+            put(l, Anchor::TopLeft, {44.f, y});
+        }
+        if (m_tour) {
+            // page dots
+            auto* dots = CCDrawNode::create();
+            const int n = static_cast<int>(pages.size());
+            for (int i = 0; i < n; ++i) {
+                kit::fillCircle(dots, {static_cast<float>(i - (n - 1) / 2.f) * 10.f, 0.f}, i == m_page ? 3.f : 2.f,
+                                kit::rgba(i == m_page ? p.color : kit::kMuted, i == m_page ? 1.f : .6f));
+            }
+            put(dots, Anchor::Bottom, {0.f, 46.f});
+            const bool last = m_page == n - 1;
+            if (m_page > 0) {
+                put(kit::button("Back", {74.f, 22.f}, kit::Style::Secondary, this, menu_selector(IntroPopup::onBack), 8.f), Anchor::Bottom,
+                    {-54.f, 22.f}, true);
+            } else {
+                put(kit::button("Skip", {74.f, 22.f}, kit::Style::Ghost, this, menu_selector(IntroPopup::onDone), 8.f), Anchor::Bottom,
+                    {-54.f, 22.f}, true);
+            }
+            put(kit::button(last ? "Let's go" : "Next", {90.f, 22.f}, kit::Style::Primary, this,
+                            last ? menu_selector(IntroPopup::onDone) : menu_selector(IntroPopup::onNext), 8.5f),
+                Anchor::Bottom, {54.f, 22.f}, true);
+        } else {
+            put(kit::button("Got it", {90.f, 22.f}, kit::Style::Primary, this, menu_selector(IntroPopup::onDone), 8.5f), Anchor::Bottom,
+                {0.f, 22.f}, true);
+        }
+    }
+    void later() {
+        Ref<IntroPopup> self = this;
+        queueInMainThread([self] { self->rebuild(); });
+    }
+    void onNext(CCObject*) {
+        ++m_page;
+        later();
+    }
+    void onBack(CCObject*) {
+        --m_page;
+        later();
+    }
+    void onDone(CCObject*) { this->onClose(nullptr); }
+};
+
+// A small "?" that opens the intro page of a tab.
+CCMenuItemSpriteExtra* helpButton(CCObject* target, SEL_MenuHandler sel, int page) {
+    auto* b = kit::button("?", {18.f, 18.f}, kit::Style::Ghost, target, sel, 8.5f);
+    b->setTag(page);
+    return b;
+}
+
 std::string recruitPath(int role) {
     static const char* roles[] = {"", "decorator", "layout", "playtester"};
     return role > 0 && role < 4 ? std::string("/v1/recruit?role=") + roles[role] : std::string("/v1/recruit");
@@ -1009,6 +1154,7 @@ void NexMenu::buildRecruit() {
         addButton(b, x + w / 2.f, kTop - 10.f);
         x += w + 5.f;
     }
+    addButton(helpButton(this, menu_selector(NexMenu::onCommunityHelp), 1), 330.f, kTop - 10.f);
     addButton(kit::button("+ New request", {92.f, 20.f}, kit::Style::Primary, this, menu_selector(NexMenu::onNewRequest), 8.f), W - 64.f, kTop - 10.f);
     addText("Requests close by themselves after 14 days", 6.f, 18.f, 12.f, kit::kMuted);
 
@@ -1064,6 +1210,7 @@ void NexMenu::buildForum() {
     // categories
     add(kit::card({100.f, 196.f}, 10.f, kit::rgba(30, 34, 66, .85f), kit::rgba(kit::kViolet, .3f), .6f), 66.f, 108.f);
     addText("CATEGORIES", 6.f, 26.f, 196.f, kit::kMuted, 1);
+    addButton(helpButton(this, menu_selector(NexMenu::onCommunityHelp), 2), 104.f, 196.f);
     static const char* names[] = {"All", "Help", "Feedback", "Showoff", "Off-topic"};
     static const char* keys[] = {"", "help", "feedback", "showoff", "offtopic"};
     for (int i = 0; i < 5; ++i) {
@@ -1138,6 +1285,7 @@ void NexMenu::buildShowcase() {
         addButton(b, x + w / 2.f, kTop - 10.f);
         x += w + 5.f;
     }
+    addButton(helpButton(this, menu_selector(NexMenu::onCommunityHelp), 3), x + 10.f, kTop - 10.f);
     addButton(kit::button("+ Show your work", {104.f, 20.f}, kit::Style::Primary, this, menu_selector(NexMenu::onShowWork), 8.f), W - 70.f, kTop - 10.f);
 
     auto stateAt = [this](const std::string& s) {
@@ -1265,6 +1413,7 @@ void NexMenu::buildProfile() {
         }
         add(draw, 98.f, y);
     }
+    addButton(helpButton(this, menu_selector(NexMenu::onCommunityHelp), 4), 148.f, 196.f);
     addButton(kit::button("Edit profile", {112.f, 20.f}, kit::Style::Secondary, this, menu_selector(NexMenu::onEditProfile), 8.f), 89.f, 24.f);
 
     // stats
@@ -1308,6 +1457,19 @@ void NexMenu::buildProfile() {
 }
 
 // ---------------------------------------------------------------- actions
+
+void NexMenu::onCommunityHelp(CCObject* sender) {
+    if (auto* p = IntroPopup::create(static_cast<CCNode*>(sender)->getTag(), false)) p->show();
+}
+
+// The tour, once: the first time NexLevel's menu opens from the main menu after the community update.
+void NexMenu::maybeShowCommunityIntro() {
+    if (Mod::get()->getSavedValue<bool>("community-intro-seen", false)) return;
+    Mod::get()->setSavedValue<bool>("community-intro-seen", true);
+    queueInMainThread([] {
+        if (auto* p = IntroPopup::create(0, true)) p->show();
+    });
+}
 
 void NexMenu::onOpenProfileTab(CCObject*) {
     m_tab = Tab::Profile;

@@ -124,6 +124,8 @@ protected:
     void onSupport(cocos2d::CCObject*);
     void onAdminNotice(cocos2d::CCObject*);
     void onOpenProfileTab(cocos2d::CCObject*);
+    void onCommunityHelp(cocos2d::CCObject* sender);  // "?" of a tab: what it is for
+    void maybeShowCommunityIntro();                    // the tour, the first time
     int m_communityPage = 0;
     int m_recruitRole = 0;     // 0 all, 1 decorator, 2 layout, 3 playtester
     int m_forumCategory = 0;   // 0 all, 1 help, 2 feedback, 3 showoff, 4 offtopic

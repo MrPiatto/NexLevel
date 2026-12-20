@@ -98,6 +98,7 @@ bool NexMenu::init() {
         SessionManager::get()->refreshPublicRooms();
         onCommunityRetry(nullptr);  // fresh Recruit / Forum / Showcase lists
         community::refreshMe();
+        maybeShowCommunityIntro();
     }
     buildTab();
     // Creators: a scrolling column on the right of the menu. Menu and column are moved left together
