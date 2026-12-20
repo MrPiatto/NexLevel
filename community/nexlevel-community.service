@@ -6,8 +6,8 @@ After=network-online.target
 User=nexlevel
 Environment=NEXLEVEL_DB=/var/lib/nexlevel/community.db
 Environment=NEXLEVEL_WORDS=/etc/nexlevel/words.txt
-# Your Geometry Dash account ID (admin + developer star). Several: 1,2,3
-Environment=NEXLEVEL_ADMINS=0
+# Admins (developer star + moderation): GD account IDs, comma separated. 20832802 = MrPiatto
+Environment=NEXLEVEL_ADMINS=20832802
 ExecStart=/usr/bin/python3 /opt/nexlevel/community/server.py --host 127.0.0.1 --port 8090
 Restart=always
 NoNewPrivileges=true
