@@ -1,0 +1,42 @@
+#pragma once
+// The NexLevel community server (profiles, Recruit, Showcase, Forum): automatic login with the
+// player's Geometry Dash account, checked with Argon. No button: as soon as the player is logged in
+// to GD, NexLevel logs in too, and keeps the session (30 days) in its own saved data.
+#include <Geode/Geode.hpp>
+
+#include <cstdint>
+#include <functional>
+#include <string>
+
+namespace nexlevel::mod::community {
+
+// Address of the community server. Empty: community features stay off (server not online yet).
+inline constexpr const char* kServerUrl = "";
+
+enum class State {
+    Off,          // no server address yet
+    NoGdAccount,  // not logged in to Geometry Dash: community is read-only
+    Working,      // checking the account (a few seconds, the first time)
+    LoggedIn,
+    Failed,       // couldn't verify; tried again next time the main menu opens
+};
+
+State state();
+std::string stateText();          // short text for the menu ("Logging in...", "Log in to GD to post"...)
+std::uint32_t accountId();        // 0 when not logged in
+std::string username();
+bool isDev();                     // the developer star (given by the server, never by the mod)
+
+// Silent: call it whenever the main menu shows. Does nothing if already logged in with the same
+// GD account; logs in again if the account changed or the session ran out.
+void autoLogin();
+// After the player logs out of / switches GD account.
+void forget();
+
+// Requests to the server, with the session when there is one. On 401 the session is dropped and
+// an automatic login starts again. status 0 = no answer.
+using Callback = std::function<void(int status, matjson::Value const& body)>;
+void get(std::string const& path, Callback cb);
+void send(std::string const& method, std::string const& path, matjson::Value const& body, Callback cb);
+
+} // namespace nexlevel::mod::community

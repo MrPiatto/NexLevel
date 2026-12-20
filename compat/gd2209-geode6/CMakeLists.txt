@@ -75,3 +75,7 @@ add_subdirectory($ENV{GEODE_SDK} ${CMAKE_CURRENT_BINARY_DIR}/geode)
 setup_geode_mod(${PROJECT_NAME})
 
 target_link_libraries(${PROJECT_NAME} nexlevel_core)
+
+# Argon: checks the player's GD account for the community server (automatic login).
+CPMAddPackage("gh:GlobedGD/argon@1.4.1")
+target_link_libraries(${PROJECT_NAME} argon)

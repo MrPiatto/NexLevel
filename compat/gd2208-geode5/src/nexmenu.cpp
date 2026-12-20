@@ -1,5 +1,6 @@
 #include "nexmenu.hpp"
 
+#include "community_client.hpp"
 #include "community_stats.hpp"
 #include "presence_overlay.hpp"
 #include "session_manager.hpp"
@@ -1085,6 +1086,7 @@ class $modify(NLMenuLayerButton, MenuLayer) {
     bool init() {
         if (!MenuLayer::init()) return false;
         nexlevel::mod::startOnlinePresence();
+        nexlevel::mod::community::autoLogin();  // silent: uses the GD account the player is logged in with
         constexpr float kSize = 38.f;
         auto* face = CCNode::create();
         face->setContentSize({kSize, kSize});
