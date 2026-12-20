@@ -11,6 +11,9 @@ else()
     set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64")
 endif()
 set(CMAKE_CXX_VISIBILITY_PRESET hidden)
+# Smaller mod: every function/data item in its own section, so the linker can drop what nothing uses
+# (Geode builds with debug info, and lld-link then keeps unused code unless /OPT:REF is asked for).
+add_compile_options(-ffunction-sections -fdata-sections)
 
 project(NexLevel VERSION 0.1.0)
 
@@ -50,6 +53,12 @@ target_include_directories(${PROJECT_NAME} PRIVATE ${NEXLEVEL_MOD}/src)
 target_compile_definitions(${PROJECT_NAME} PRIVATE
     NEXLEVEL_TARGET=3
     NEXLEVEL_GEODE_MAJOR=6)
+# Only unused code is dropped (/OPT:REF); identical-code folding stays off: Geode hooks need distinct functions.
+if (WIN32)
+    target_link_options(${PROJECT_NAME} PRIVATE "LINKER:/OPT:REF")
+else()
+    target_link_options(${PROJECT_NAME} PRIVATE "LINKER:--gc-sections")
+endif()
 
 # Shared Geode-free core.
 set(NEXLEVEL_BUILD_TESTS OFF CACHE BOOL "" FORCE)
