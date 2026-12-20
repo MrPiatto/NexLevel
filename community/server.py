@@ -101,6 +101,8 @@ def now() -> int:
 
 def clean_avatar(a):
     """Profile picture: the first letter, or the player's GD icon (cube ID + colour indexes)."""
+    if isinstance(a, dict) and a.get("type") == "image":
+        return {"type": "image"}  # the uploaded picture (shown once approved)
     if not isinstance(a, dict) or a.get("type") != "icon":
         return {"type": "letter"}
     def num(key, lo, hi, default):
@@ -186,7 +188,11 @@ class Community:
         self.db.executescript(SCHEMA)
         for sql in ("ALTER TABLE recruit ADD COLUMN image_id INTEGER",  # added after the first release
                     "ALTER TABLE showcase ADD COLUMN image_id INTEGER",
-                    "ALTER TABLE accounts ADD COLUMN avatar TEXT NOT NULL DEFAULT '{}'"):
+                    "ALTER TABLE accounts ADD COLUMN avatar TEXT NOT NULL DEFAULT '{}'",
+                    "ALTER TABLE accounts ADD COLUMN pic_id INTEGER",
+                    "ALTER TABLE accounts ADD COLUMN pic_status TEXT NOT NULL DEFAULT ''",
+                    "ALTER TABLE accounts ADD COLUMN pic_blocked INTEGER NOT NULL DEFAULT 0",
+                    "ALTER TABLE images ADD COLUMN kind TEXT NOT NULL DEFAULT 'level'"):
             try:
                 self.db.execute(sql)
             except sqlite3.OperationalError:
@@ -233,11 +239,19 @@ class Community:
         return ["dev"] if account_id in self.admins else []
 
     def avatar_of(self, account_id: int):
-        r = self.one("SELECT avatar FROM accounts WHERE account_id=?", account_id)
-        try:
-            return json.loads(r["avatar"]) if r else {}
-        except (TypeError, ValueError):
+        """What others see: the letter, the GD icon, or the uploaded picture once staff approved it."""
+        r = self.one("SELECT avatar, pic_id, pic_status FROM accounts WHERE account_id=?", account_id)
+        if not r:
             return {}
+        try:
+            avatar = json.loads(r["avatar"] or "{}")
+        except (TypeError, ValueError):
+            avatar = {}
+        if avatar.get("type") == "image":
+            if r["pic_status"] == "approved" and r["pic_id"]:
+                return {"type": "image", "image_id": r["pic_id"]}
+            return {"type": "letter"}
+        return avatar
 
     def name_of(self, account_id: int) -> str:
         row = self.account(account_id)
@@ -582,11 +596,109 @@ class Community:
             raise ApiError(400, "Picture too big")
         return {"id": self.run("INSERT INTO images(author, data, created) VALUES (?,?,?)", me, data, now())}
 
-    def image_get(self, iid: int):
-        r = self.one("SELECT data FROM images WHERE id=? AND hidden=0", iid)
+    def image_get(self, iid: int, headers):
+        r = self.one("SELECT data, kind, author FROM images WHERE id=? AND hidden=0", iid)
         if not r:
             raise ApiError(404, "Not found")
+        if r["kind"] == "avatar" and not self.one("SELECT 1 FROM accounts WHERE pic_id=? AND pic_status='approved'", iid):
+            # not approved yet: only its owner and the staff see it
+            try:
+                viewer = self.who(headers)
+            except ApiError:
+                raise ApiError(404, "Not found")
+            if viewer != r["author"] and viewer not in self.admins:
+                raise ApiError(404, "Not found")
         return {RAW: (bytes(r["data"]), "image/png")}
+
+    def picture_upload(self, me: int, body):
+        acc = self.account(me)
+        if acc["pic_blocked"]:
+            raise ApiError(403, "You can't upload profile pictures")
+        self.limit(me, "image")
+        try:
+            data = base64.b64decode(body.get("png", ""), validate=True)
+        except (ValueError, TypeError):
+            raise ApiError(400, "Bad picture")
+        if len(data) > 200 * 1024 or len(data) < 33 or data[:8] != b"\x89PNG\r\n\x1a\n" or data[12:16] != b"IHDR":
+            raise ApiError(400, "Bad picture")
+        width, height = struct.unpack(">II", data[16:24])
+        if not (16 <= width <= 256 and 16 <= height <= 256):
+            raise ApiError(400, "Picture too big")
+        if acc["pic_id"]:
+            self.run("UPDATE images SET hidden=1 WHERE id=?", acc["pic_id"])
+        iid = self.run("INSERT INTO images(author, data, created, kind) VALUES (?,?,?,'avatar')", me, data, now())
+        self.run("UPDATE accounts SET pic_id=?, pic_status='pending', avatar=? WHERE account_id=?", iid, json.dumps({"type": "image"}), me)
+        return {"id": iid, "status": "pending"}
+
+    def me(self, me: int):
+        acc = self.account(me)
+        return dict(self.profile(me), picture={"image_id": acc["pic_id"], "status": acc["pic_status"], "blocked": bool(acc["pic_blocked"])})
+
+    # -- staff
+    def admin_stats(self, me: int):
+        self.admin_only(me)
+        count = lambda sql: self.one(sql)["n"]
+        return {"accounts": count("SELECT COUNT(*) AS n FROM accounts"),
+                "banned": count("SELECT COUNT(*) AS n FROM accounts WHERE banned=1"),
+                "posts": count("SELECT COUNT(*) AS n FROM posts WHERE hidden=0"),
+                "requests": count("SELECT COUNT(*) AS n FROM recruit WHERE hidden=0 AND closed=0"),
+                "works": count("SELECT COUNT(*) AS n FROM showcase WHERE hidden=0"),
+                "reports": count("SELECT COUNT(*) AS n FROM reports WHERE resolved=0"),
+                "pictures": count("SELECT COUNT(*) AS n FROM accounts WHERE pic_status='pending'")}
+
+    def admin_users(self, me: int, params):
+        self.admin_only(me)
+        q = (params.get("q") or "").strip()[:30]
+        offset = max(0, int(params.get("offset", 0) or 0))
+        sql, args = "SELECT * FROM accounts", []
+        if q:
+            sql += " WHERE username LIKE ? OR CAST(account_id AS TEXT)=?"
+            args += [f"%{q}%", q]
+        rows = self.q(sql + " ORDER BY created DESC LIMIT 20 OFFSET ?", *args, offset)
+        out = []
+        for a in rows:
+            aid = a["account_id"]
+            out.append({"account_id": aid, "username": a["username"], "created": a["created"], "banned": bool(a["banned"]),
+                        "admin": aid in self.admins, "pic_status": a["pic_status"], "pic_id": a["pic_id"],
+                        "pic_blocked": bool(a["pic_blocked"]), "avatar": self.avatar_of(aid),
+                        "posts": self.one("SELECT COUNT(*) AS n FROM posts WHERE author=?", aid)["n"],
+                        "reports": self.one("SELECT COUNT(*) AS n FROM reports WHERE kind='profile' AND target=? AND resolved=0", aid)["n"]})
+        return {"users": out}
+
+    def admin_pictures(self, me: int):
+        self.admin_only(me)
+        rows = self.q("SELECT account_id, username, pic_id FROM accounts WHERE pic_status='pending' AND pic_id IS NOT NULL ORDER BY pic_id LIMIT 40")
+        return {"pictures": [dict(r) for r in rows]}
+
+    def admin_picture(self, me: int, body):
+        self.admin_only(me)
+        target = int(body.get("account_id"))
+        action = body.get("action")
+        acc = self.account(target)
+        if not acc:
+            raise ApiError(404, "No such account")
+        if action == "approve":
+            if not acc["pic_id"]:
+                raise ApiError(400, "No picture")
+            self.run("UPDATE accounts SET pic_status='approved' WHERE account_id=?", target)
+            self.notify(target, "picture", "Your profile picture was approved", None)
+        elif action in ("reject", "remove", "block"):
+            if acc["pic_id"]:
+                self.run("UPDATE images SET hidden=1 WHERE id=?", acc["pic_id"])
+            self.run("UPDATE accounts SET pic_status='rejected', avatar=? WHERE account_id=?", json.dumps({"type": "letter"}), target)
+            if action == "block":
+                self.run("UPDATE accounts SET pic_blocked=1 WHERE account_id=?", target)
+            self.notify(target, "picture", "Your profile picture was removed by the staff", None)
+        elif action == "unblock":
+            self.run("UPDATE accounts SET pic_blocked=0 WHERE account_id=?", target)
+        else:
+            raise ApiError(400, "Bad action")
+        return {"ok": True}
+
+    def admin_resolve(self, me: int, body):
+        self.admin_only(me)
+        self.run("UPDATE reports SET resolved=1 WHERE id=?", int(body.get("report_id")))
+        return {"ok": True}
 
     def own_image(self, me: int, image_id):
         if image_id is None:
@@ -621,7 +733,8 @@ class Community:
         need = self.who
         return [
             ("POST", r"/v1/auth", lambda m, b, p, h: self.auth(b)),
-            ("GET", r"/v1/me", lambda m, b, p, h: self.profile(need(h))),
+            ("GET", r"/v1/me", lambda m, b, p, h: self.me(need(h))),
+            ("POST", r"/v1/me/picture", lambda m, b, p, h: self.picture_upload(need(h), b)),
             ("PUT", r"/v1/me", lambda m, b, p, h: self.update_profile(need(h), b)),
             ("POST", r"/v1/me/activity", lambda m, b, p, h: self.activity(need(h), b)),
             ("GET", r"/v1/profile/(\d+)", lambda m, b, p, h: self.profile(int(m[1]))),
@@ -646,7 +759,12 @@ class Community:
             ("POST", r"/v1/admin/pin", lambda m, b, p, h: self.admin_pin(need(h), b)),
             ("POST", r"/v1/admin/ban", lambda m, b, p, h: self.admin_ban(need(h), b)),
             ("POST", r"/v1/image", lambda m, b, p, h: self.image_upload(need(h), b)),
-            ("GET", r"/v1/image/(\d+)", lambda m, b, p, h: self.image_get(int(m[1]))),
+            ("GET", r"/v1/image/(\d+)", lambda m, b, p, h: self.image_get(int(m[1]), h)),
+            ("GET", r"/v1/admin/stats", lambda m, b, p, h: self.admin_stats(need(h))),
+            ("GET", r"/v1/admin/users", lambda m, b, p, h: self.admin_users(need(h), p)),
+            ("GET", r"/v1/admin/pictures", lambda m, b, p, h: self.admin_pictures(need(h))),
+            ("POST", r"/v1/admin/picture", lambda m, b, p, h: self.admin_picture(need(h), b)),
+            ("POST", r"/v1/admin/resolve", lambda m, b, p, h: self.admin_resolve(need(h), b)),
             ("GET", r"/v1/notice", lambda m, b, p, h: self.notice()),
             ("POST", r"/v1/admin/notice", lambda m, b, p, h: self.notice_set(need(h), b)),
             ("DELETE", r"/v1/admin/notice", lambda m, b, p, h: self.notice_clear(need(h))),
@@ -692,7 +810,7 @@ def make_handler(service: Community):
 
         def _serve(self, method):
             length = int(self.headers.get("Content-Length") or 0)
-            limit = MAX_IMAGE_BODY if self.path == "/v1/image" else MAX_BODY
+            limit = MAX_IMAGE_BODY if self.path in ("/v1/image", "/v1/me/picture") else MAX_BODY
             if length > limit:
                 status, data = 413, {"error": "Too big"}
             else:

@@ -82,4 +82,44 @@ std::vector<std::uint8_t> levelThumbPng(const std::string& levelName) {
     return data;
 }
 
+std::vector<std::uint8_t> squarePng(std::vector<std::uint8_t> const& imageData, int size) {
+    if (imageData.empty() || size <= 0) return {};
+    auto* image = new CCImage();
+    std::vector<std::uint8_t> copy = imageData;
+    if (!image->initWithImageData(copy.data(), static_cast<int>(copy.size()))) {
+        image->release();
+        return {};
+    }
+    auto* tex = new CCTexture2D();
+    const bool ok = tex->initWithImage(image);
+    image->release();
+    if (!ok) {
+        tex->release();
+        return {};
+    }
+    auto* sprite = CCSprite::createWithTexture(tex);
+    tex->release();  // the sprite keeps it
+    const float csf = CCDirector::sharedDirector()->getContentScaleFactor();
+    const float side = static_cast<float>(size) / csf;
+    auto* rt = CCRenderTexture::create(static_cast<int>(side), static_cast<int>(side), kCCTexture2DPixelFormat_RGBA8888);
+    if (!sprite || !rt) return {};
+    const CCSize s = sprite->getContentSize();
+    if (s.width <= 0.f || s.height <= 0.f) return {};
+    sprite->setScale(std::max(side / s.width, side / s.height));  // cover: cut the sides, keep the middle
+    sprite->setPosition({side / 2.f, side / 2.f});
+    rt->beginWithClear(0.f, 0.f, 0.f, 0.f);
+    sprite->visit();
+    rt->end();
+    auto* out = rt->newCCImage(true);
+    if (!out) return {};
+    std::error_code ec;
+    std::filesystem::create_directories(thumbDir(), ec);
+    const auto file = thumbDir() / "profile-picture-upload.png";
+    const bool saved = out->saveToFile(file.string().c_str(), false);
+    out->release();
+    if (!saved) return {};
+    std::ifstream in(file, std::ios::binary);
+    return std::vector<std::uint8_t>((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+}
+
 } // namespace nexlevel::mod

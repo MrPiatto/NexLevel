@@ -40,6 +40,8 @@ matjson::Value const& me();
 void refreshMe();
 // Goes up whenever community data changes (login, lists loaded...): the menu redraws on change.
 int dataVersion();
+// "Bearer <session>" while logged in, otherwise empty (for picture downloads).
+std::string authorization();
 void bump();
 
 // Background (every 90 s, from the first main menu on): system notices from Forg3 Studios

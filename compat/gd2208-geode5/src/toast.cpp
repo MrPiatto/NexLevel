@@ -77,10 +77,12 @@ public:
         auto* card = CCNode::create();
 
         auto* titleLabel = kit::text(title, 8.f, kit::kText, 1);
+        if (titleLabel->getContentSize().width > kWidth - 28.f) titleLabel->setScale((kWidth - 28.f) / titleLabel->getContentSize().width);
         CCLabelTTF* body = nullptr;
         float h = 12.f + titleLabel->getContentSize().height * titleLabel->getScale();
         if (!text.empty()) {
-            body = kit::wrappedText(text, 6.5f, kWidth - 28.f, kit::kMuted);
+            // long texts are cut so the card never grows off screen
+            body = kit::wrappedText(text.size() > 180 ? text.substr(0, 177) + "..." : text, 6.5f, kWidth - 28.f, kit::kMuted);
             h += body->getContentSize().height + 1.f;
         }
         h = std::max(h, 24.f);

@@ -360,7 +360,9 @@ CCNode* buttonBackground(CCSize size, Style style) {
 CCNode* chip(const std::string& caption, ccColor3B color, float fontSize) {
     auto* label = text(caption, fontSize, color, 1);
     const CCSize size{label->getContentSize().width + 10.f, fontSize + 6.f};
-    auto* node = card(size, size.height / 2.f, rgba(color, .14f), rgba(color, .55f), .6f);
+    // Dark inside, coloured outline and text: readable whatever the colour (a see-through tint
+    // of bright colours came out as a solid bright pill with the same-colour text on it).
+    auto* node = card(size, size.height / 2.f, rgba(18, 20, 42, 1.f), rgba(color, .8f), .7f);
     label->setPosition({size.width / 2.f, size.height / 2.f});
     node->addChild(label);
     return node;

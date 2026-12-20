@@ -13,6 +13,7 @@
 #include "ui_common.hpp"
 
 #include <Geode/utils/base64.hpp>
+#include <Geode/utils/file.hpp>
 #include <Geode/utils/web.hpp>
 
 #include <algorithm>
@@ -23,6 +24,7 @@
 #include <ctime>
 #include <functional>
 #include <map>
+#include <optional>
 #include <set>
 #include <span>
 #include <deque>
@@ -189,8 +191,12 @@ CCTexture2D* picture(std::int64_t id) {
     if (auto it = g_pictures.find(id); it != g_pictures.end()) return it->second;
     if (!g_picturesAsked.insert(id).second) return nullptr;
     g_pictureTasks.push_back(geode::async::spawn(
-        web::WebRequest().timeout(compat::seconds(15)).header("User-Agent", "NexLevel-mod").get(std::string(community::kServerUrl) + "/v1/image/" +
-                                                                                                  std::to_string(id)),
+        [&] {
+            auto req = web::WebRequest();
+            req.timeout(compat::seconds(15)).header("User-Agent", "NexLevel-mod");
+            if (auto auth = community::authorization(); !auth.empty()) req.header("Authorization", auth);  // own picture before approval
+            return req.get(std::string(community::kServerUrl) + "/v1/image/" + std::to_string(id));
+        }(),
         [id](web::WebResponse res) {
             if (!res.ok()) return;
             std::vector<std::uint8_t> data(res.data().begin(), res.data().end());
@@ -306,7 +312,35 @@ CCMenuItemSpriteExtra* hitArea(CCSize size, CCObject* target, SEL_MenuHandler se
 }
 // A player's picture: their GD icon (if they chose it) or the first letter of their name.
 CCNode* playerAvatar(const std::string& name, matjson::Value const& avatar, float radius, ccColor3B color = kit::kViolet) {
-    if (avatar["type"].asString().unwrapOr("") != "icon") return kit::avatar(name, color, radius);
+    const std::string type = avatar["type"].asString().unwrapOr("");
+    if (type == "image") {
+        // uploaded picture (approved by the staff, or your own while it waits): round, letter until it loads
+        if (auto* tex = picture(avatar["image_id"].asInt().unwrapOr(0))) {
+            auto* node = CCNode::create();
+            node->setContentSize({radius * 2.f, radius * 2.f});
+            node->setAnchorPoint({.5f, .5f});
+            auto* stencil = CCDrawNode::create();
+            kit::fillCircleSharp(stencil, {radius, radius}, radius, kit::rgba(255, 255, 255, 1.f));
+            auto* clip = CCClippingNode::create(stencil);
+            auto* sprite = CCSprite::createWithTexture(tex);
+            const CCSize ts = sprite->getContentSize();
+            if (ts.width > 0.f && ts.height > 0.f) sprite->setScale(std::max(radius * 2.f / ts.width, radius * 2.f / ts.height));
+            sprite->setPosition({radius, radius});
+            clip->addChild(sprite);
+            node->addChild(clip);
+            auto* ring = CCDrawNode::create();  // smooth edge over the clipped picture
+            for (int k = 0; k < 48; ++k) {
+                const float a0 = 6.2831853f * static_cast<float>(k) / 48.f, a1 = 6.2831853f * static_cast<float>(k + 1) / 48.f;
+                ring->drawSegment({radius + std::cos(a0) * radius, radius + std::sin(a0) * radius},
+                                  {radius + std::cos(a1) * radius, radius + std::sin(a1) * radius}, .45f, kit::rgba(color, .9f));
+            }
+            node->addChild(ring);
+            return node;
+        }
+        return kit::avatar(name, color, radius);
+    }
+    if (type != "icon") return kit::avatar(name, color, radius);
+
     auto* node = CCNode::create();
     node->setContentSize({radius * 2.f, radius * 2.f});
     node->setAnchorPoint({.5f, .5f});
@@ -738,7 +772,10 @@ private:
     std::string m_looking = "nothing";
     std::map<std::string, int> m_skills;
     std::string m_frame = "none";
-    bool m_useIcon = false;  // picture: GD icon (true) or first letter
+    std::string m_avatarType = "letter";  // "letter", "icon" or "image" (uploaded, shown once the staff approves it)
+    std::int64_t m_pictureId = 0;
+    std::string m_pictureStatus;
+    std::optional<arc::TaskHandle<void>> m_pick;  // the file picker (cancelled if the popup closes)
     std::map<std::string, bool> m_notify{{"requests", true}, {"replies", true}, {"applications", true}};
     std::vector<CCNode*> m_dyn;
     bool m_busy = false;
@@ -764,7 +801,11 @@ private:
         if (m_looking.empty()) m_looking = "nothing";
         m_frame = str(me, "frame");
         if (m_frame.empty()) m_frame = "none";
-        m_useIcon = me["avatar"]["type"].asString().unwrapOr("") == "icon";
+        m_avatarType = str(me["avatar"], "type");
+        m_pictureId = me["picture"]["image_id"].asInt().unwrapOr(0);
+        m_pictureStatus = str(me["picture"], "status");
+        if (m_pictureStatus == "pending") m_avatarType = "image";
+        if (m_avatarType != "icon" && m_avatarType != "image") m_avatarType = "letter";
         for (auto* k : kSkills) m_skills[k] = static_cast<int>(me["skills"][k].asInt().unwrapOr(0));
         for (auto* k : kNotify) {
             if (me["notify"][k].isBool()) m_notify[k] = me["notify"][k].asBool().unwrapOr(true);
@@ -843,12 +884,13 @@ private:
         // picture: preview + GD icon / letter / upload
         auto const& me = community::me();
         const std::string name = community::username();
-        dyn(framedAvatar(name, m_frame, 11.f, m_useIcon ? myGdIcon() : matjson::Value()), {kRight + 12.f, kH - 136.f});
+        dyn(framedAvatar(name, m_frame, 11.f, avatarValue()), {kRight + 12.f, kH - 136.f});
+        if (m_avatarType == "image" && m_pictureStatus == "pending") label("Waiting for a staff check", 5.5f, kPink, {kRight + 32.f, kH - 150.f}, true, 1);
         const char* pics[] = {"GD icon", "Letter", "Upload"};
         float px = kRight + 32.f;
         for (int i = 0; i < 3; ++i) {
-            const bool sel = (i == 0 && m_useIcon) || (i == 1 && !m_useIcon);
-            auto* b = chipButton(pics[i], i == 2 ? kGreyChip : kit::kViolet, sel, this, menu_selector(EditProfilePopup::onPicture), i, 6.5f);
+            const bool sel = (i == 0 && m_avatarType == "icon") || (i == 1 && m_avatarType == "letter") || (i == 2 && m_avatarType == "image");
+            auto* b = chipButton(pics[i], kit::kViolet, sel, this, menu_selector(EditProfilePopup::onPicture), i, 6.5f);
             const float w = b->getContentSize().width;
             button(b, {px + w / 2.f, kH - 136.f});
             px += w + 4.f;
@@ -902,14 +944,62 @@ private:
         v = std::clamp(v + (tag % 2 ? 1 : -1), 0, 5);
         later();
     }
+    matjson::Value avatarValue() const {
+        if (m_avatarType == "icon") return myGdIcon();
+        if (m_avatarType == "image" && m_pictureId > 0) return matjson::makeObject({{"type", "image"}, {"image_id", m_pictureId}});
+        return matjson::Value();
+    }
     void onPicture(CCObject* s) {
         const int i = static_cast<CCNode*>(s)->getTag();
         if (i == 2) {
-            toast("Coming soon", "Uploaded pictures need to be checked before others see them", ToastKind::Info);
+            if (m_pictureId > 0 && m_pictureStatus != "rejected" && m_avatarType != "image") {  // an uploaded one already: just use it
+                m_avatarType = "image";
+                later();
+                return;
+            }
+            upload();
             return;
         }
-        m_useIcon = i == 0;
+        m_avatarType = i == 0 ? "icon" : "letter";
         later();
+    }
+    // Pick a PNG/JPG, cut it to a 128 px square, send it. Others see it once the staff approves it.
+    void upload() {
+        Ref<EditProfilePopup> self = this;
+        utils::file::FilePickOptions opts;
+        opts.filters.push_back({"Images", {"*.png", "*.jpg", "*.jpeg"}});
+        m_pick = geode::async::spawn(utils::file::pick(utils::file::PickMode::OpenFile, opts), [self](utils::file::PickResult res) {
+            if (res.isErr()) {
+                toast("Couldn't open the file picker", res.unwrapErr(), ToastKind::Error);
+                return;
+            }
+            auto path = std::move(res).unwrap();
+            if (!path) return;  // cancelled
+            auto bytes = utils::file::readBinary(*path);
+            if (bytes.isErr()) {
+                toast("Couldn't read the picture", "", ToastKind::Error);
+                return;
+            }
+            const auto png = squarePng(bytes.unwrap(), 128);
+            if (png.empty()) {
+                toast("Couldn't use this picture", "Try a PNG or JPG", ToastKind::Error);
+                return;
+            }
+            const auto b64 = utils::base64::encode(std::span<const std::uint8_t>(png.data(), png.size()), utils::base64::Base64Variant::Normal);
+            toast("Uploading...", "", ToastKind::Info);
+            community::send("POST", "/v1/me/picture", matjson::makeObject({{"png", b64}}), [self](int status, matjson::Value const& r) {
+                if (status != 200) {
+                    toast("Couldn't upload", r["error"].asString().unwrapOr("Try again later"), ToastKind::Error);
+                    return;
+                }
+                toast("Picture sent", "Others see it after a quick staff check", ToastKind::Success);
+                self->m_avatarType = "image";
+                self->m_pictureId = r["id"].asInt().unwrapOr(0);
+                self->m_pictureStatus = "pending";
+                community::refreshMe();
+                self->later();
+            });
+        });
     }
     void onFrame(CCObject* s) {
         const int i = std::clamp(static_cast<CCNode*>(s)->getTag(), 0, 5);
@@ -936,7 +1026,9 @@ private:
                                          {"looking_for", m_looking},
                                          {"skills", skills},
                                          {"frame", m_frame},
-                                         {"avatar", m_useIcon ? myGdIcon() : matjson::makeObject({{"type", "letter"}})},
+                                         {"avatar", m_avatarType == "icon"    ? myGdIcon()
+                                                    : m_avatarType == "image" ? matjson::makeObject({{"type", "image"}})
+                                                                              : matjson::makeObject({{"type", "letter"}})},
                                          {"notify", notify}});
         Ref<EditProfilePopup> self = this;
         community::send("PUT", "/v1/me", body, [self](int status, matjson::Value const& res) {
@@ -1189,6 +1281,348 @@ CCMenuItemSpriteExtra* helpButton(CCObject* target, SEL_MenuHandler sel, int pag
     b->setTag(page);
     return b;
 }
+
+// ---------------------------------------------------------------- staff panel (admins only)
+// Users (search, ban, profile pictures), pending pictures, reports, system notice.
+class StaffPopup : public geode::Popup {
+public:
+    static StaffPopup* create() {
+        auto* ret = new StaffPopup();
+        if (ret->init()) {
+            ret->autorelease();
+            return ret;
+        }
+        delete ret;
+        return nullptr;
+    }
+
+private:
+    static constexpr float kW = 450.f, kH = 290.f;
+    int m_tab = 0;  // 0 users, 1 pictures, 2 reports, 3 notice
+    int m_page = 0;
+    std::vector<matjson::Value> m_items;
+    matjson::Value m_stats;
+    bool m_loading = false;
+    std::string m_query;
+    TextInput* m_input = nullptr;   // search (users) / notice text
+    TextInput* m_input2 = nullptr;  // notice minutes
+    std::vector<CCNode*> m_dyn;
+
+    bool init() override {
+        if (!Popup::init(kW, kH, "square02b_001.png", {0, 0, 80, 80})) return false;
+        m_bgSprite->setVisible(false);
+        if (m_closeBtn) m_closeBtn->setVisible(false);
+        auto* panel = kit::card({kW, kH}, 14.f, kit::rgba(16, 18, 38, .98f), kit::rgba(kGold, .9f), 1.f);
+        m_mainLayer->addChildAtPosition(panel, Anchor::Center);
+        panel->setZOrder(-10);
+        load();
+        return true;
+    }
+    void put(CCNode* n, CCPoint at, bool button = false) {
+        if (button) m_buttonMenu->addChildAtPosition(n, Anchor::BottomLeft, at);
+        else m_mainLayer->addChildAtPosition(n, Anchor::BottomLeft, at);
+        m_dyn.push_back(n);
+    }
+    CCLabelTTF* text(const std::string& s, float size, CCPoint at, ccColor3B c = kit::kText, int weight = 0, CCPoint anchor = {0.f, .5f}) {
+        auto* l = kit::text(s, size, c, weight);
+        l->setAnchorPoint(anchor);
+        put(l, at);
+        return l;
+    }
+    CCMenuItemSpriteExtra* btn(const std::string& s, float w, kit::Style st, SEL_MenuHandler sel, int tag, CCPoint at) {
+        auto* b = kit::button(s, {w, 16.f}, st, this, sel, 6.5f);
+        b->setTag(tag);
+        put(b, at, true);
+        return b;
+    }
+    void later() {
+        Ref<StaffPopup> self = this;
+        queueInMainThread([self] { self->rebuild(); });
+    }
+    void load() {
+        m_loading = true;
+        m_items.clear();
+        Ref<StaffPopup> self = this;
+        community::get("/v1/admin/stats", [self](int status, matjson::Value const& body) {
+            if (status == 200) self->m_stats = body;
+            self->rebuild();
+        });
+        std::string path;
+        const char* key = "";
+        if (m_tab == 0) {
+            path = "/v1/admin/users";
+            if (!m_query.empty()) {
+                std::string enc;
+                for (unsigned char c : m_query) {
+                    if (std::isalnum(c)) enc += static_cast<char>(c);
+                    else {
+                        char b[4];
+                        std::snprintf(b, sizeof b, "%%%02X", c);
+                        enc += b;
+                    }
+                }
+                path += "?q=" + enc;
+            }
+            key = "users";
+        } else if (m_tab == 1) {
+            path = "/v1/admin/pictures";
+            key = "pictures";
+        } else if (m_tab == 2) {
+            path = "/v1/admin/reports";
+            key = "reports";
+        }
+        if (path.empty()) {
+            m_loading = false;
+            rebuild();
+            return;
+        }
+        const std::string k = key;
+        community::get(path, [self, k](int status, matjson::Value const& body) {
+            self->m_loading = false;
+            self->m_items.clear();
+            if (status == 200) {
+                if (auto list = body[k].asArray(); list.isOk()) self->m_items = list.unwrap();
+            } else {
+                toast("Staff", body["error"].asString().unwrapOr("Couldn't load"), ToastKind::Error);
+            }
+            self->rebuild();
+        });
+        rebuild();
+    }
+    void rebuild() {
+        std::string typed = m_input ? std::string(m_input->getString()) : m_query;
+        for (auto* n : m_dyn) n->removeFromParent();
+        m_dyn.clear();
+        m_input = m_input2 = nullptr;
+        // header
+        auto* star = goldStar(5.f);
+        put(star, {20.f, kH - 18.f});
+        text("Staff", 12.f, {30.f, kH - 18.f}, kit::kText, 1);
+        auto n = [&](const char* k) { return std::to_string(m_stats[k].asInt().unwrapOr(0)); };
+        text(n("accounts") + " accounts  -  " + n("banned") + " banned  -  " + n("posts") + " posts  -  " + n("requests") + " requests  -  " +
+                 n("works") + " works",
+             6.5f, {76.f, kH - 18.f}, kit::kMuted);
+        put(kit::button("", {20.f, 20.f}, kit::Style::Ghost, this, menu_selector(StaffPopup::onDone), 9.f, "close"), {kW - 18.f, kH - 18.f}, true);
+        const std::string tabs[] = {"Users", "Pictures (" + n("pictures") + ")", "Reports (" + n("reports") + ")", "Notice"};
+        float x = 16.f;
+        for (int i = 0; i < 4; ++i) {
+            auto* b = chipButton(tabs[i], i == 1 ? kPink : i == 2 ? kGold : kit::kViolet, m_tab == i, this, menu_selector(StaffPopup::onTab), i, 7.5f);
+            const float w = b->getContentSize().width;
+            put(b, {x + w / 2.f, kH - 42.f}, true);
+            x += w + 6.f;
+        }
+        if (m_tab == 3) return buildNotice();
+        if (m_tab == 0) {
+            put(kit::card({220.f, 18.f}, 9.f, kit::rgba(12, 14, 30, 1.f), kit::rgba(kit::kViolet, .5f), .6f), {kW - 150.f, kH - 42.f});
+            m_input = TextInput::create(206.f, "Name or account ID", "chatFont.fnt");
+            m_input->hideBG();
+            compat::alignLeft(m_input);
+            m_input->setCommonFilter(compat::kChatFilter);
+            m_input->setMaxCharCount(30);
+            m_input->setString(typed);
+            put(m_input, {kW - 150.f, kH - 42.f});
+            btn("Search", 44.f, kit::Style::Secondary, menu_selector(StaffPopup::onSearch), 0, {kW - 22.f - 6.f, kH - 42.f});
+        }
+        if (m_loading) {
+            text("Loading...", 9.f, {kW / 2.f, kH / 2.f - 10.f}, kit::kMuted, 0, {.5f, .5f});
+            return;
+        }
+        if (m_items.empty()) {
+            text(m_tab == 1 ? "No pictures waiting" : m_tab == 2 ? "No open reports" : "Nobody found", 9.f, {kW / 2.f, kH / 2.f - 10.f}, kit::kMuted, 0,
+                 {.5f, .5f});
+            return;
+        }
+        if (m_tab == 0) buildUsers();
+        else if (m_tab == 1) buildPictures();
+        else buildReports();
+    }
+    void pager(std::size_t total, std::size_t per) {
+        if (total <= per) return;
+        const int pages = static_cast<int>((total + per - 1) / per);
+        m_page = std::clamp(m_page, 0, pages - 1);
+        btn("<", 18.f, kit::Style::Secondary, menu_selector(StaffPopup::onPage), -1, {kW - 80.f, 14.f});
+        text(std::to_string(m_page + 1) + " / " + std::to_string(pages), 7.f, {kW - 56.f, 14.f}, kit::kMuted, 1, {.5f, .5f});
+        btn(">", 18.f, kit::Style::Secondary, menu_selector(StaffPopup::onPage), 1, {kW - 32.f, 14.f});
+    }
+    void buildUsers() {
+        constexpr std::size_t per = 8;
+        pager(m_items.size(), per);
+        const std::size_t first = static_cast<std::size_t>(m_page) * per;
+        for (std::size_t i = first; i < m_items.size() && i < first + per; ++i) {
+            auto const& u = m_items[i];
+            const float y = kH - 70.f - static_cast<float>(i - first) * 26.f;
+            put(kit::card({kW - 24.f, 23.f}, 7.f, kit::rgba(30, 34, 66, .85f), kit::rgba(kit::kViolet, .25f), .5f), {kW / 2.f, y});
+            put(playerAvatar(str(u, "username"), u["avatar"], 8.f), {28.f, y});
+            auto* name = text(str(u, "username"), 7.5f, {40.f, y + 4.f}, kit::kText, 1);
+            if (name->getContentSize().width > 90.f) name->setScale(90.f / name->getContentSize().width);
+            text("ID " + std::to_string(num(u, "account_id")) + "  -  " + std::to_string(num(u, "posts")) + " posts" +
+                     (num(u, "reports") > 0 ? "  -  " + std::to_string(num(u, "reports")) + " reports" : ""),
+                 5.5f, {40.f, y - 5.f}, kit::kMuted);
+            float cx = 150.f;
+            auto chip = [&](const std::string& t, ccColor3B c) {
+                auto* ch = kit::chip(t, c, 5.f);
+                put(ch, {cx + ch->getContentSize().width / 2.f, y});
+                cx += ch->getContentSize().width + 3.f;
+            };
+            if (u["admin"].asBool().unwrapOr(false)) chip("STAFF", kGold);
+            if (u["banned"].asBool().unwrapOr(false)) chip("BANNED", kit::kDanger);
+            const auto pic = str(u, "pic_status");
+            if (pic == "pending") chip("PIC WAITING", kPink);
+            else if (pic == "approved") chip("PIC", kit::kTeal);
+            if (u["pic_blocked"].asBool().unwrapOr(false)) chip("NO UPLOADS", kit::kDanger);
+            if (u["admin"].asBool().unwrapOr(false)) continue;
+            const int tag = static_cast<int>(i);
+            const bool banned = u["banned"].asBool().unwrapOr(false);
+            btn(banned ? "Unban" : "Ban", 40.f, banned ? kit::Style::Secondary : kit::Style::Danger, menu_selector(StaffPopup::onBan), tag, {kW - 36.f, y});
+            const bool blocked = u["pic_blocked"].asBool().unwrapOr(false);
+            btn(blocked ? "Allow pics" : "Block pics", 50.f, kit::Style::Secondary, menu_selector(StaffPopup::onBlockPics), tag, {kW - 85.f, y});
+            if (pic == "approved" || pic == "pending") {
+                btn("Remove pic", 50.f, kit::Style::Secondary, menu_selector(StaffPopup::onRemovePic), tag, {kW - 140.f, y});
+            }
+        }
+    }
+    void buildPictures() {
+        constexpr std::size_t per = 8;
+        pager(m_items.size(), per);
+        const std::size_t first = static_cast<std::size_t>(m_page) * per;
+        for (std::size_t i = first; i < m_items.size() && i < first + per; ++i) {
+            auto const& p = m_items[i];
+            const std::size_t k = i - first;
+            const float cx = 64.f + static_cast<float>(k % 4) * 107.f;
+            const float cy = kH - 108.f - static_cast<float>(k / 4) * 104.f;
+            put(kit::card({98.f, 96.f}, 9.f, kit::rgba(30, 34, 66, .85f), kit::rgba(kPink, .35f), .6f), {cx, cy});
+            put(playerAvatar(str(p, "username"), matjson::makeObject({{"type", "image"}, {"image_id", num(p, "pic_id")}}), 24.f, kPink), {cx, cy + 16.f});
+            auto* l = text(str(p, "username"), 6.5f, {cx, cy - 14.f}, kit::kText, 1, {.5f, .5f});
+            if (l->getContentSize().width > 90.f) l->setScale(90.f / l->getContentSize().width);
+            btn("Approve", 42.f, kit::Style::Primary, menu_selector(StaffPopup::onApprove), static_cast<int>(i), {cx - 23.f, cy - 33.f});
+            btn("Reject", 42.f, kit::Style::Danger, menu_selector(StaffPopup::onReject), static_cast<int>(i), {cx + 23.f, cy - 33.f});
+        }
+    }
+    void buildReports() {
+        constexpr std::size_t per = 8;
+        pager(m_items.size(), per);
+        const std::size_t first = static_cast<std::size_t>(m_page) * per;
+        for (std::size_t i = first; i < m_items.size() && i < first + per; ++i) {
+            auto const& r = m_items[i];
+            const float y = kH - 70.f - static_cast<float>(i - first) * 26.f;
+            put(kit::card({kW - 24.f, 23.f}, 7.f, kit::rgba(30, 34, 66, .85f), kit::rgba(kGold, .25f), .5f), {kW / 2.f, y});
+            const auto kind = str(r, "kind");
+            auto* ch = kit::chip(kind, kGold, 5.5f);
+            put(ch, {24.f + ch->getContentSize().width / 2.f, y});
+            text("#" + std::to_string(num(r, "target")) + "  by account " + std::to_string(num(r, "reporter")) + "  -  " + ago(num(r, "created")), 6.f,
+                 {30.f + ch->getContentSize().width, y + 4.f}, kit::kMuted);
+            auto* why = text(str(r, "reason").empty() ? "(no reason)" : shorten(str(r, "reason"), 80), 6.5f, {30.f + ch->getContentSize().width, y - 5.f});
+            if (why->getContentSize().width > 230.f) why->setScale(230.f / why->getContentSize().width);
+            const int tag = static_cast<int>(i);
+            btn("Dismiss", 44.f, kit::Style::Secondary, menu_selector(StaffPopup::onDismiss), tag, {kW - 38.f, y});
+            btn(kind == "profile" ? "Remove pic" : "Hide", 50.f, kit::Style::Danger, menu_selector(StaffPopup::onHide), tag, {kW - 92.f, y});
+        }
+    }
+    void buildNotice() {
+        text("System notice - every player with NexLevel 2.0+ sees it as a notification (within ~2 minutes)", 6.5f, {20.f, kH - 70.f}, kit::kMuted);
+        put(kit::card({kW - 40.f, 20.f}, 8.f, kit::rgba(12, 14, 30, 1.f), kit::rgba(kGold, .5f), .6f), {kW / 2.f, kH - 92.f});
+        m_input = TextInput::create(kW - 52.f, "Server restart in 10 minutes - save and close your rooms", "chatFont.fnt");
+        m_input->hideBG();
+        compat::alignLeft(m_input);
+        m_input->setCommonFilter(compat::kChatFilter);
+        m_input->setMaxCharCount(140);
+        put(m_input, {kW / 2.f, kH - 92.f});
+        text("Show for (minutes)", 7.f, {20.f, kH - 120.f}, kit::kText, 1);
+        put(kit::card({60.f, 20.f}, 8.f, kit::rgba(12, 14, 30, 1.f), kit::rgba(kGold, .5f), .6f), {150.f, kH - 120.f});
+        m_input2 = TextInput::create(50.f, "30", "chatFont.fnt");
+        m_input2->hideBG();
+        m_input2->setFilter("0123456789");
+        m_input2->setMaxCharCount(5);
+        m_input2->setString("30");
+        put(m_input2, {150.f, kH - 120.f});
+        put(kit::button("Send to everyone", {120.f, 22.f}, kit::Style::Primary, this, menu_selector(StaffPopup::onSendNotice), 8.f),
+            {kW / 2.f + 60.f, kH - 160.f}, true);
+        put(kit::button("Clear notice", {90.f, 22.f}, kit::Style::Secondary, this, menu_selector(StaffPopup::onClearNotice), 8.f),
+            {kW / 2.f - 60.f, kH - 160.f}, true);
+    }
+    matjson::Value const* item(CCObject* s) {
+        const auto i = static_cast<std::size_t>(static_cast<CCNode*>(s)->getTag());
+        return i < m_items.size() ? &m_items[i] : nullptr;
+    }
+    void act(const std::string& method, const std::string& path, matjson::Value body, const std::string& done) {
+        Ref<StaffPopup> self = this;
+        community::send(method, path, body, [self, done](int status, matjson::Value const& res) {
+            if (status == 200) {
+                toast("Staff", done, ToastKind::Success);
+                invalidate(g_forum);
+                invalidate(g_recruit);
+                invalidate(g_showcase);
+                self->load();
+            } else {
+                toast("Staff", res["error"].asString().unwrapOr("Error " + std::to_string(status)), ToastKind::Error);
+            }
+        });
+    }
+    void picture(CCObject* s, const char* action, const std::string& done) {
+        if (auto* u = item(s)) act("POST", "/v1/admin/picture", matjson::makeObject({{"account_id", num(*u, "account_id")}, {"action", action}}), done);
+    }
+    void onTab(CCObject* s) {
+        m_tab = std::clamp(static_cast<CCNode*>(s)->getTag(), 0, 3);
+        m_page = 0;
+        Ref<StaffPopup> self = this;
+        queueInMainThread([self] { self->load(); });
+    }
+    void onPage(CCObject* s) {
+        m_page += static_cast<CCNode*>(s)->getTag();
+        later();
+    }
+    void onSearch(CCObject*) {
+        m_query = m_input ? std::string(m_input->getString()) : "";
+        m_page = 0;
+        Ref<StaffPopup> self = this;
+        queueInMainThread([self] { self->load(); });
+    }
+    void onBan(CCObject* s) {
+        auto* u = item(s);
+        if (!u) return;
+        const bool ban = !(*u)["banned"].asBool().unwrapOr(false);
+        const auto id = num(*u, "account_id");
+        const std::string name = str(*u, "username");
+        Ref<StaffPopup> self = this;
+        geode::createQuickPopup(ban ? "Ban this player?" : "Unban this player?",
+                                ban ? name + " can't post anymore and everything they posted is hidden." : name + " can post again.", "Cancel",
+                                ban ? "Ban" : "Unban", [self, id, ban](FLAlertLayer*, bool yes) {
+                                    if (yes) self->act("POST", "/v1/admin/ban", matjson::makeObject({{"account_id", id}, {"banned", ban}}),
+                                                       ban ? "Banned" : "Unbanned");
+                                });
+    }
+    void onBlockPics(CCObject* s) {
+        auto* u = item(s);
+        if (!u) return;
+        const bool blocked = (*u)["pic_blocked"].asBool().unwrapOr(false);
+        picture(s, blocked ? "unblock" : "block", blocked ? "Uploads allowed again" : "Picture removed, uploads blocked");
+    }
+    void onRemovePic(CCObject* s) { picture(s, "remove", "Picture removed"); }
+    void onApprove(CCObject* s) { picture(s, "approve", "Picture approved"); }
+    void onReject(CCObject* s) { picture(s, "reject", "Picture rejected"); }
+    void onDismiss(CCObject* s) {
+        if (auto* r = item(s)) act("POST", "/v1/admin/resolve", matjson::makeObject({{"report_id", num(*r, "id")}}), "Report dismissed");
+    }
+    void onHide(CCObject* s) {
+        auto* r = item(s);
+        if (!r) return;
+        const auto kind = str(*r, "kind");
+        if (kind == "profile") {
+            act("POST", "/v1/admin/picture", matjson::makeObject({{"account_id", num(*r, "target")}, {"action", "remove"}}), "Picture removed");
+            act("POST", "/v1/admin/resolve", matjson::makeObject({{"report_id", num(*r, "id")}}), "Report closed");
+            return;
+        }
+        act("POST", "/v1/admin/hide", matjson::makeObject({{"kind", kind}, {"target", num(*r, "target")}}), "Hidden");
+    }
+    void onSendNotice(CCObject*) {
+        if (!m_input || std::string(m_input->getString()).empty()) return;
+        const auto minutes = m_input2 ? parseId(m_input2->getString()) : 30;
+        act("POST", "/v1/admin/notice", matjson::makeObject({{"text", std::string(m_input->getString())}, {"minutes", minutes > 0 ? minutes : 30}}),
+            "Notice sent");
+    }
+    void onClearNotice(CCObject*) { act("DELETE", "/v1/admin/notice", matjson::Value::object(), "Notice cleared"); }
+    void onDone(CCObject*) { this->onClose(nullptr); }
+};
 
 std::string recruitPath(int role) {
     static const char* roles[] = {"", "decorator", "layout", "playtester"};
@@ -1586,8 +2020,8 @@ void NexMenu::buildProfile() {
     add(text, 176.f, 75.f);
     addText("Only what you write here is public. Your GD account is checked with Argon.", 5.2f, 176.f, 27.f, kit::kMuted);
     if (community::isDev()) {
-        addButton(kit::button("Send notice", {66.f, 14.f}, kit::Style::Ghost, this, menu_selector(NexMenu::onAdminNotice), 6.f, "warning"), 404.f,
-                  9.f);
+        addButton(kit::button("Staff panel", {74.f, 16.f}, kit::Style::Secondary, this, menu_selector(NexMenu::onAdminNotice), 6.5f, "star"), 400.f,
+                  12.f);
     }
 }
 
@@ -1762,17 +2196,9 @@ void NexMenu::onSupport(CCObject*) {
     if (auto* p = SupportPopup::create()) p->show();
 }
 
-void NexMenu::onAdminNotice(CCObject*) {
+void NexMenu::onAdminNotice(CCObject*) {  // the staff panel
     if (!community::isDev()) return;
-    auto* p = FormPopup::create("System notice", "Shown to everyone running NexLevel (within ~2 minutes)",
-                                {{"Message", "Server restart in 10 minutes - save and close your rooms", 140},
-                                 {"Show for (minutes)", "30", 5, true, "30"}},
-                                {}, false, "", "Send to everyone", [](FormPopup* form, auto const& v, auto const&) {
-                                    const auto minutes = parseId(v[1]);
-                                    sendForm(form, "POST", "/v1/admin/notice",
-                                             matjson::makeObject({{"text", v[0]}, {"minutes", minutes > 0 ? minutes : 30}}), "Notice sent", nullptr);
-                                });
-    if (p) p->show();
+    if (auto* p = StaffPopup::create()) p->show();
 }
 
 } // namespace nexlevel::mod

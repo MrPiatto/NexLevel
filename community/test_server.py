@@ -76,6 +76,45 @@ class CommunityTest(unittest.TestCase):
         _, data = self.a.call("GET", "/v1/notice")
         self.assertIsNone(data["notice"])
 
+    def test_profile_picture_and_staff(self):
+        import base64, struct, zlib
+        def png(w, h):
+            raw = b"".join(b"\x00" + b"\x00\x00\x00" * w for _ in range(h))
+            def chunk(t, d):
+                return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d))
+            return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
+        status, data = self.a.call("POST", "/v1/me/picture", {"png": base64.b64encode(png(128, 128)).decode()})
+        self.assertEqual(status, 200, data)
+        iid = data["id"]
+        _, me = self.a.call("GET", "/v1/me")
+        self.assertEqual(me["picture"]["status"], "pending")
+        _, other = self.b.call("GET", "/v1/profile/2")
+        self.assertEqual(other["avatar"], {"type": "letter"})  # not approved yet
+        status, _ = self.b.call("GET", f"/v1/image/{iid}")
+        self.assertEqual(status, 404)  # only the owner and staff see it
+        status, _ = self.a.call("GET", f"/v1/image/{iid}")
+        self.assertEqual(status, 200)
+        status, _ = self.a.call("GET", "/v1/admin/pictures")
+        self.assertEqual(status, 403)
+        _, data = self.dev.call("GET", "/v1/admin/pictures")
+        self.assertEqual(data["pictures"][0]["pic_id"], iid)
+        self.dev.call("POST", "/v1/admin/picture", {"account_id": 2, "action": "approve"})
+        _, other = self.b.call("GET", "/v1/profile/2")
+        self.assertEqual(other["avatar"], {"type": "image", "image_id": iid})
+        status, _ = self.b.call("GET", f"/v1/image/{iid}")
+        self.assertEqual(status, 200)
+        self.dev.call("POST", "/v1/admin/picture", {"account_id": 2, "action": "block"})
+        _, other = self.b.call("GET", "/v1/profile/2")
+        self.assertEqual(other["avatar"], {"type": "letter"})
+        status, _ = self.a.call("POST", "/v1/me/picture", {"png": base64.b64encode(png(64, 64)).decode()})
+        self.assertEqual(status, 403)
+        _, users = self.dev.call("GET", "/v1/admin/users?q=Ktu")
+        self.assertEqual(users["users"][0]["account_id"], 2)
+        self.assertTrue(users["users"][0]["pic_blocked"])
+        _, st = self.dev.call("GET", "/v1/admin/stats")
+        self.assertEqual(st["accounts"], 3)
+        self.dev.call("POST", "/v1/admin/ban", {"account_id": 2, "banned": False})
+
     def test_images(self):
         import base64, struct, zlib
         def png(w, h):

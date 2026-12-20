@@ -127,6 +127,7 @@ void loginWithToken(std::string const& token, int account, int userId, std::stri
 State state() { return g_state; }
 matjson::Value const& me() { return g_me; }
 int dataVersion() { return g_version; }
+std::string authorization() { return g_session.empty() ? std::string() : "Bearer " + g_session; }
 void bump() { ++g_version; }
 void countPlacedObject() { ++g_placed; }
 
