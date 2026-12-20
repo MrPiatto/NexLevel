@@ -11,7 +11,7 @@
 namespace nexlevel::mod::community {
 
 // Address of the community server. Empty: community features stay off (server not online yet).
-inline constexpr const char* kServerUrl = "";
+inline constexpr const char* kServerUrl = "https://community.forg3studios.online";
 
 enum class State {
     Off,          // no server address yet

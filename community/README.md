@@ -42,16 +42,17 @@ NEXLEVEL_DB=/var/lib/nexlevel/community.db NEXLEVEL_ADMINS=<your GD account id> 
 NEXLEVEL_WORDS=/etc/nexlevel/words.txt python3 server.py --host 127.0.0.1 --port 8090
 ```
 
-It listens on localhost only: put HTTPS in front (Caddy needs a domain name pointing at
-the server, e.g. `community.example.com`):
+It listens on localhost only, with Caddy in front for HTTPS at
+`community.forg3studios.online` (DNS A record `community` -> the relay's IP):
 
 ```
-community.example.com {
+community.forg3studios.online {
     reverse_proxy 127.0.0.1:8090
 }
 ```
 
-systemd: see `nexlevel-community.service`.
+systemd: see `nexlevel-community.service`. `install.sh <domain>` sets up all of it on Ubuntu
+(python3, Caddy, the service user, the service).
 
 ## Tests
 
