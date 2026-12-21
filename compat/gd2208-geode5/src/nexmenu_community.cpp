@@ -16,6 +16,7 @@
 #include <Geode/utils/file.hpp>
 #include <Geode/utils/web.hpp>
 #include <Geode/modify/ProfilePage.hpp>
+#include <Geode/modify/MenuLayer.hpp>
 
 #include <algorithm>
 #include <cctype>
@@ -3465,7 +3466,44 @@ void placeOnProfile(Ref<ProfilePage> page, int account, int attempt) {
     layer->addChild(pic, 10);
     pic->setPosition({win.width / 2.f - 150.f, win.height / 2.f + 122.f});
 }
+// Main menu: GD's round profile button (under your name) shows your NexLevel picture and frame.
+void placeOnMenuButton(Ref<MenuLayer> menu, int account, int attempt) {
+    if (!menu->getParent()) return;
+    auto it = g_gdProfiles.find(account);
+    if (it == g_gdProfiles.end() || it->second.isNull()) return;
+    auto const& p = it->second;
+    const auto avatar = p["avatar"];
+    if (avatar["type"].asString().unwrapOr("") == "image" && !roundPicture(avatar["image_id"].asInt().unwrapOr(0)) && attempt < 300) {
+        geode::queueInMainThread([menu, account, attempt] { placeOnMenuButton(menu, account, attempt + 1); });
+        return;
+    }
+    auto* btn = typeinfo_cast<CCMenuItemSpriteExtra*>(menu->getChildByIDRecursive("profile-button"));
+    if (!btn) return;
+    auto* sprite = typeinfo_cast<CCSprite*>(btn->getNormalImage());
+    if (!sprite) return;
+    if (auto* old = sprite->getChildByID("nexlevel-menu-picture"_spr)) old->removeFromParent();
+    const CCSize size = sprite->getContentSize();
+    const float radius = std::max(10.f, std::min(size.width, size.height) / 2.f - 4.f);
+    auto* pic = framedAvatar(str(p, "username"), str(p, "frame"), radius, avatar);
+    pic->setID("nexlevel-menu-picture"_spr);
+    pic->setPosition({size.width / 2.f, size.height / 2.f});
+    sprite->setCascadeOpacityEnabled(false);
+    sprite->setOpacity(0);  // GD's yellow person, hidden; the button still works the same
+    sprite->addChild(pic);
+}
 } // namespace
+
+void decorateMenuProfileButton(MenuLayer* menu) {
+    const int account = GJAccountManager::sharedState()->m_accountID;
+    if (account <= 0 || std::string(community::kServerUrl).empty()) return;
+    Ref<MenuLayer> ref = menu;
+    // asked again each time: a new picture or frame shows up when you come back to the menu
+    community::get("/v1/profile/" + std::to_string(account), [ref, account](int status, matjson::Value const& body) {
+        if (status == 200) g_gdProfiles[account] = body;
+        else if (status == 404) g_gdProfiles[account] = matjson::Value();
+        placeOnMenuButton(ref, account, 0);
+    });
+}
 
 void decorateGdProfile(ProfilePage* page, int account) {
     if (account <= 0 || std::string(community::kServerUrl).empty()) return;
@@ -3483,6 +3521,14 @@ void decorateGdProfile(ProfilePage* page, int account) {
 }
 
 } // namespace nexlevel::mod
+
+class $modify(NLProfileMenuLayer, MenuLayer) {
+    bool init() {
+        if (!MenuLayer::init()) return false;
+        nexlevel::mod::decorateMenuProfileButton(this);
+        return true;
+    }
+};
 
 class $modify(NLProfilePage, ProfilePage) {
     void loadPageFromUserInfo(GJUserScore* score) {
