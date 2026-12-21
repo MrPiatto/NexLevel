@@ -79,6 +79,7 @@ CREATE TABLE IF NOT EXISTS notifications (
 CREATE TABLE IF NOT EXISTS images (
     id INTEGER PRIMARY KEY, author INTEGER NOT NULL, data BLOB NOT NULL, created INTEGER NOT NULL,
     hidden INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS post_likes (post_id INTEGER NOT NULL, account_id INTEGER NOT NULL, PRIMARY KEY (post_id, account_id));
 CREATE TABLE IF NOT EXISTS notices (
     id INTEGER PRIMARY KEY, text TEXT NOT NULL, created INTEGER NOT NULL, expires INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS idx_posts_parent ON posts(parent, id);
@@ -192,7 +193,8 @@ class Community:
                     "ALTER TABLE accounts ADD COLUMN pic_id INTEGER",
                     "ALTER TABLE accounts ADD COLUMN pic_status TEXT NOT NULL DEFAULT ''",
                     "ALTER TABLE accounts ADD COLUMN pic_blocked INTEGER NOT NULL DEFAULT 0",
-                    "ALTER TABLE images ADD COLUMN kind TEXT NOT NULL DEFAULT 'level'"):
+                    "ALTER TABLE images ADD COLUMN kind TEXT NOT NULL DEFAULT 'level'",
+                    "ALTER TABLE posts ADD COLUMN reply_to INTEGER"):
             try:
                 self.db.execute(sql)
             except sqlite3.OperationalError:
@@ -477,7 +479,8 @@ class Community:
         replies = self.one("SELECT COUNT(*) AS n FROM posts WHERE parent=? AND hidden=0", r["id"])["n"] if r["parent"] is None else None
         return {"id": r["id"], "author": r["author"], "author_name": self.name_of(r["author"]),
                 "author_badges": self.badges(r["author"]), "author_avatar": self.avatar_of(r["author"]), "category": r["category"], "title": r["title"], "body": r["body"],
-                "created": r["created"], "pinned": bool(r["pinned"]), "replies": replies}
+                "created": r["created"], "pinned": bool(r["pinned"]), "replies": replies, "reply_to": r["reply_to"],
+                "likes": self.one("SELECT COUNT(*) AS n FROM post_likes WHERE post_id=?", r["id"])["n"]}
 
     def forum_list(self, params):
         cat = params.get("category")
@@ -492,12 +495,34 @@ class Community:
         sql += " ORDER BY pinned DESC, id DESC LIMIT 50"
         return {"posts": [self.post_view(r) for r in self.q(sql, *args)]}
 
-    def forum_thread(self, pid: int):
+    def forum_thread(self, pid: int, headers=None):
         root = self.one("SELECT * FROM posts WHERE id=? AND parent IS NULL AND hidden=0", pid)
         if not root:
             raise ApiError(404, "Post not found")
         replies = self.q("SELECT * FROM posts WHERE parent=? AND hidden=0 ORDER BY id LIMIT 200", pid)
-        return {"post": self.post_view(root), "replies": [self.post_view(r) for r in replies]}
+        liked = []
+        try:  # which of these the viewer liked (when logged in)
+            viewer = self.who(headers or {})
+            ids = [pid] + [r["id"] for r in replies]
+            liked = [r["post_id"] for r in self.q(f"SELECT post_id FROM post_likes WHERE account_id=? AND post_id IN ({','.join('?' * len(ids))})",
+                                                   viewer, *ids)]
+        except ApiError:
+            pass
+        return {"post": self.post_view(root), "replies": [self.post_view(r) for r in replies], "liked": liked}
+
+    def forum_like(self, me: int, pid: int, like: bool):
+        self.limit(me, "like")
+        post = self.one("SELECT id, author, parent, title FROM posts WHERE id=? AND hidden=0", pid)
+        if not post:
+            raise ApiError(404, "Post not found")
+        if like:
+            added = not self.one("SELECT 1 FROM post_likes WHERE post_id=? AND account_id=?", pid, me)
+            self.run("INSERT OR IGNORE INTO post_likes(post_id, account_id) VALUES (?,?)", pid, me)
+            if added and post["author"] != me and post["parent"] is None:
+                self.notify(post["author"], "like", f"{self.name_of(me)} liked \"{post['title']}\"", pid, pref="replies")
+        else:
+            self.run("DELETE FROM post_likes WHERE post_id=? AND account_id=?", pid, me)
+        return {"likes": self.one("SELECT COUNT(*) AS n FROM post_likes WHERE post_id=?", pid)["n"]}
 
     def forum_post(self, me: int, body):
         self.limit(me, "post")
@@ -516,9 +541,18 @@ class Community:
             raise ApiError(404, "Post not found")
         text = clean_text(body.get("body"), "body")
         self.check_words(text)
-        rid = self.run("INSERT INTO posts(author, parent, body, created) VALUES (?,?,?,?)", me, pid, text, now())
+        reply_to = body.get("reply_to")
+        target = None
+        if reply_to is not None:
+            target = self.one("SELECT id, author FROM posts WHERE id=? AND parent=? AND hidden=0", reply_to, pid) if isinstance(reply_to, int) else None
+            if not target:
+                raise ApiError(400, "That reply isn't there anymore")
+        rid = self.run("INSERT INTO posts(author, parent, body, created, reply_to) VALUES (?,?,?,?,?)", me, pid, text, now(),
+                       target["id"] if target else None)
         if root["author"] != me:
             self.notify(root["author"], "reply", f"{self.name_of(me)} replied to \"{root['title']}\"", pid, pref="replies")
+        if target and target["author"] not in (me, root["author"]):
+            self.notify(target["author"], "reply", f"{self.name_of(me)} answered you in \"{root['title']}\"", pid, pref="replies")
         return {"id": rid}
 
     # -- reports, notifications
@@ -749,7 +783,9 @@ class Community:
             ("DELETE", r"/v1/showcase/(\d+)/like", lambda m, b, p, h: self.showcase_like(need(h), int(m[1]), False)),
             ("GET", r"/v1/forum", lambda m, b, p, h: self.forum_list(p)),
             ("POST", r"/v1/forum", lambda m, b, p, h: self.forum_post(need(h), b)),
-            ("GET", r"/v1/forum/(\d+)", lambda m, b, p, h: self.forum_thread(int(m[1]))),
+            ("GET", r"/v1/forum/(\d+)", lambda m, b, p, h: self.forum_thread(int(m[1]), h)),
+            ("POST", r"/v1/forum/(\d+)/like", lambda m, b, p, h: self.forum_like(need(h), int(m[1]), True)),
+            ("DELETE", r"/v1/forum/(\d+)/like", lambda m, b, p, h: self.forum_like(need(h), int(m[1]), False)),
             ("POST", r"/v1/forum/(\d+)/reply", lambda m, b, p, h: self.forum_reply(need(h), int(m[1]), b)),
             ("POST", r"/v1/report", lambda m, b, p, h: self.report(need(h), b)),
             ("GET", r"/v1/notifications", lambda m, b, p, h: self.notifications(need(h), p)),

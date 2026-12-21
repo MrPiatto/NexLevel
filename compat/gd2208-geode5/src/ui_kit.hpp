@@ -55,6 +55,8 @@ cocos2d::CCNode* buttonBackground(cocos2d::CCSize size, Style style);
 cocos2d::CCSprite* icon(const std::string& name, float size, cocos2d::ccColor3B color);
 // Background of a notification card (textured, violet outline and glow).
 cocos2d::CCNode* toastBackground(cocos2d::CCSize size);
+// Smooth pill (fully rounded ends), always drawn in exactly these colours (no texture skin).
+cocos2d::CCNode* pill(cocos2d::CCSize size, cocos2d::ccColor4F fill, cocos2d::ccColor4F border, float borderWidth = .8f);
 // Small rounded label ("HOST", "32 ms").
 cocos2d::CCNode* chip(const std::string& caption, cocos2d::ccColor3B color, float fontSize = 7.f);
 // Circle with the first letter of a name.

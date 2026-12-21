@@ -357,12 +357,35 @@ CCNode* buttonBackground(CCSize size, Style style) {
     return node;
 }
 
+CCNode* pill(CCSize size, ccColor4F fill, ccColor4F border, float borderWidth) {
+    auto* node = sized(size);
+    auto* draw = CCDrawNode::create();
+    auto shape = [&](float inset, ccColor4F c) {
+        const float h = size.height - inset * 2.f, r = h / 2.f;
+        const float x0 = inset + r, x1 = size.width - inset - r;
+        if (x1 > x0) {
+            CCPoint rect[4] = {{x0, inset}, {x1, inset}, {x1, size.height - inset}, {x0, size.height - inset}};
+            draw->drawPolygon(rect, 4, c, 0.f, ccColor4F{0, 0, 0, 0});
+        }
+        fillCircle(draw, {x0, size.height / 2.f}, r, c, false);
+        fillCircle(draw, {std::max(x0, x1), size.height / 2.f}, r, c, false);
+    };
+    // the border is the same pill a bit bigger, under the fill (circles below the rectangles)
+    if (borderWidth > 0.f && border.a > 0.f) shape(0.f, border);
+    node->addChild(draw);
+    auto* top = CCDrawNode::create();  // fill on its own node, so it is drawn over the border's circles
+    std::swap(draw, top);
+    shape(borderWidth > 0.f && border.a > 0.f ? borderWidth : 0.f, fill);
+    node->addChild(draw);
+    return node;
+}
+
 CCNode* chip(const std::string& caption, ccColor3B color, float fontSize) {
     auto* label = text(caption, fontSize, color, 1);
     const CCSize size{label->getContentSize().width + 10.f, fontSize + 6.f};
     // Dark inside, coloured outline and text: readable whatever the colour (a see-through tint
     // of bright colours came out as a solid bright pill with the same-colour text on it).
-    auto* node = card(size, size.height / 2.f, rgba(18, 20, 42, 1.f), rgba(color, .8f), .7f);
+    auto* node = pill(size, rgba(20, 22, 46, 1.f), rgba(color, .85f), .8f);
     label->setPosition({size.width / 2.f, size.height / 2.f});
     node->addChild(label);
     return node;

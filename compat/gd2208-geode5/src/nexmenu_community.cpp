@@ -293,8 +293,11 @@ CCMenuItemSpriteExtra* chipButton(const std::string& caption, ccColor3B color, b
     const ccColor3B textColor = selected ? (bright ? ccColor3B{16, 18, 38} : kit::kText) : color;
     auto* label = kit::text(caption, fontSize, textColor, 1);
     const CCSize size{label->getContentSize().width + 12.f, fontSize + 8.f};
-    auto* node = kit::card(size, size.height / 2.f, selected ? kit::rgba(color, 1.f) : kit::rgba(18, 20, 42, 1.f),
-                           kit::rgba(color, selected ? 1.f : .75f), .8f);
+    // Always drawn (never a texture skin), so every chip looks the same whatever its colour.
+    const ccColor3B light{static_cast<GLubyte>(std::min(255, color.r + 60)), static_cast<GLubyte>(std::min(255, color.g + 60)),
+                          static_cast<GLubyte>(std::min(255, color.b + 60))};
+    auto* node = kit::pill(size, selected ? kit::rgba(color, 1.f) : kit::rgba(20, 22, 46, 1.f), selected ? kit::rgba(light, 1.f) : kit::rgba(color, .55f),
+                           selected ? 1.f : .8f);
     label->setPosition({size.width / 2.f, size.height / 2.f});
     node->addChild(label);
     auto* item = CCMenuItemSpriteExtra::create(node, target, sel);
@@ -552,7 +555,7 @@ void sendForm(FormPopup* popup, const std::string& method, const std::string& pa
     });
 }
 
-// A forum post with its replies, and a box to reply.
+// A forum post with its replies: likes, replies to a reply, and a box to answer.
 class ThreadPopup : public geode::Popup {
 public:
     static ThreadPopup* create(std::int64_t id) {
@@ -567,11 +570,19 @@ public:
     }
 
 private:
-    static constexpr float kW = 380.f, kH = 270.f;
+    static constexpr float kW = 400.f, kH = 290.f;
+    static constexpr std::size_t kPer = 3;
     std::int64_t m_id = 0;
     std::vector<CCNode*> m_dyn;
     TextInput* m_reply = nullptr;
     bool m_busy = false;
+    int m_status = 0;  // 0 loading, 200 ok, other: error
+    matjson::Value m_post;
+    std::vector<matjson::Value> m_replies;
+    std::set<std::int64_t> m_liked;
+    int m_page = -1;  // -1: the last page (newest replies)
+    std::int64_t m_replyTo = 0;
+    std::string m_replyName;
 
     bool init() override {
         if (!Popup::init(kW, kH, "square02b_001.png", {0, 0, 80, 80})) return false;
@@ -580,12 +591,10 @@ private:
         auto* panel = kit::card({kW, kH}, 14.f, kit::rgba(16, 18, 38, .98f), kit::rgba(kit::kViolet, .8f), 1.f);
         m_mainLayer->addChildAtPosition(panel, Anchor::Center);
         panel->setZOrder(-10);
-        m_buttonMenu->addChildAtPosition(kit::button("", {20.f, 20.f}, kit::Style::Ghost, this, menu_selector(ThreadPopup::onDone), 9.f, "close"),
-                                         Anchor::TopRight, {-18.f, -18.f});
-        // reply box
-        m_mainLayer->addChildAtPosition(kit::card({kW - 110.f, 22.f}, 7.f, kit::rgba(12, 14, 30, 1.f), kit::rgba(kit::kTeal, .45f), .6f),
-                                        Anchor::BottomLeft, {16.f + (kW - 110.f) / 2.f, 20.f});
-        m_reply = TextInput::create(kW - 120.f, community::state() == community::State::LoggedIn ? "Write a reply..." : "Log in to GD to reply",
+        // answer box (stays while the rest is redrawn)
+        m_mainLayer->addChildAtPosition(kit::card({kW - 112.f, 22.f}, 11.f, kit::rgba(12, 14, 30, 1.f), kit::rgba(kit::kTeal, .55f), .6f),
+                                        Anchor::BottomLeft, {14.f + (kW - 112.f) / 2.f, 18.f});
+        m_reply = TextInput::create(kW - 124.f, community::state() == community::State::LoggedIn ? "Write a reply..." : "Log in to GD to reply",
                                     "chatFont.fnt");
         m_reply->hideBG();
         compat::alignLeft(m_reply);
@@ -593,70 +602,181 @@ private:
         m_reply->setMaxCharCount(600);
         {
             Ref<ThreadPopup> self = this;
-            m_reply->setEnterCallback([self](std::string const&) { queueInMainThread([self] { self->onReply(nullptr); }); });
+            m_reply->setEnterCallback([self](std::string const&) { queueInMainThread([self] { self->onSend(nullptr); }); });
         }
-        m_mainLayer->addChildAtPosition(m_reply, Anchor::BottomLeft, {16.f + (kW - 110.f) / 2.f, 20.f});
-        m_buttonMenu->addChildAtPosition(kit::button("Reply", {70.f, 22.f}, kit::Style::Primary, this, menu_selector(ThreadPopup::onReply), 8.f),
-                                         Anchor::BottomRight, {-52.f, 20.f});
-        m_buttonMenu->addChildAtPosition(kit::button("Report", {50.f, 16.f}, kit::Style::Ghost, this, menu_selector(ThreadPopup::onReport), 6.5f),
-                                         Anchor::TopRight, {-64.f, -18.f});
-        put(kit::text("Loading...", 9.f, kit::kMuted), {kW / 2.f, kH / 2.f});
+        m_mainLayer->addChildAtPosition(m_reply, Anchor::BottomLeft, {14.f + (kW - 112.f) / 2.f, 18.f});
+        m_buttonMenu->addChildAtPosition(kit::button("Reply", {80.f, 22.f}, kit::Style::Primary, this, menu_selector(ThreadPopup::onSend), 8.5f),
+                                         Anchor::BottomRight, {-54.f, 18.f});
+        m_buttonMenu->addChildAtPosition(kit::button("", {20.f, 20.f}, kit::Style::Ghost, this, menu_selector(ThreadPopup::onDone), 9.f, "close"),
+                                         Anchor::TopRight, {-18.f, -18.f});
         load();
         return true;
     }
-    CCNode* put(CCNode* n, CCPoint at) {
-        m_mainLayer->addChildAtPosition(n, Anchor::BottomLeft, at);
+    void put(CCNode* n, CCPoint at, bool button = false) {
+        if (button) m_buttonMenu->addChildAtPosition(n, Anchor::BottomLeft, at);
+        else m_mainLayer->addChildAtPosition(n, Anchor::BottomLeft, at);
         m_dyn.push_back(n);
-        return n;
+    }
+    CCLabelTTF* label(const std::string& s, float size, CCPoint at, ccColor3B c = kit::kText, int weight = 0, float maxW = 0.f, CCPoint anchor = {0.f, .5f}) {
+        auto* l = kit::text(s, size, c, weight);
+        l->setAnchorPoint(anchor);
+        if (maxW > 0.f && l->getContentSize().width > maxW) l->setScale(maxW / l->getContentSize().width);
+        put(l, at);
+        return l;
+    }
+    // heart + number, a button of its own; tag: 0 = the post, i + 1 = reply i
+    void likeButton(std::int64_t postId, std::int64_t likes, int tag, CCPoint at) {
+        const bool on = m_liked.contains(postId);
+        auto* face = CCNode::create();
+        face->setContentSize({36.f, 16.f});
+        face->setAnchorPoint({.5f, .5f});
+        if (auto* heart = kit::icon("heart", 8.f, on ? kPink : kit::kMuted)) {
+            heart->setPosition({8.f, 8.f});
+            face->addChild(heart);
+        }
+        auto* n = kit::text(std::to_string(likes), 7.f, on ? kPink : kit::kMuted, 1);
+        n->setAnchorPoint({0.f, .5f});
+        n->setPosition({16.f, 8.f});
+        face->addChild(n);
+        auto* item = CCMenuItemSpriteExtra::create(face, this, menu_selector(ThreadPopup::onLike));
+        item->setTag(tag);
+        put(item, at, true);
     }
     void load() {
         Ref<ThreadPopup> self = this;
-        community::get("/v1/forum/" + std::to_string(m_id), [self](int status, matjson::Value const& body) { self->fill(status, body); });
+        community::get("/v1/forum/" + std::to_string(m_id), [self](int status, matjson::Value const& body) {
+            self->m_status = status;
+            if (status == 200) {
+                self->m_post = body["post"];
+                self->m_replies.clear();
+                if (auto list = body["replies"].asArray(); list.isOk()) self->m_replies = list.unwrap();
+                self->m_liked.clear();
+                if (auto list = body["liked"].asArray(); list.isOk()) {
+                    for (auto const& v : list.unwrap()) self->m_liked.insert(v.asInt().unwrapOr(0));
+                }
+            }
+            self->fill();
+        });
+        fill();
     }
-    void fill(int status, matjson::Value const& body) {
+    std::string nameOf(std::int64_t replyId) const {
+        for (auto const& r : m_replies) {
+            if (num(r, "id") == replyId) return str(r, "author_name");
+        }
+        return "";
+    }
+    void fill() {
         for (auto* n : m_dyn) n->removeFromParent();
         m_dyn.clear();
-        if (status != 200) {
-            put(kit::text(status == 0 ? "Can't reach the community server" : "This post isn't available", 9.f, kit::kMuted), {kW / 2.f, kH / 2.f});
+        if (m_status == 0) {
+            label("Loading...", 9.f, {kW / 2.f, kH / 2.f}, kit::kMuted, 0, 0.f, {.5f, .5f});
             return;
         }
-        auto const& post = body["post"];
-        auto* title = kit::text(shorten(str(post, "title"), 60), 11.f, kit::kText, 1);
-        title->setAnchorPoint({0.f, .5f});
-        if (title->getContentSize().width > kW - 110.f) title->setScale((kW - 110.f) / title->getContentSize().width);
-        put(title, {16.f, kH - 20.f});
-        auto* by = nameRow(str(post, "author_name"), isDevAccount(post["author_badges"]), 7.f, kit::kMuted, 140.f);
-        put(by, {16.f, kH - 36.f});
-        auto* meta = kit::text(categoryName(str(post, "category")) + "  -  " + ago(num(post, "created")), 6.5f, kit::kMuted);
-        meta->setAnchorPoint({0.f, .5f});
-        put(meta, {16.f + by->getContentSize().width + 6.f, kH - 36.f});
-        auto* text = kit::wrappedText(shorten(str(post, "body"), 420), 7.5f, kW - 32.f, kit::kText);
-        text->setAnchorPoint({0.f, 1.f});
-        put(text, {16.f, kH - 48.f});
-        // replies: the last 6, newest at the bottom
-        std::vector<matjson::Value> replies;
-        if (auto list = body["replies"].asArray(); list.isOk()) replies = list.unwrap();
-        auto* line = CCDrawNode::create();
-        line->drawSegment({16.f, 0.f}, {kW - 16.f, 0.f}, .4f, kit::rgba(kit::kViolet, .35f));
-        put(line, {0.f, 150.f});
-        put(kit::text(std::to_string(replies.size()) + (replies.size() == 1 ? " reply" : " replies"), 7.f, kit::kMuted, 1), {50.f, 140.f});
-        const std::size_t first = replies.size() > 6 ? replies.size() - 6 : 0;
-        float y = 124.f;
-        for (std::size_t i = first; i < replies.size(); ++i) {
-            auto const& r = replies[i];
-            auto* who = nameRow(str(r, "author_name"), isDevAccount(r["author_badges"]), 7.f, ui::kPurpleSoft, 90.f, false);
-            put(who, {18.f, y});
-            auto* msg = kit::text(shorten(str(r, "body"), 120), 7.f, kit::kText);
-            msg->setAnchorPoint({0.f, .5f});
-            const float x = 24.f + who->getContentSize().width;
-            const float room = kW - 18.f - x;
-            if (msg->getContentSize().width > room) msg->setScale(room / msg->getContentSize().width);
-            put(msg, {x, y});
-            y -= 14.f;
+        if (m_status != 200) {
+            label(m_status == 0 ? "Can't reach the community server" : "This post isn't available", 9.f, {kW / 2.f, kH / 2.f}, kit::kMuted, 0, 0.f,
+                  {.5f, .5f});
+            return;
         }
-        if (replies.empty()) put(kit::text("No replies yet", 7.5f, kit::kMuted), {kW / 2.f, 100.f});
+        // the post
+        const float top = kH - 14.f, cardH = 104.f;
+        put(kit::card({kW - 28.f, cardH}, 12.f, kit::rgba(30, 34, 66, .9f), kit::rgba(kit::kViolet, .35f), .7f), {kW / 2.f, top - cardH / 2.f});
+        put(playerAvatar(str(m_post, "author_name"), m_post["author_avatar"], 12.f, categoryColor(str(m_post, "category"))), {34.f, top - 20.f});
+        auto* who = nameRow(str(m_post, "author_name"), isDevAccount(m_post["author_badges"]), 8.f, kit::kText, 140.f);
+        put(who, {52.f, top - 15.f});
+        auto* chip = kit::chip(categoryName(str(m_post, "category")), categoryColor(str(m_post, "category")), 5.5f);
+        put(chip, {52.f + chip->getContentSize().width / 2.f, top - 28.f});
+        label(ago(num(m_post, "created")), 6.f, {56.f + chip->getContentSize().width, top - 28.f}, kit::kMuted);
+        label(shorten(str(m_post, "title"), 70), 11.f, {22.f, top - 46.f}, kit::kText, 1, kW - 48.f);
+        auto* body = kit::wrappedText(shorten(str(m_post, "body"), 300), 7.f, kW - 48.f, {205, 208, 235});
+        body->setAnchorPoint({0.f, 1.f});
+        put(body, {22.f, top - 55.f});
+        likeButton(m_id, num(m_post, "likes"), 0, {kW - 70.f, top - 18.f});
+        // replies, newest page first
+        const float listTop = top - cardH - 12.f;
+        label(std::to_string(m_replies.size()) + (m_replies.size() == 1 ? " reply" : " replies"), 7.5f, {22.f, listTop}, kit::kMuted, 1);
+        const int pages = std::max<int>(1, static_cast<int>((m_replies.size() + kPer - 1) / kPer));
+        if (m_page < 0 || m_page >= pages) m_page = pages - 1;
+        if (pages > 1) {
+            auto* prev = kit::button("<", {18.f, 15.f}, kit::Style::Secondary, this, menu_selector(ThreadPopup::onPage), 8.f);
+            prev->setTag(-1);
+            put(prev, {kW - 86.f, listTop}, true);
+            label(std::to_string(m_page + 1) + " / " + std::to_string(pages), 6.5f, {kW - 62.f, listTop}, kit::kMuted, 1, 0.f, {.5f, .5f});
+            auto* next = kit::button(">", {18.f, 15.f}, kit::Style::Secondary, this, menu_selector(ThreadPopup::onPage), 8.f);
+            next->setTag(1);
+            put(next, {kW - 38.f, listTop}, true);
+        }
+        if (m_replies.empty()) label("No replies yet - be the first", 8.f, {kW / 2.f, listTop - 50.f}, kit::kMuted, 0, 0.f, {.5f, .5f});
+        const std::size_t first = static_cast<std::size_t>(m_page) * kPer;
+        for (std::size_t i = first; i < m_replies.size() && i < first + kPer; ++i) {
+            auto const& r = m_replies[i];
+            const float y = listTop - 26.f - static_cast<float>(i - first) * 38.f;
+            put(kit::card({kW - 28.f, 34.f}, 10.f, kit::rgba(30, 34, 66, .75f), kit::rgba(kit::kViolet, .25f), .5f), {kW / 2.f, y});
+            put(playerAvatar(str(r, "author_name"), r["author_avatar"], 9.f), {32.f, y});
+            auto* name = nameRow(str(r, "author_name"), isDevAccount(r["author_badges"]), 7.f, ui::kPurpleSoft, 110.f);
+            put(name, {46.f, y + 8.f});
+            std::string meta = ago(num(r, "created"));
+            if (const auto to = num(r, "reply_to"); to > 0) {
+                if (auto n = nameOf(to); !n.empty()) meta = "answering " + n + "  -  " + meta;
+            }
+            label(meta, 5.8f, {50.f + name->getContentSize().width, y + 8.f}, kit::kMuted, 0, 150.f);
+            label(shorten(str(r, "body"), 160), 7.f, {46.f, y - 6.f}, kit::kText, 0, kW - 160.f);
+            likeButton(num(r, "id"), num(r, "likes"), static_cast<int>(i) + 1, {kW - 88.f, y});
+            auto* answer = kit::button("Reply", {40.f, 15.f}, kit::Style::Ghost, this, menu_selector(ThreadPopup::onAnswer), 6.5f);
+            answer->setTag(static_cast<int>(i));
+            put(answer, {kW - 42.f, y}, true);
+        }
+        if (m_replyTo > 0) {  // answering one reply: shown over the box, with a way back
+            label("Replying to " + m_replyName, 6.5f, {20.f, 38.f}, kPink, 1);
+            auto* cancel = kit::button("x", {14.f, 12.f}, kit::Style::Ghost, this, menu_selector(ThreadPopup::onCancelAnswer), 7.f);
+            put(cancel, {30.f + kit::text("Replying to " + m_replyName, 6.5f, kPink, 1)->getContentSize().width, 38.f}, true);
+        }
+        put(kit::button("Report", {44.f, 14.f}, kit::Style::Ghost, this, menu_selector(ThreadPopup::onReport), 6.f), {kW - 64.f, kH - 18.f}, true);
     }
-    void onReply(CCObject*) {
+    void onPage(CCObject* s) {
+        m_page += static_cast<CCNode*>(s)->getTag();
+        Ref<ThreadPopup> self = this;
+        queueInMainThread([self] { self->fill(); });
+    }
+    void onAnswer(CCObject* s) {
+        const auto i = static_cast<std::size_t>(static_cast<CCNode*>(s)->getTag());
+        if (i >= m_replies.size()) return;
+        m_replyTo = num(m_replies[i], "id");
+        m_replyName = str(m_replies[i], "author_name");
+        if (m_reply) m_reply->focus();
+        Ref<ThreadPopup> self = this;
+        queueInMainThread([self] { self->fill(); });
+    }
+    void onCancelAnswer(CCObject*) {
+        m_replyTo = 0;
+        m_replyName.clear();
+        Ref<ThreadPopup> self = this;
+        queueInMainThread([self] { self->fill(); });
+    }
+    void onLike(CCObject* s) {
+        if (community::state() != community::State::LoggedIn) {
+            toast("Log in to Geometry Dash", "Likes use your GD account", ToastKind::Warning);
+            return;
+        }
+        const int tag = static_cast<CCNode*>(s)->getTag();
+        matjson::Value* target = tag == 0 ? &m_post : (static_cast<std::size_t>(tag - 1) < m_replies.size() ? &m_replies[tag - 1] : nullptr);
+        if (!target) return;
+        const auto pid = num(*target, "id");
+        const bool like = !m_liked.contains(pid);
+        if (like) m_liked.insert(pid);
+        else m_liked.erase(pid);
+        (*target)["likes"] = std::max<std::int64_t>(0, num(*target, "likes") + (like ? 1 : -1));  // at once; the server's number follows
+        Ref<ThreadPopup> self = this;
+        community::send(like ? "POST" : "DELETE", "/v1/forum/" + std::to_string(pid) + "/like", matjson::Value::object(),
+                        [self, tag](int status, matjson::Value const& res) {
+                            if (status != 200) return;
+                            matjson::Value* t = tag == 0 ? &self->m_post
+                                                         : (static_cast<std::size_t>(tag - 1) < self->m_replies.size() ? &self->m_replies[tag - 1] : nullptr);
+                            if (t) (*t)["likes"] = res["likes"].asInt().unwrapOr(0);
+                            self->fill();
+                        });
+        queueInMainThread([self] { self->fill(); });
+    }
+    void onSend(CCObject*) {
         if (m_busy) return;
         if (community::state() != community::State::LoggedIn) {
             toast("Log in to Geometry Dash", "Replies use your GD account", ToastKind::Warning);
@@ -665,18 +785,22 @@ private:
         const std::string text = m_reply->getString();
         if (text.empty()) return;
         m_busy = true;
+        auto body = matjson::makeObject({{"body", text}});
+        if (m_replyTo > 0) body["reply_to"] = m_replyTo;
         Ref<ThreadPopup> self = this;
-        community::send("POST", "/v1/forum/" + std::to_string(m_id) + "/reply", matjson::makeObject({{"body", text}}),
-                        [self](int status, matjson::Value const& res) {
-                            self->m_busy = false;
-                            if (status != 200) {
-                                toast("Couldn't reply", res["error"].asString().unwrapOr("Try again later"), ToastKind::Error);
-                                return;
-                            }
-                            self->m_reply->setString("");
-                            invalidate(g_forum);
-                            self->load();
-                        });
+        community::send("POST", "/v1/forum/" + std::to_string(m_id) + "/reply", body, [self](int status, matjson::Value const& res) {
+            self->m_busy = false;
+            if (status != 200) {
+                toast("Couldn't reply", res["error"].asString().unwrapOr("Try again later"), ToastKind::Error);
+                return;
+            }
+            self->m_reply->setString("");
+            self->m_replyTo = 0;
+            self->m_replyName.clear();
+            self->m_page = -1;  // show the newest
+            invalidate(g_forum);
+            self->load();
+        });
     }
     void onReport(CCObject*) {
         if (community::state() != community::State::LoggedIn) return;
@@ -792,6 +916,7 @@ private:
     std::optional<arc::TaskHandle<void>> m_pick;  // the file picker (cancelled if the popup closes)
     std::map<std::string, bool> m_notify{{"requests", true}, {"replies", true}, {"applications", true}};
     std::vector<CCNode*> m_dyn;
+    std::vector<CCMenuItemSpriteExtra*> m_squares;  // the skill squares (hover)
     bool m_busy = false;
 
     static constexpr const char* kSkills[] = {"layout", "deco", "effects", "gameplay", "playtesting"};
@@ -842,7 +967,8 @@ private:
         label("Gold, Inferno, Galaxy: coming soon", 5.5f, kGold, {kRight, kH - 252.f}, false);
         label("Notify me", 8.f, kit::kText, {16.f, kH - 208.f}, false);
         m_buttonMenu->addChildAtPosition(kit::button("Cancel", {74.f, 22.f}, kit::Style::Secondary, this, menu_selector(EditProfilePopup::onDone), 8.f),
-                                         Anchor::BottomRight, {-136.f, 20.f});
+                                         Anchor::BottomRight, {-152.f, 20.f});
+        this->scheduleUpdate();
         m_buttonMenu->addChildAtPosition(kit::button("Save", {90.f, 22.f}, kit::Style::Primary, this, menu_selector(EditProfilePopup::onSave), 9.f),
                                          Anchor::BottomRight, {-58.f, 20.f});
         rebuild();
@@ -875,25 +1001,22 @@ private:
             button(b, {x + w / 2.f, kH - 90.f});
             x += w + 5.f;
         }
-        // skills: 5 squares each, - and +
+        // skills: tap a square to set the level (tap the same one again to go one down); they grow under the mouse
+        m_squares.clear();
         for (int i = 0; i < 5; ++i) {
             const float y = kH - 128.f - static_cast<float>(i) * 15.f;
             label(kSkillNames[i], 7.f, kit::kText, {16.f, y}, true, 0);
             const int level = m_skills[kSkills[i]];
-            auto* draw = CCDrawNode::create();
-            for (int s = 0; s < 5; ++s) {
-                auto pts = kit::roundedRectPoints(14.f, 8.f, 2.5f, 3);
-                for (auto& p : pts) p = p + CCPoint{static_cast<float>(s) * 17.f, -4.f};
-                draw->drawPolygon(pts.data(), static_cast<unsigned int>(pts.size()),
-                                  s < level ? kit::rgba(roleColor(kSkills[i]), 1.f) : kit::rgba(50, 54, 90, 1.f), 0.f, ccColor4F{0, 0, 0, 0});
+            const auto c = roleColor(kSkills[i]);
+            for (int sq = 0; sq < 5; ++sq) {
+                const bool on = sq < level;
+                auto* face = kit::pill({18.f, 10.f}, on ? kit::rgba(c, 1.f) : kit::rgba(40, 44, 84, 1.f), on ? kit::rgba(c, 1.f) : kit::rgba(c, .35f), .7f);
+                auto* item = CCMenuItemSpriteExtra::create(face, this, menu_selector(EditProfilePopup::onSkill));
+                item->setTag(i * 5 + sq);
+                button(item, {106.f + static_cast<float>(sq) * 20.f, y});
+                m_squares.push_back(item);
             }
-            dyn(draw, {110.f, y});
-            auto* minus = kit::button("-", {14.f, 12.f}, kit::Style::Secondary, this, menu_selector(EditProfilePopup::onSkill), 8.f);
-            minus->setTag(i * 2);
-            button(minus, {206.f, y});
-            auto* plus = kit::button("+", {14.f, 12.f}, kit::Style::Secondary, this, menu_selector(EditProfilePopup::onSkill), 8.f);
-            plus->setTag(i * 2 + 1);
-            button(plus, {224.f, y});
+            addLevelText(i, level, y);
         }
         // picture: preview + GD icon / letter / upload
         auto const& me = community::me();
@@ -953,10 +1076,28 @@ private:
         later();
     }
     void onSkill(CCObject* s) {
-        const int tag = static_cast<CCNode*>(s)->getTag();
-        auto& v = m_skills[kSkills[std::clamp(tag / 2, 0, 4)]];
-        v = std::clamp(v + (tag % 2 ? 1 : -1), 0, 5);
+        const int tag = std::clamp(static_cast<CCNode*>(s)->getTag(), 0, 24);
+        auto& v = m_skills[kSkills[tag / 5]];
+        const int wanted = tag % 5 + 1;
+        v = v == wanted ? wanted - 1 : wanted;  // same square again: one less (tap the first twice for 0)
         later();
+    }
+    void addLevelText(int, int level, float y) {
+        static const char* words[] = {"-", "Beginner", "OK", "Good", "Great", "Pro"};
+        label(words[std::clamp(level, 0, 5)], 6.f, kit::kMuted, {202.f, y}, true, 0);
+    }
+    // Mouse over a skill square: it grows a little (eased), like a hover.
+    void update(float dt) override {
+        Popup::update(dt);
+        const auto mouse = geode::cocos::getMousePos();
+        for (auto* sq : m_squares) {
+            if (!sq->getParent()) continue;
+            const auto local = sq->getParent()->convertToNodeSpace(mouse);
+            const bool over = sq->boundingBox().containsPoint(local);
+            const float target = over ? 1.3f : 1.f;
+            const float cur = sq->getScale();
+            sq->setScale(cur + (target - cur) * std::min(1.f, dt * 14.f));
+        }
     }
     matjson::Value avatarValue() const {
         if (m_avatarType == "icon") return myGdIcon();
@@ -1427,7 +1568,8 @@ private:
         }
         if (m_tab == 3) return buildNotice();
         if (m_tab == 0) {
-            put(kit::card({220.f, 18.f}, 9.f, kit::rgba(12, 14, 30, 1.f), kit::rgba(kit::kViolet, .5f), .6f), {kW - 150.f, kH - 42.f});
+            // search: its own row under the tabs (they overlapped)
+            put(kit::card({220.f, 18.f}, 9.f, kit::rgba(12, 14, 30, 1.f), kit::rgba(kit::kViolet, .5f), .6f), {126.f, kH - 66.f});
             m_input = TextInput::create(206.f, "Name or account ID", "chatFont.fnt");
             m_input->hideBG();
             compat::alignLeft(m_input);
@@ -1438,8 +1580,8 @@ private:
                 Ref<StaffPopup> self = this;
                 m_input->setEnterCallback([self](std::string const&) { queueInMainThread([self] { self->onSearch(nullptr); }); });
             }
-            put(m_input, {kW - 150.f, kH - 42.f});
-            btn("Search", 44.f, kit::Style::Secondary, menu_selector(StaffPopup::onSearch), 0, {kW - 22.f - 6.f, kH - 42.f});
+            put(m_input, {126.f, kH - 66.f});
+            btn("Search", 50.f, kit::Style::Secondary, menu_selector(StaffPopup::onSearch), 0, {268.f, kH - 66.f});
         }
         if (m_loading) {
             text("Loading...", 9.f, {kW / 2.f, kH / 2.f - 10.f}, kit::kMuted, 0, {.5f, .5f});
@@ -1463,12 +1605,12 @@ private:
         btn(">", 18.f, kit::Style::Secondary, menu_selector(StaffPopup::onPage), 1, {kW - 32.f, 14.f});
     }
     void buildUsers() {
-        constexpr std::size_t per = 8;
+        constexpr std::size_t per = 7;
         pager(m_items.size(), per);
         const std::size_t first = static_cast<std::size_t>(m_page) * per;
         for (std::size_t i = first; i < m_items.size() && i < first + per; ++i) {
             auto const& u = m_items[i];
-            const float y = kH - 70.f - static_cast<float>(i - first) * 26.f;
+            const float y = kH - 94.f - static_cast<float>(i - first) * 26.f;
             put(kit::card({kW - 24.f, 23.f}, 7.f, kit::rgba(30, 34, 66, .85f), kit::rgba(kit::kViolet, .25f), .5f), {kW / 2.f, y});
             put(playerAvatar(str(u, "username"), u["avatar"], 8.f), {28.f, y});
             auto* name = text(str(u, "username"), 7.5f, {40.f, y + 4.f}, kit::kText, 1);
@@ -1476,7 +1618,8 @@ private:
             text("ID " + std::to_string(num(u, "account_id")) + "  -  " + std::to_string(num(u, "posts")) + " posts" +
                      (num(u, "reports") > 0 ? "  -  " + std::to_string(num(u, "reports")) + " reports" : ""),
                  5.5f, {40.f, y - 5.f}, kit::kMuted);
-            float cx = 150.f;
+            if (auto* info = static_cast<CCLabelTTF*>(m_dyn.back()); info->getContentSize().width > 125.f) info->setScale(125.f / info->getContentSize().width);
+            float cx = 172.f;
             auto chip = [&](const std::string& t, ccColor3B c) {
                 auto* ch = kit::chip(t, c, 5.f);
                 put(ch, {cx + ch->getContentSize().width / 2.f, y});
@@ -1862,7 +2005,12 @@ void NexMenu::buildForum() {
         add(chip, 158.f + cw / 2.f, y - 6.f);
         addText("by " + str(p, "author_name") + "  -  " + ago(num(p, "created")), 6.f, 162.f + cw, y - 6.f, kit::kMuted);
         const auto replies = num(p, "replies");
-        addText(std::to_string(replies) + (replies == 1 ? " reply" : " replies"), 6.5f, 434.f, y, kit::kMuted, 0, {1.f, .5f});
+        auto* rep = addText(std::to_string(replies) + (replies == 1 ? " reply" : " replies"), 6.5f, 434.f, y, kit::kMuted, 0, {1.f, .5f});
+        if (const auto likes = num(p, "likes"); likes > 0) {  // heart + likes, left of the replies
+            const float lx = 434.f - rep->getContentSize().width - 10.f;
+            auto* n = addText(std::to_string(likes), 6.5f, lx, y, kPink, 1, {1.f, .5f});
+            if (auto* heart = kit::icon("heart", 6.5f, kPink)) add(heart, lx - n->getContentSize().width - 6.f, y);
+        }
     }
 }
 

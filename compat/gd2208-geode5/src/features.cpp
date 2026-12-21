@@ -70,6 +70,24 @@ void SessionManager::editorClosed() {
     }
 }
 
+void SessionManager::leaveRoomEditor(int attempts) {
+    geode::queueInMainThread([attempts] {
+        auto* lel = LevelEditorLayer::get();
+        if (!lel || SessionManager::get()->inSession()) return;  // already out, or in a new room
+        auto* scene = CCDirector::sharedDirector()->getRunningScene();
+        if (!scene || typeinfo_cast<CCTransitionScene*>(scene)) {  // mid-transition: try again shortly
+            if (attempts < 20) SessionManager::get()->leaveRoomEditor(attempts + 1);
+            return;
+        }
+        if (lel->m_playbackMode != PlaybackMode::Not && lel->m_editorUI) lel->m_editorUI->onStopPlaytest(nullptr);
+        if (auto* pause = EditorPauseLayer::create(lel)) {
+            pause->retain();
+            pause->onExitNoSave(nullptr);
+            pause->release();
+        }
+    });
+}
+
 // A player's room ended: forget what they could take with them.
 void SessionManager::afterClientSession() {
     GameManager::get()->m_editorClipboard = "";  // no pasting the room into another level later

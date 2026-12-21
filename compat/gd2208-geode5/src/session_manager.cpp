@@ -540,7 +540,7 @@ const sync::Replica* SessionManager::view() const {
     return nullptr;
 }
 
-void SessionManager::endClient(const std::string& message, NotificationIcon icon) {
+void SessionManager::endClient(const std::string& message, NotificationIcon icon, bool leaveEditor) {
     cancelJoinLoading();
     sessionSummary();
     notify(message, icon);
@@ -550,6 +550,7 @@ void SessionManager::endClient(const std::string& message, NotificationIcon icon
     m_menuJoinPending = false;
     m_adoptNext = false;
     afterClientSession();
+    if (leaveEditor) leaveRoomEditor();  // room closed / kicked: nobody stays in the room's level
 }
 
 void SessionManager::tick(float dt) {
@@ -635,8 +636,8 @@ void SessionManager::tick(float dt) {
                 }
                 return;
             }
-            case ClientState::Kicked: endClient("You were removed from the room", NotificationIcon::Warning); return;
-            case ClientState::RoomClosed: endClient("The host closed the room", NotificationIcon::Info); return;
+            case ClientState::Kicked: endClient("You were removed from the room", NotificationIcon::Warning, true); return;
+            case ClientState::RoomClosed: endClient("The host closed the room", NotificationIcon::Info, true); return;
             case ClientState::Disconnected:
                 // Friendly wording: players never see addresses or socket errors (they are in the log).
                 log::warn("NexLevel: connection lost: {}", m_client->lastError());

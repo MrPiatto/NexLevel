@@ -51,6 +51,26 @@ class CommunityTest(unittest.TestCase):
         status, data = c.call("POST", "/v1/auth", {"account_id": 0, "user_id": 1, "username": "x", "argon_token": "ok-0"})
         self.assertEqual(status, 400)
 
+    def test_forum_likes_and_reply_to(self):
+        _, p = self.a.call("POST", "/v1/forum", {"category": "help", "title": "Glow?", "body": "how"})
+        pid = p["id"]
+        _, r1 = self.b.call("POST", f"/v1/forum/{pid}/reply", {"body": "like this"})
+        status, r2 = self.dev.call("POST", f"/v1/forum/{pid}/reply", {"body": "agree", "reply_to": r1["id"]})
+        self.assertEqual(status, 200, r2)
+        status, _ = self.dev.call("POST", f"/v1/forum/{pid}/reply", {"body": "x", "reply_to": 99999})
+        self.assertEqual(status, 400)
+        _, n = self.b.call("GET", "/v1/notifications")
+        self.assertTrue(any("answered you" in x["text"] for x in n["notifications"]))
+        _, l = self.b.call("POST", f"/v1/forum/{pid}/like")
+        self.assertEqual(l["likes"], 1)
+        self.b.call("POST", f"/v1/forum/{pid}/like")
+        _, t = self.b.call("GET", f"/v1/forum/{pid}")
+        self.assertEqual(t["post"]["likes"], 1)
+        self.assertEqual(t["liked"], [pid])
+        self.assertEqual(t["replies"][1]["reply_to"], r1["id"])
+        _, l = self.b.call("DELETE", f"/v1/forum/{pid}/like")
+        self.assertEqual(l["likes"], 0)
+
     def test_avatar(self):
         _, me = self.a.call("GET", "/v1/me")
         self.assertEqual(me["avatar"], {})
