@@ -12,6 +12,8 @@
 #include <algorithm>
 #include <chrono>
 #include <deque>
+#include <map>
+#include <set>
 #include <vector>
 
 using namespace geode::prelude;
@@ -29,6 +31,13 @@ std::deque<arc::TaskHandle<void>> g_tasks;  // keeps requests alive until they f
 matjson::Value g_me;                         // the player's profile (null when not logged in)
 int g_version = 0;
 int g_placed = 0;                            // objects placed in rooms, not sent yet
+Inbox g_inbox;
+std::set<std::int64_t> g_seenInvites;
+std::map<std::int64_t, std::int64_t> g_seenMessage;  // account -> newest message id already announced
+std::int64_t g_openChat = 0;
+bool g_inboxFirst = true;
+std::string g_lastPresence;
+int g_presenceTicks = 0;
 
 constexpr std::int64_t kRefreshBefore = 2 * 86400;  // log in again when the session has < 2 days left
 
@@ -231,6 +240,29 @@ public:
         activity();
     }
 
+    // Every 12 s: invites + messages; your status for friends when it changes (or every minute).
+    void fast(float) {
+        if (std::string(kServerUrl).empty() || g_state != State::LoggedIn) return;
+        auto* sm = SessionManager::get();
+        std::string status = "menu", level, code;
+        if (sm->inSession()) {
+            status = "room";
+            if (auto c = sm->roomCode()) code = *c;
+        } else if (PlayLayer::get()) {
+            status = "playing";
+        } else if (LevelEditorLayer::get()) {
+            status = "editor";
+        }
+        if (auto* lel = LevelEditorLayer::get(); lel && lel->m_level) level = std::string(lel->m_level->m_levelName);
+        const std::string key = status + "|" + level + "|" + code;
+        if (key != g_lastPresence || ++g_presenceTicks >= 5) {
+            g_lastPresence = key;
+            g_presenceTicks = 0;
+            send("POST", "/v1/me/presence", matjson::makeObject({{"status", status}, {"level", level}, {"code", code}}), nullptr);
+        }
+        refreshInbox();
+    }
+
 private:
     Role m_lastRole = Role::None;
     bool m_collabCounted = false;
@@ -288,8 +320,88 @@ void startBackground() {
     static Poller* poller = nullptr;
     if (poller) return;
     poller = new Poller();  // lives for the whole game
-    cocos2d::CCDirector::sharedDirector()->getScheduler()->scheduleSelector(schedule_selector(Poller::tick), poller, 90.f, false);
+    auto* scheduler = cocos2d::CCDirector::sharedDirector()->getScheduler();
+    scheduler->scheduleSelector(schedule_selector(Poller::tick), poller, 90.f, false);
+    scheduler->scheduleSelector(schedule_selector(Poller::fast), poller, 12.f, false);
     poller->tick(0.f);
+}
+
+Inbox const& inbox() { return g_inbox; }
+int unreadMessages() {
+    int n = 0;
+    for (auto const& u : g_inbox.unread) n += static_cast<int>(u["n"].asInt().unwrapOr(0));
+    return n;
+}
+void setOpenChat(std::int64_t account) { g_openChat = account; }
+void dismissInvite(std::int64_t id) {
+    std::erase_if(g_inbox.invites, [id](matjson::Value const& v) { return v["id"].asInt().unwrapOr(0) == id; });
+    send("DELETE", "/v1/invites/" + std::to_string(id), matjson::Value::object(), nullptr);
+    ++g_version;
+}
+
+bool joinFriendRoom(std::string const& code) {
+    if (LevelEditorLayer::get() || PlayLayer::get()) {
+        toast("Join from the main menu", "Leave this level first, then open NexLevel > Friends", ToastKind::Info);
+        return false;
+    }
+    std::string error;
+    if (!SessionManager::get()->joinFromMenu(code, &error)) {
+        toast("Couldn't join", error, ToastKind::Error);
+        return false;
+    }
+    return true;
+}
+
+namespace {
+void announceInvite(matjson::Value const& inv) {
+    const auto id = inv["id"].asInt().unwrapOr(0);
+    const std::string name = inv["username"].asString().unwrapOr("A friend");
+    const std::string code = inv["code"].asString().unwrapOr("");
+    const std::string level = inv["level"].asString().unwrapOr("");
+    if (LevelEditorLayer::get() || PlayLayer::get()) {  // busy: a note, the invite waits in Friends
+        toast(name + " invited you", (level.empty() ? std::string("To their room") : level) + " - join from NexLevel > Friends", ToastKind::Info);
+        return;
+    }
+    geode::createQuickPopup((name + " invites you").c_str(),
+                            "Build together" + (level.empty() ? std::string(".") : " on <cy>" + level + "</c>.") + " Join their room now?", "Later",
+                            "Join", [id, code](FLAlertLayer*, bool join) {
+                                if (!join) return;
+                                if (joinFriendRoom(code)) dismissInvite(id);
+                            });
+}
+} // namespace
+
+void refreshInbox() {
+    if (g_state != State::LoggedIn) return;
+    get("/v1/inbox", [](int status, matjson::Value const& body) {
+        if (status != 200) return;
+        Inbox box;
+        if (auto list = body["invites"].asArray(); list.isOk()) box.invites = list.unwrap();
+        if (auto list = body["unread"].asArray(); list.isOk()) box.unread = list.unwrap();
+        box.friendRequests = static_cast<int>(body["friend_requests"].asInt().unwrapOr(0));
+        const bool first = g_inboxFirst;
+        g_inboxFirst = false;
+        for (auto const& inv : box.invites) {
+            const auto id = inv["id"].asInt().unwrapOr(0);
+            if (g_seenInvites.insert(id).second && !first) announceInvite(inv);
+        }
+        for (auto const& u : box.unread) {
+            const auto who = u["account_id"].asInt().unwrapOr(0);
+            const auto last = u["last"].asInt().unwrapOr(0);
+            auto& seen = g_seenMessage[who];
+            if (last > seen) {
+                if (who != g_openChat && !first) {
+                    const auto n = u["n"].asInt().unwrapOr(1);
+                    toast(u["username"].asString().unwrapOr("A friend"), n > 1 ? std::to_string(n) + " new messages" : std::string("New message"),
+                          ToastKind::Chat);
+                }
+                seen = last;
+            }
+        }
+        if (first && !box.unread.empty()) toast("Private messages", std::to_string(box.unread.size()) + " chat(s) with new messages", ToastKind::Chat);
+        g_inbox = std::move(box);
+        ++g_version;
+    });
 }
 
 void get(std::string const& path, Callback cb) {

@@ -148,7 +148,7 @@ std::string NexMenu::structure() const {
         // Community: new data from the server, login state, page and filters.
         s += "|cv" + std::to_string(community::dataVersion()) + "|cs" + std::to_string(static_cast<int>(community::state())) + "|p" +
              std::to_string(m_communityPage) + "|f" + std::to_string(m_recruitRole) + std::to_string(m_forumCategory) +
-             std::to_string(m_showcaseSort) + m_forumQuery;
+             std::to_string(m_showcaseSort) + m_forumQuery + "|q" + m_peopleQuery;
     }
     return s;
 }
@@ -166,9 +166,10 @@ void NexMenu::buildTab() {
     std::string typedCode = m_codeInput ? std::string(m_codeInput->getString()) : Mod::get()->getSavedValue<std::string>("last-code", "");
     std::string typedChat = m_chatInput ? std::string(m_chatInput->getString()) : std::string();
     std::string typedSearch = m_searchInput ? std::string(m_searchInput->getString()) : m_forumQuery;  // kept while lists reload
+    std::string typedPeople = m_peopleInput ? std::string(m_peopleInput->getString()) : m_peopleQuery;
     for (auto* n : m_dynamic) n->removeFromParent();
     m_dynamic.clear();
-    m_codeInput = m_relayInput = m_chatInput = m_roomNameInput = m_searchInput = nullptr;
+    m_codeInput = m_relayInput = m_chatInput = m_roomNameInput = m_searchInput = m_peopleInput = nullptr;
     m_chatLines.clear();
     m_communityText = nullptr;
     m_shownRooms.clear();
@@ -214,10 +215,11 @@ void NexMenu::buildTab() {
                                          {Tab::Network, "Network", "network"}, {Tab::Settings, "Settings", "settings"}};
     static const TabInfo menuTabs[] = {{Tab::Room, "Rooms", "room"},         {Tab::Recruit, "Recruit", "players"},
                                        {Tab::Forum, "Forum", "chat"},        {Tab::Showcase, "Showcase", "eye"},
-                                       {Tab::Profile, "Profile", "crown"},   {Tab::Settings, "Settings", "settings"}};
+                                       {Tab::Friends, "Friends", "players"}, {Tab::Profile, "Profile", "crown"},
+                                       {Tab::Settings, "Settings", "settings"}};
     const TabInfo* tabs = m_fromEditor ? editorTabs : menuTabs;
-    constexpr int kTabs = 6;
-    const float tabW = 72.f, barW = tabW * kTabs + 8.f;
+    const int kTabs = m_fromEditor ? 6 : 7;
+    const float tabW = m_fromEditor ? 72.f : 62.f, barW = tabW * kTabs + 8.f;
     add(kit::buttonBackground({barW, 26.f}, kit::Style::Secondary), W / 2.f, H - 64.f);
     for (int i = 0; i < kTabs; ++i) {
         const bool sel = m_tab == tabs[i].tab;
@@ -245,10 +247,12 @@ void NexMenu::buildTab() {
         case Tab::Forum: buildForum(); break;
         case Tab::Showcase: buildShowcase(); break;
         case Tab::Profile: buildProfile(); break;
+        case Tab::Friends: buildFriends(); break;
     }
     if (m_codeInput) m_codeInput->setString(typedCode);
     if (m_chatInput) m_chatInput->setString(typedChat);
     if (m_searchInput) m_searchInput->setString(typedSearch);
+    if (m_peopleInput) m_peopleInput->setString(typedPeople);
     SessionManager::get()->setChatOpen(m_tab == Tab::Chat);
     updateLive();
 }
@@ -413,14 +417,16 @@ void NexMenu::buildRoom() {
         }
     }
     const float by = 25.f;
-    float bx = 30.f;
+    float bx = 26.f;
     if (m_fromEditor) {
-        addButton(kit::button("Look here", {92.f, 20.f}, kit::Style::Secondary, this, menu_selector(NexMenu::onLookHere), 8.f), bx + 46.f, by);
-        bx += 98.f;
+        addButton(kit::button("Look here", {80.f, 20.f}, kit::Style::Secondary, this, menu_selector(NexMenu::onLookHere), 8.f), bx + 40.f, by);
+        bx += 86.f;
     }
-    addButton(kit::button("Post in Recruit", {104.f, 20.f}, kit::Style::Secondary, this, menu_selector(NexMenu::onNewRequest), 8.f), bx + 52.f, by);
-    addButton(kit::button(host ? "Close room" : "Leave room", {104.f, 20.f}, kit::Style::Danger, this, menu_selector(NexMenu::onLeave), 8.5f),
-              W - 82.f, by);
+    addButton(kit::button("Invite friends", {94.f, 20.f}, kit::Style::Primary, this, menu_selector(NexMenu::onInviteFriends), 8.f, "players"), bx + 47.f, by);
+    bx += 100.f;
+    addButton(kit::button("Post in Recruit", {98.f, 20.f}, kit::Style::Secondary, this, menu_selector(NexMenu::onNewRequest), 7.5f), bx + 49.f, by);
+    addButton(kit::button(host ? "Close room" : "Leave room", {92.f, 20.f}, kit::Style::Danger, this, menu_selector(NexMenu::onLeave), 8.f),
+              W - 70.f, by);
 }
 
 // ---------------------------------------------------------------- Players

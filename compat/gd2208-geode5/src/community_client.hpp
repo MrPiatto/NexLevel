@@ -50,6 +50,22 @@ void startBackground();
 // Editor: an object placed while in a room (profile "objects placed", sent in batches).
 void countPlacedObject();
 
+// Friends: room invites and unread private messages (checked every 12 s while logged in; your
+// status - menu / editor / in a room - is shared with friends at the same time).
+struct Inbox {
+    std::vector<matjson::Value> invites;  // {id, account_id, username, avatar, code, level}
+    std::vector<matjson::Value> unread;   // {account_id, username, avatar, n, last}
+    int friendRequests = 0;
+};
+Inbox const& inbox();
+int unreadMessages();
+void refreshInbox();
+void dismissInvite(std::int64_t id);
+// Joins a friend's room from the main menu (false + a message when not possible right now).
+bool joinFriendRoom(std::string const& code);
+// The private chat with this account is open (0: none): its messages don't make toasts.
+void setOpenChat(std::int64_t account);
+
 // Requests to the server, with the session when there is one. On 401 the session is dropped and
 // an automatic login starts again. status 0 = no answer.
 using Callback = std::function<void(int status, matjson::Value const& body)>;

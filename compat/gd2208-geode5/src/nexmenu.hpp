@@ -20,7 +20,7 @@ class NexMenu : public geode::Popup {
 public:
     // Editor: Room, Players, Chat, History, Network, Settings.
     // Main menu: Room ("Rooms"), Recruit, Forum, Showcase, Profile, Settings (the community server).
-    enum class Tab { Room, Players, Chat, History, Network, Settings, Recruit, Forum, Showcase, Profile };
+    enum class Tab { Room, Players, Chat, History, Network, Settings, Recruit, Forum, Showcase, Profile, Friends };
     // fromEditor = false: opened from the main menu. Hosting/joining needs the level's editor, so the
     // Room tab explains that instead of showing Host/Join (an open room is still shown and managed).
     static NexMenu* create(bool fromEditor = true);
@@ -128,7 +128,16 @@ protected:
     void onAdminNotice(cocos2d::CCObject*);
     void onOpenProfileTab(cocos2d::CCObject*);
     void onCommunityHelp(cocos2d::CCObject* sender);
-    void onOpenAuthor(cocos2d::CCObject* sender);  // someone's profile from Recruit / Showcase  // "?" of a tab: what it is for
+    void onOpenAuthor(cocos2d::CCObject* sender);  // someone's profile from Recruit / Showcase
+    // Friends tab: search people, GD friends, requests, invites, chats
+    void buildFriends();
+    void onPeopleSearch(cocos2d::CCObject*);
+    void onImportGdFriends(cocos2d::CCObject*);
+    void onFriendProfile(cocos2d::CCObject* sender);
+    void onFriendButton(cocos2d::CCObject* sender);  // tag: entry * 10 + action
+    void onInviteFriends(cocos2d::CCObject*);         // a room's friends invite list
+    std::string m_peopleQuery;
+    geode::TextInput* m_peopleInput = nullptr;  // "?" of a tab: what it is for
     void maybeShowCommunityIntro();                    // the tour, the first time
     int m_communityPage = 0;
     int m_recruitRole = 0;     // 0 all, 1 decorator, 2 layout, 3 playtester

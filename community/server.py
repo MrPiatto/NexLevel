@@ -42,9 +42,9 @@ ROLE_MATCH = {"decorator": ("deco",), "layout": ("layout",), "playtester": ("pla
 # Actions per account and window (seconds): anti-spam.
 LIMITS = {
     "post": (5, 600), "reply": (20, 600), "recruit": (3, DAY), "apply": (20, DAY),
-    "showcase": (5, DAY), "report": (20, DAY), "image": (30, DAY), "room": (30, DAY), "objects": (120, 3600), "like": (120, 3600), "profile": (30, 3600), "auth": (10, 600),
+    "showcase": (5, DAY), "report": (20, DAY), "friend": (60, DAY), "message": (60, 600), "invite": (40, 3600), "search": (120, 3600), "image": (30, DAY), "room": (30, DAY), "objects": (120, 3600), "like": (120, 3600), "profile": (30, 3600), "auth": (10, 600),
 }
-MAX = {"notice": 140, "title": 80, "body": 2000, "about": 300, "level_name": 40, "info": 80, "credits": 120, "message": 300, "reason": 300}
+MAX = {"dm": 500, "code": 24, "notice": 140, "title": 80, "body": 2000, "about": 300, "level_name": 40, "info": 80, "credits": 120, "message": 300, "reason": 300}
 
 SCHEMA = """
 PRAGMA journal_mode=WAL;
@@ -80,6 +80,15 @@ CREATE TABLE IF NOT EXISTS images (
     id INTEGER PRIMARY KEY, author INTEGER NOT NULL, data BLOB NOT NULL, created INTEGER NOT NULL,
     hidden INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS post_likes (post_id INTEGER NOT NULL, account_id INTEGER NOT NULL, PRIMARY KEY (post_id, account_id));
+CREATE TABLE IF NOT EXISTS friend_requests (from_id INTEGER NOT NULL, to_id INTEGER NOT NULL, created INTEGER NOT NULL,
+    PRIMARY KEY (from_id, to_id));
+CREATE TABLE IF NOT EXISTS friendships (a INTEGER NOT NULL, b INTEGER NOT NULL, since INTEGER NOT NULL, PRIMARY KEY (a, b));
+CREATE TABLE IF NOT EXISTS gd_claims (account INTEGER NOT NULL, friend INTEGER NOT NULL, PRIMARY KEY (account, friend));
+CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY, from_id INTEGER NOT NULL, to_id INTEGER NOT NULL, body TEXT NOT NULL,
+    created INTEGER NOT NULL, read INTEGER NOT NULL DEFAULT 0, hidden INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS idx_messages_pair ON messages(from_id, to_id, id);
+CREATE TABLE IF NOT EXISTS invites (id INTEGER PRIMARY KEY, from_id INTEGER NOT NULL, to_id INTEGER NOT NULL, code TEXT NOT NULL,
+    level TEXT NOT NULL, created INTEGER NOT NULL, dismissed INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS notices (
     id INTEGER PRIMARY KEY, text TEXT NOT NULL, created INTEGER NOT NULL, expires INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS idx_posts_parent ON posts(parent, id);
@@ -204,6 +213,7 @@ class Community:
         self.filter = WordFilter(words)
         self.verify = verify
         self.hits: dict[tuple[int, str], list[float]] = {}
+        self.presence: dict[int, dict] = {}  # account -> {"status", "level", "code", "at"} (memory only)
 
     # -- plumbing
     def q(self, sql, *args):
@@ -559,13 +569,18 @@ class Community:
     def report(self, me: int, body):
         self.limit(me, "report")
         kind = body.get("kind")
-        if kind not in ("post", "recruit", "showcase", "profile", "image"):
+        if kind not in ("post", "recruit", "showcase", "profile", "image", "message"):
             raise ApiError(400, "Bad report")
         try:
             target = int(body.get("target"))
         except (TypeError, ValueError):
             raise ApiError(400, "Bad report")
         reason = clean_text(body.get("reason", ""), "reason", required=False)
+        if kind == "message":  # only the receiver reports it; the staff sees what was written
+            msg = self.one("SELECT from_id, body FROM messages WHERE id=? AND to_id=?", target, me)
+            if not msg:
+                raise ApiError(404, "Message not found")
+            reason = (f'{self.name_of(msg["from_id"])}: "{msg["body"]}" ' + reason)[:MAX["reason"]]
         self.run("INSERT INTO reports(reporter, kind, target, reason, created) VALUES (?,?,?,?,?)", me, kind, target, reason, now())
         return {"ok": True}
 
@@ -590,7 +605,7 @@ class Community:
 
     def admin_hide(self, me: int, body):
         self.admin_only(me)
-        table = {"post": "posts", "recruit": "recruit", "showcase": "showcase", "image": "images"}.get(body.get("kind"))
+        table = {"post": "posts", "recruit": "recruit", "showcase": "showcase", "image": "images", "message": "messages"}.get(body.get("kind"))
         if not table:
             raise ApiError(400, "Bad kind")
         target = int(body.get("target"))
@@ -741,6 +756,165 @@ class Community:
             raise ApiError(400, "Bad picture")
         return image_id
 
+    # -- people: search, friends (also from GD's friend list), presence, invites, private messages
+    def card(self, account_id: int):
+        """A player as lists show them."""
+        return {"account_id": account_id, "username": self.name_of(account_id), "avatar": self.avatar_of(account_id),
+                "badges": self.badges(account_id)}
+
+    def pair(self, x: int, y: int):
+        return (x, y) if x < y else (y, x)
+
+    def are_friends(self, x: int, y: int) -> bool:
+        return bool(self.one("SELECT 1 FROM friendships WHERE a=? AND b=?", *self.pair(x, y)))
+
+    def befriend(self, x: int, y: int):
+        self.run("INSERT OR IGNORE INTO friendships(a, b, since) VALUES (?,?,?)", *self.pair(x, y), now())
+        self.run("DELETE FROM friend_requests WHERE (from_id=? AND to_id=?) OR (from_id=? AND to_id=?)", x, y, y, x)
+
+    def online(self, account_id: int):
+        p = self.presence.get(account_id)
+        return p if p and now() - p["at"] < 150 else None
+
+    def users_search(self, me: int, params):
+        self.limit(me, "search")
+        q = (params.get("q") or "").strip()[:20]
+        if len(q) < 2:
+            return {"users": []}
+        rows = self.q("SELECT account_id FROM accounts WHERE banned=0 AND username LIKE ? ORDER BY username LIMIT 20", f"%{q}%")
+        out = []
+        for r in rows:
+            aid = r["account_id"]
+            c = self.card(aid)
+            c["friend"] = self.are_friends(me, aid)
+            c["requested"] = bool(self.one("SELECT 1 FROM friend_requests WHERE from_id=? AND to_id=?", me, aid))
+            c["self"] = aid == me
+            out.append(c)
+        return {"users": out}
+
+    def friends(self, me: int):
+        rows = self.q("SELECT a, b FROM friendships WHERE a=? OR b=?", me, me)
+        out = []
+        for r in rows:
+            other = r["b"] if r["a"] == me else r["a"]
+            c = self.card(other)
+            p = self.online(other)
+            c["online"] = bool(p)
+            c["status"] = p["status"] if p else "offline"
+            c["level"] = p["level"] if p else ""
+            c["room_code"] = p["code"] if p and p["status"] == "room" else ""  # friends only
+            out.append(c)
+        out.sort(key=lambda c: (not c["online"], c["username"].lower()))
+        incoming = [self.card(r["from_id"]) for r in self.q("SELECT from_id FROM friend_requests WHERE to_id=? ORDER BY created DESC", me)]
+        outgoing = [self.card(r["to_id"]) for r in self.q("SELECT to_id FROM friend_requests WHERE from_id=? ORDER BY created DESC", me)]
+        # GD friends who use NexLevel and aren't friends here yet
+        claimed = [r["friend"] for r in self.q("SELECT friend FROM gd_claims WHERE account=?", me)]
+        suggest = [self.card(a) for a in claimed if self.account(a) and not self.are_friends(me, a)
+                   and not self.one("SELECT 1 FROM friend_requests WHERE from_id=? AND to_id=?", me, a)][:20]
+        return {"friends": out, "incoming": incoming, "outgoing": outgoing, "gd_friends": suggest}
+
+    def friend_add(self, me: int, other: int):
+        self.limit(me, "friend")
+        if other == me or not self.account(other) or self.account(other)["banned"]:
+            raise ApiError(404, "No NexLevel profile for this player")
+        if self.are_friends(me, other):
+            return {"status": "friends"}
+        if self.one("SELECT 1 FROM friend_requests WHERE from_id=? AND to_id=?", other, me):  # they asked first: accept
+            self.befriend(me, other)
+            self.notify(other, "friend", f"{self.name_of(me)} accepted your friend request", me)
+            return {"status": "friends"}
+        self.run("INSERT OR IGNORE INTO friend_requests(from_id, to_id, created) VALUES (?,?,?)", me, other, now())
+        self.notify(other, "friend", f"{self.name_of(me)} wants to be your friend", me)
+        return {"status": "requested"}
+
+    def friend_remove(self, me: int, other: int):
+        self.run("DELETE FROM friendships WHERE a=? AND b=?", *self.pair(me, other))
+        self.run("DELETE FROM friend_requests WHERE (from_id=? AND to_id=?) OR (from_id=? AND to_id=?)", me, other, other, me)
+        return {"ok": True}
+
+    def friends_import(self, me: int, body):
+        """The player's GD friend list (from GD): kept as claims. Two players who have each other there
+        become friends here right away; the others are suggested."""
+        ids = body.get("account_ids")
+        if not isinstance(ids, list):
+            raise ApiError(400, "Bad list")
+        ids = [i for i in ids[:500] if isinstance(i, int) and i > 0 and i != me]
+        self.run("DELETE FROM gd_claims WHERE account=?", me)
+        made = 0
+        for i in ids:
+            self.run("INSERT OR IGNORE INTO gd_claims(account, friend) VALUES (?,?)", me, i)
+            if self.account(i) and self.one("SELECT 1 FROM gd_claims WHERE account=? AND friend=?", i, me) and not self.are_friends(me, i):
+                self.befriend(me, i)
+                made += 1
+        return dict(self.friends(me), linked=made)
+
+    def presence_set(self, me: int, body):
+        status = body.get("status")
+        if status not in ("menu", "editor", "room", "playing"):
+            raise ApiError(400, "Bad status")
+        level = str(body.get("level") or "")[:40]
+        code = str(body.get("code") or "")[:MAX["code"]] if status == "room" else ""
+        self.presence[me] = {"status": status, "level": level, "code": code, "at": now()}
+        return {"ok": True}
+
+    def invite(self, me: int, body):
+        self.limit(me, "invite")
+        try:
+            to = int(body.get("to"))
+        except (TypeError, ValueError):
+            raise ApiError(400, "Bad player")
+        if not self.are_friends(me, to):
+            raise ApiError(403, "You can only invite friends")
+        code = clean_text(body.get("code"), "code")
+        level = clean_text(body.get("level", ""), "level_name", required=False)
+        self.run("UPDATE invites SET dismissed=1 WHERE from_id=? AND to_id=?", me, to)
+        iid = self.run("INSERT INTO invites(from_id, to_id, code, level, created) VALUES (?,?,?,?,?)", me, to, code, level, now())
+        return {"id": iid}
+
+    def invite_dismiss(self, me: int, iid: int):
+        self.run("UPDATE invites SET dismissed=1 WHERE id=? AND to_id=?", iid, me)
+        return {"ok": True}
+
+    def inbox(self, me: int):
+        rows = self.q("SELECT * FROM invites WHERE to_id=? AND dismissed=0 AND created>? ORDER BY id DESC LIMIT 10", me, now() - 15 * 60)
+        invites = [dict(self.card(r["from_id"]), id=r["id"], code=r["code"], level=r["level"], created=r["created"]) for r in rows
+                   if self.are_friends(me, r["from_id"])]
+        unread = [dict(self.card(r["from_id"]), n=r["n"], last=r["last"]) for r in
+                  self.q("""SELECT from_id, COUNT(*) AS n, MAX(id) AS last FROM messages WHERE to_id=? AND read=0 AND hidden=0
+                            GROUP BY from_id""", me)]
+        requests = self.one("SELECT COUNT(*) AS n FROM friend_requests WHERE to_id=?", me)["n"]
+        return {"invites": invites, "unread": unread, "friend_requests": requests}
+
+    def conversation(self, me: int, other: int, params):
+        if not self.are_friends(me, other):
+            raise ApiError(403, "Private messages are between friends")
+        after = int(params.get("after", 0) or 0)
+        rows = self.q("""SELECT * FROM messages WHERE hidden=0 AND id>? AND ((from_id=? AND to_id=?) OR (from_id=? AND to_id=?))
+                         ORDER BY id DESC LIMIT 60""", after, me, other, other, me)
+        self.run("UPDATE messages SET read=1 WHERE to_id=? AND from_id=? AND read=0", me, other)
+        return {"messages": [{"id": r["id"], "from": r["from_id"], "body": r["body"], "created": r["created"]} for r in reversed(rows)]}
+
+    def message_send(self, me: int, other: int, body):
+        self.limit(me, "message")
+        if not self.are_friends(me, other):
+            raise ApiError(403, "Private messages are between friends")
+        text = clean_text(body.get("body"), "dm")
+        self.check_words(text)
+        mid = self.run("INSERT INTO messages(from_id, to_id, body, created) VALUES (?,?,?,?)", me, other, text, now())
+        return {"id": mid, "created": now()}
+
+    def conversations(self, me: int):
+        rows = self.q("""SELECT CASE WHEN from_id=? THEN to_id ELSE from_id END AS other, MAX(id) AS last FROM messages
+                         WHERE hidden=0 AND (from_id=? OR to_id=?) GROUP BY other ORDER BY last DESC LIMIT 30""", me, me, me)
+        out = []
+        for r in rows:
+            m = self.one("SELECT body, from_id, created FROM messages WHERE id=?", r["last"])
+            c = self.card(r["other"])
+            c.update(last=m["body"][:60], last_from_me=m["from_id"] == me, created=m["created"],
+                     unread=self.one("SELECT COUNT(*) AS n FROM messages WHERE to_id=? AND from_id=? AND read=0", me, r["other"])["n"])
+            out.append(c)
+        return {"conversations": out}
+
     # -- system notices (e.g. "server restart in 10 minutes"): shown to everyone running the mod
     def notice(self):
         r = self.one("SELECT id, text, created, expires FROM notices WHERE expires>? ORDER BY id DESC LIMIT 1", now())
@@ -801,6 +975,18 @@ class Community:
             ("GET", r"/v1/admin/pictures", lambda m, b, p, h: self.admin_pictures(need(h))),
             ("POST", r"/v1/admin/picture", lambda m, b, p, h: self.admin_picture(need(h), b)),
             ("POST", r"/v1/admin/resolve", lambda m, b, p, h: self.admin_resolve(need(h), b)),
+            ("GET", r"/v1/users", lambda m, b, p, h: self.users_search(need(h), p)),
+            ("GET", r"/v1/friends", lambda m, b, p, h: self.friends(need(h))),
+            ("POST", r"/v1/friends/import", lambda m, b, p, h: self.friends_import(need(h), b)),
+            ("POST", r"/v1/friends/(\d+)", lambda m, b, p, h: self.friend_add(need(h), int(m[1]))),
+            ("DELETE", r"/v1/friends/(\d+)", lambda m, b, p, h: self.friend_remove(need(h), int(m[1]))),
+            ("POST", r"/v1/me/presence", lambda m, b, p, h: self.presence_set(need(h), b)),
+            ("POST", r"/v1/invites", lambda m, b, p, h: self.invite(need(h), b)),
+            ("DELETE", r"/v1/invites/(\d+)", lambda m, b, p, h: self.invite_dismiss(need(h), int(m[1]))),
+            ("GET", r"/v1/inbox", lambda m, b, p, h: self.inbox(need(h))),
+            ("GET", r"/v1/messages", lambda m, b, p, h: self.conversations(need(h))),
+            ("GET", r"/v1/messages/(\d+)", lambda m, b, p, h: self.conversation(need(h), int(m[1]), p)),
+            ("POST", r"/v1/messages/(\d+)", lambda m, b, p, h: self.message_send(need(h), int(m[1]), b)),
             ("GET", r"/v1/notice", lambda m, b, p, h: self.notice()),
             ("POST", r"/v1/admin/notice", lambda m, b, p, h: self.notice_set(need(h), b)),
             ("DELETE", r"/v1/admin/notice", lambda m, b, p, h: self.notice_clear(need(h))),

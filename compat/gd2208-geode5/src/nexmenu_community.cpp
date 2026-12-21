@@ -2170,6 +2170,415 @@ private:
     void onDone(CCObject*) { this->onClose(nullptr); }
 };
 
+// ---------------------------------------------------------------- friends, invites, private chats
+
+Feed g_friendsFeed;   // GET /v1/friends (the whole body is kept in items[0])
+Feed g_peopleFeed;    // GET /v1/users?q=
+struct FriendEntry {
+    int kind;  // 0 invite, 1 friend request, 2 your GD friend on NexLevel, 3 friend, 4 search result
+    matjson::Value v;
+};
+std::vector<FriendEntry> g_friendEntries;  // behind the Friends tab's buttons
+
+void loadFriends() {
+    if (g_friendsFeed.loading) return;
+    g_friendsFeed.loading = true;
+    community::get("/v1/friends", [](int status, matjson::Value const& body) {
+        g_friendsFeed.loading = false;
+        g_friendsFeed.loaded = true;
+        g_friendsFeed.items.clear();
+        g_friendsFeed.error.clear();
+        if (status == 200) g_friendsFeed.items.push_back(body);
+        else g_friendsFeed.error = status == 0 ? "Can't reach the community server" : body["error"].asString().unwrapOr("Couldn't load");
+        community::bump();
+    });
+}
+
+std::string statusText(matjson::Value const& f, ccColor3B& color) {
+    const auto status = str(f, "status");
+    const auto level = str(f, "level");
+    if (status == "room") {
+        color = kit::kGood;
+        return "In a room" + (level.empty() ? std::string() : " - " + level);
+    }
+    if (status == "editor") {
+        color = kit::kTeal;
+        return "In the editor" + (level.empty() ? std::string() : " - " + level);
+    }
+    if (status == "playing") {
+        color = kit::kWarn;
+        return "Playing";
+    }
+    if (status == "menu") {
+        color = kit::kGood;
+        return "Online";
+    }
+    color = kit::kMuted;
+    return "Offline";
+}
+
+// The player's friend list on GD (from GD's servers) -> NexLevel: friends who have each other on
+// GD become friends here at once, the others are suggested with an Add button.
+class GdFriendsImport : public CCObject, public UserListDelegate {
+public:
+    static void start() {
+        auto* glm = GameLevelManager::sharedState();
+        if (!glm || GJAccountManager::sharedState()->m_accountID <= 0) {
+            toast("Log in to Geometry Dash", "Your GD friends come from your GD account", ToastKind::Warning);
+            return;
+        }
+        auto* self = new GdFriendsImport();  // released when GD answers
+        self->m_previous = glm->m_userListDelegate;
+        glm->m_userListDelegate = self;
+        toast("Looking for your GD friends...", "", ToastKind::Info);
+        glm->getUserList(UserListType::Friends);
+    }
+    void getUserListFinished(CCArray* scores, UserListType type) override {
+        if (type != UserListType::Friends) return;
+        std::vector<matjson::Value> ids;
+        if (scores) {
+            for (auto* score : CCArrayExt<GJUserScore*>(scores)) {
+                if (score && score->m_accountID > 0) ids.emplace_back(score->m_accountID);
+            }
+        }
+        finish();
+        community::send("POST", "/v1/friends/import", matjson::makeObject({{"account_ids", ids}}), [count = ids.size()](int status, matjson::Value const& res) {
+            if (status != 200) {
+                toast("Couldn't import", res["error"].asString().unwrapOr("Try again later"), ToastKind::Error);
+                return;
+            }
+            const auto linked = res["linked"].asInt().unwrapOr(0);
+            std::size_t onNexLevel = 0;
+            if (auto list = res["gd_friends"].asArray(); list.isOk()) onNexLevel = list.unwrap().size();
+            toast("GD friends", std::to_string(count) + " on GD - " + std::to_string(linked) + " added now, " + std::to_string(onNexLevel) +
+                                    " more on NexLevel to add", ToastKind::Success);
+            g_friendsFeed.loaded = false;
+            loadFriends();
+        });
+    }
+    void getUserListFailed(UserListType type, GJErrorCode) override {
+        if (type != UserListType::Friends) return;
+        finish();
+        toast("Couldn't load your GD friends", "Check your connection, or add friends with the search", ToastKind::Error);
+    }
+    void userListChanged(CCArray*, UserListType) override {}
+    void forceReloadList(UserListType) override {}
+
+private:
+    UserListDelegate* m_previous = nullptr;
+    void finish() {
+        auto* glm = GameLevelManager::sharedState();
+        if (glm->m_userListDelegate == this) glm->m_userListDelegate = m_previous;
+        Ref<GdFriendsImport> keep = this;
+        queueInMainThread([keep] { keep->release(); });  // the "new" above
+    }
+};
+
+// A private chat with a friend (refreshes every 3 s while open; Enter sends).
+class DmPopup : public geode::Popup {
+public:
+    static DmPopup* create(std::int64_t account, std::string name, matjson::Value avatar) {
+        auto* ret = new DmPopup();
+        ret->m_account = account;
+        ret->m_name = std::move(name);
+        ret->m_avatar = std::move(avatar);
+        if (ret->init()) {
+            ret->autorelease();
+            return ret;
+        }
+        delete ret;
+        return nullptr;
+    }
+
+private:
+    static constexpr float kW = 380.f, kH = 280.f;
+    std::int64_t m_account = 0;
+    std::string m_name;
+    matjson::Value m_avatar;
+    std::vector<matjson::Value> m_messages;
+    std::int64_t m_last = 0;
+    bool m_loading = false, m_busy = false;
+    std::string m_error;
+    TextInput* m_input = nullptr;
+    std::vector<CCNode*> m_dyn;
+
+    bool init() override {
+        if (!Popup::init(kW, kH, "square02b_001.png", {0, 0, 80, 80})) return false;
+        m_bgSprite->setVisible(false);
+        if (m_closeBtn) m_closeBtn->setVisible(false);
+        auto* panel = kit::card({kW, kH}, 14.f, kit::rgba(16, 18, 38, .98f), kit::rgba(kit::kViolet, .8f), 1.f);
+        m_mainLayer->addChildAtPosition(panel, Anchor::Center);
+        panel->setZOrder(-10);
+        m_mainLayer->addChildAtPosition(playerAvatar(m_name, m_avatar, 11.f), Anchor::TopLeft, {28.f, -24.f});
+        auto* name = kit::text(m_name, 10.f, kit::kText, 1);
+        name->setAnchorPoint({0.f, .5f});
+        m_mainLayer->addChildAtPosition(name, Anchor::TopLeft, {44.f, -20.f});
+        auto* note = kit::text("Private chat - only you two see it", 5.8f, kit::kMuted);
+        note->setAnchorPoint({0.f, .5f});
+        m_mainLayer->addChildAtPosition(note, Anchor::TopLeft, {44.f, -31.f});
+        m_buttonMenu->addChildAtPosition(kit::button("", {20.f, 20.f}, kit::Style::Ghost, this, menu_selector(DmPopup::onDone), 9.f, "close"),
+                                         Anchor::TopRight, {-18.f, -18.f});
+        m_buttonMenu->addChildAtPosition(kit::button("Report", {46.f, 14.f}, kit::Style::Ghost, this, menu_selector(DmPopup::onReport), 6.f),
+                                         Anchor::TopRight, {-66.f, -18.f});
+        m_mainLayer->addChildAtPosition(kit::card({kW - 28.f, kH - 92.f}, 12.f, kit::rgba(30, 34, 66, .6f), kit::rgba(kit::kViolet, .25f), .6f),
+                                        Anchor::BottomLeft, {kW / 2.f, 46.f + (kH - 92.f) / 2.f});
+        m_mainLayer->addChildAtPosition(kit::card({kW - 112.f, 22.f}, 11.f, kit::rgba(12, 14, 30, 1.f), kit::rgba(kit::kTeal, .55f), .6f),
+                                        Anchor::BottomLeft, {14.f + (kW - 112.f) / 2.f, 22.f});
+        m_input = TextInput::create(kW - 124.f, "Message...", "chatFont.fnt");
+        m_input->hideBG();
+        compat::alignLeft(m_input);
+        m_input->setCommonFilter(compat::kChatFilter);
+        m_input->setMaxCharCount(500);
+        {
+            Ref<DmPopup> self = this;
+            m_input->setEnterCallback([self](std::string const&) { queueInMainThread([self] { self->onSend(nullptr); }); });
+        }
+        m_mainLayer->addChildAtPosition(m_input, Anchor::BottomLeft, {14.f + (kW - 112.f) / 2.f, 22.f});
+        m_buttonMenu->addChildAtPosition(kit::button("Send", {80.f, 22.f}, kit::Style::Primary, this, menu_selector(DmPopup::onSend), 8.5f),
+                                         Anchor::BottomRight, {-54.f, 22.f});
+        community::setOpenChat(m_account);
+        poll(0.f);
+        this->schedule(schedule_selector(DmPopup::poll), 3.f);
+        m_input->focus();
+        return true;
+    }
+    void onExit() override {
+        community::setOpenChat(0);
+        community::refreshInbox();
+        Popup::onExit();
+    }
+    void poll(float) {
+        if (m_loading) return;
+        m_loading = true;
+        Ref<DmPopup> self = this;
+        community::get("/v1/messages/" + std::to_string(m_account) + (m_last > 0 ? "?after=" + std::to_string(m_last) : std::string()),
+                       [self](int status, matjson::Value const& body) {
+                           self->m_loading = false;
+                           if (status != 200) {
+                               self->m_error = status == 403 ? "You're not friends anymore" : "Can't reach the community server";
+                               self->fill();
+                               return;
+                           }
+                           self->m_error.clear();
+                           bool added = false;
+                           if (auto list = body["messages"].asArray(); list.isOk()) {
+                               for (auto const& m : list.unwrap()) {
+                                   const auto id = num(m, "id");
+                                   if (id <= self->m_last) continue;
+                                   self->m_messages.push_back(m);
+                                   self->m_last = id;
+                                   added = true;
+                               }
+                           }
+                           if (added || self->m_dyn.empty()) self->fill();
+                       });
+    }
+    void fill() {
+        for (auto* n : m_dyn) n->removeFromParent();
+        m_dyn.clear();
+        auto put = [this](CCNode* n, CCPoint at) {
+            m_mainLayer->addChildAtPosition(n, Anchor::BottomLeft, at);
+            m_dyn.push_back(n);
+        };
+        if (!m_error.empty() || m_messages.empty()) {
+            auto* l = kit::text(m_error.empty() ? "Say hi to " + m_name + "!" : m_error, 8.f, kit::kMuted);
+            put(l, {kW / 2.f, 46.f + (kH - 92.f) / 2.f});
+            return;
+        }
+        const auto me = static_cast<std::int64_t>(community::accountId());
+        float y = 58.f;  // from the bottom up: newest at the bottom
+        for (std::size_t i = m_messages.size(); i-- > 0;) {
+            auto const& m = m_messages[i];
+            const bool mine = num(m, "from") == me;
+            auto* text = kit::wrappedText(str(m, "body"), 7.5f, 230.f, kit::kText);
+            const CCSize ts = text->getContentSize();
+            const float bw = std::min(ts.width, 230.f) + 16.f, bh = ts.height + 8.f;
+            if (y + bh > kH - 50.f) break;
+            const float cx = mine ? kW - 22.f - bw / 2.f : 22.f + bw / 2.f;
+            put(kit::card({bw, bh}, 7.f, mine ? kit::rgba(kit::kViolet, 1.f) : kit::rgba(46, 50, 92, 1.f), mine ? kit::rgba(200, 160, 255, .9f) : kit::rgba(kit::kViolet, .4f),
+                          .6f),
+                {cx, y + bh / 2.f});
+            text->setAnchorPoint({0.f, .5f});
+            put(text, {cx - bw / 2.f + 8.f, y + bh / 2.f});
+            y += bh + 5.f;
+        }
+    }
+    void onSend(CCObject*) {
+        if (m_busy || !m_input) return;
+        const std::string text = m_input->getString();
+        if (text.empty()) return;
+        m_busy = true;
+        Ref<DmPopup> self = this;
+        community::send("POST", "/v1/messages/" + std::to_string(m_account), matjson::makeObject({{"body", text}}),
+                        [self](int status, matjson::Value const& res) {
+                            self->m_busy = false;
+                            if (status != 200) {
+                                toast("Couldn't send", res["error"].asString().unwrapOr("Try again later"), ToastKind::Error);
+                                return;
+                            }
+                            self->m_input->setString("");
+                            self->m_input->focus();
+                            self->poll(0.f);
+                        });
+    }
+    void onReport(CCObject*) {
+        const auto me = static_cast<std::int64_t>(community::accountId());
+        std::int64_t target = 0;
+        for (auto it = m_messages.rbegin(); it != m_messages.rend(); ++it) {
+            if (num(*it, "from") != me) {
+                target = num(*it, "id");
+                break;
+            }
+        }
+        if (target == 0) {
+            toast("Nothing to report", "Only messages you received can be reported", ToastKind::Info);
+            return;
+        }
+        geode::createQuickPopup("Report this chat?", "Their last message goes to Forg3 Studios to check.", "Cancel", "Report", [target](FLAlertLayer*, bool yes) {
+            if (!yes) return;
+            community::send("POST", "/v1/report", matjson::makeObject({{"kind", "message"}, {"target", target}, {"reason", ""}}),
+                            [](int status, matjson::Value const&) {
+                                if (status == 200) toast("Reported", "Thanks - we'll take a look", ToastKind::Success);
+                            });
+        });
+    }
+    void onDone(CCObject*) { this->onClose(nullptr); }
+};
+
+void openChat(std::int64_t account, std::string const& name, matjson::Value const& avatar) {
+    if (auto* p = DmPopup::create(account, name, avatar)) p->show();
+}
+
+// From a room (editor or menu): invite friends without sending the code.
+class InviteFriendsPopup : public geode::Popup {
+public:
+    static InviteFriendsPopup* create() {
+        auto* ret = new InviteFriendsPopup();
+        if (ret->init()) {
+            ret->autorelease();
+            return ret;
+        }
+        delete ret;
+        return nullptr;
+    }
+
+private:
+    static constexpr float kW = 340.f, kH = 260.f;
+    std::vector<matjson::Value> m_friends;
+    std::set<std::int64_t> m_sent;
+    int m_status = 0;
+    int m_page = 0;
+    std::vector<CCNode*> m_dyn;
+
+    bool init() override {
+        if (!Popup::init(kW, kH, "square02b_001.png", {0, 0, 80, 80})) return false;
+        m_bgSprite->setVisible(false);
+        if (m_closeBtn) m_closeBtn->setVisible(false);
+        auto* panel = kit::card({kW, kH}, 14.f, kit::rgba(16, 18, 38, .98f), kit::rgba(kit::kViolet, .8f), 1.f);
+        m_mainLayer->addChildAtPosition(panel, Anchor::Center);
+        panel->setZOrder(-10);
+        m_mainLayer->addChildAtPosition(kit::text("Invite friends", 12.f, kit::kText, 1), Anchor::Top, {0.f, -20.f});
+        m_mainLayer->addChildAtPosition(kit::text("They get a notification with a Join button - no code needed", 6.5f, kit::kMuted), Anchor::Top,
+                                        {0.f, -34.f});
+        m_buttonMenu->addChildAtPosition(kit::button("", {20.f, 20.f}, kit::Style::Ghost, this, menu_selector(InviteFriendsPopup::onDone), 9.f, "close"),
+                                         Anchor::TopRight, {-18.f, -18.f});
+        Ref<InviteFriendsPopup> self = this;
+        community::get("/v1/friends", [self](int status, matjson::Value const& body) {
+            self->m_status = status;
+            self->m_friends.clear();
+            if (auto list = body["friends"].asArray(); list.isOk()) self->m_friends = list.unwrap();
+            self->fill();
+        });
+        fill();
+        return true;
+    }
+    void fill() {
+        for (auto* n : m_dyn) n->removeFromParent();
+        m_dyn.clear();
+        auto put = [this](CCNode* n, CCPoint at, bool button = false) {
+            if (button) m_buttonMenu->addChildAtPosition(n, Anchor::BottomLeft, at);
+            else m_mainLayer->addChildAtPosition(n, Anchor::BottomLeft, at);
+            m_dyn.push_back(n);
+        };
+        if (community::state() != community::State::LoggedIn) {
+            put(kit::text("Log in to Geometry Dash to invite friends", 8.f, kit::kMuted), {kW / 2.f, kH / 2.f});
+            return;
+        }
+        if (m_status != 200 || m_friends.empty()) {
+            put(kit::text(m_status == 0 ? "Loading..." : m_status == 200 ? "No friends yet - add some in NexLevel > Friends" : "Couldn't load your friends", 8.f,
+                          kit::kMuted),
+                {kW / 2.f, kH / 2.f});
+            return;
+        }
+        constexpr std::size_t per = 6;
+        const int pages = static_cast<int>((m_friends.size() + per - 1) / per);
+        m_page = std::clamp(m_page, 0, pages - 1);
+        const std::size_t first = static_cast<std::size_t>(m_page) * per;
+        for (std::size_t i = first; i < m_friends.size() && i < first + per; ++i) {
+            auto const& f = m_friends[i];
+            const float y = kH - 62.f - static_cast<float>(i - first) * 29.f;
+            put(kit::card({kW - 28.f, 26.f}, 8.f, kit::rgba(30, 34, 66, .85f), kit::rgba(kit::kViolet, .25f), .5f), {kW / 2.f, y});
+            put(playerAvatar(str(f, "username"), f["avatar"], 9.f), {30.f, y});
+            auto* n = kit::text(str(f, "username"), 8.f, kit::kText, 1);
+            n->setAnchorPoint({0.f, .5f});
+            put(n, {44.f, y + 4.f});
+            ccColor3B c = kit::kMuted;
+            auto* st = kit::text(statusText(f, c), 6.f, c);
+            st->setAnchorPoint({0.f, .5f});
+            if (st->getContentSize().width > 160.f) st->setScale(160.f / st->getContentSize().width);
+            put(st, {44.f, y - 6.f});
+            const bool sent = m_sent.contains(num(f, "account_id"));
+            auto* b = kit::button(sent ? "Sent" : "Invite", {58.f, 18.f}, sent ? kit::Style::Secondary : kit::Style::Primary, this,
+                                  menu_selector(InviteFriendsPopup::onInvite), 7.5f);
+            b->setTag(static_cast<int>(i));
+            b->setEnabled(!sent);
+            put(b, {kW - 48.f, y}, true);
+        }
+        if (pages > 1) {
+            auto* prev = kit::button("<", {18.f, 16.f}, kit::Style::Secondary, this, menu_selector(InviteFriendsPopup::onPage), 8.f);
+            prev->setTag(-1);
+            put(prev, {kW / 2.f - 30.f, 18.f}, true);
+            put(kit::text(std::to_string(m_page + 1) + " / " + std::to_string(pages), 7.f, kit::kMuted, 1), {kW / 2.f, 18.f});
+            auto* next = kit::button(">", {18.f, 16.f}, kit::Style::Secondary, this, menu_selector(InviteFriendsPopup::onPage), 8.f);
+            next->setTag(1);
+            put(next, {kW / 2.f + 30.f, 18.f}, true);
+        }
+    }
+    void onPage(CCObject* s) {
+        m_page += static_cast<CCNode*>(s)->getTag();
+        Ref<InviteFriendsPopup> self = this;
+        queueInMainThread([self] { self->fill(); });
+    }
+    void onInvite(CCObject* s) {
+        const auto i = static_cast<std::size_t>(static_cast<CCNode*>(s)->getTag());
+        if (i >= m_friends.size()) return;
+        auto* sm = SessionManager::get();
+        const auto code = sm->roomCode();
+        if (!code) {
+            toast("The room isn't ready yet", "Try again in a second", ToastKind::Info);
+            return;
+        }
+        std::string level = SessionManager::roomName();
+        if (level.empty()) {
+            if (auto* lel = LevelEditorLayer::get(); lel && lel->m_level) level = std::string(lel->m_level->m_levelName);
+        }
+        const auto to = num(m_friends[i], "account_id");
+        const std::string name = str(m_friends[i], "username");
+        Ref<InviteFriendsPopup> self = this;
+        community::send("POST", "/v1/invites", matjson::makeObject({{"to", to}, {"code", *code}, {"level", level}}),
+                        [self, to, name](int status, matjson::Value const& res) {
+                            if (status != 200) {
+                                toast("Couldn't invite", res["error"].asString().unwrapOr("Try again later"), ToastKind::Error);
+                                return;
+                            }
+                            self->m_sent.insert(to);
+                            toast("Invite sent", name + " gets a notification", ToastKind::Success);
+                            self->fill();
+                        });
+    }
+    void onDone(CCObject*) { this->onClose(nullptr); }
+};
+
 std::string recruitPath(int role) {
     static const char* roles[] = {"", "decorator", "layout", "playtester"};
     return role > 0 && role < 4 ? std::string("/v1/recruit?role=") + roles[role] : std::string("/v1/recruit");
@@ -2600,6 +3009,226 @@ void NexMenu::maybeShowCommunityIntro() {
     queueInMainThread([] {
         if (auto* p = IntroPopup::create(0, true)) p->show();
     });
+}
+
+// ---------------------------------------------------------------- Friends tab
+
+void NexMenu::buildFriends() {
+    if (community::state() != community::State::LoggedIn) {
+        addText("Friends", 12.f, W / 2.f, 140.f, kit::kText, 1, {.5f, .5f});
+        addText("Log in to Geometry Dash to add friends, chat and invite them to rooms.", 7.f, W / 2.f, 122.f, kit::kMuted, 0, {.5f, .5f});
+        return;
+    }
+    if (!g_friendsFeed.loaded && !g_friendsFeed.loading) loadFriends();
+    // search people + GD friends
+    add(kit::card({170.f, 20.f}, 10.f, kit::rgba(12, 14, 30, 1.f), kit::rgba(kit::kViolet, .45f), .6f), 103.f, kTop - 10.f);
+    m_peopleInput = TextInput::create(158.f, "Find people by name...", "chatFont.fnt");
+    m_peopleInput->hideBG();
+    compat::alignLeft(m_peopleInput);
+    m_peopleInput->setCommonFilter(compat::kChatFilter);
+    m_peopleInput->setMaxCharCount(20);
+    m_peopleInput->setString(m_peopleQuery);
+    {
+        Ref<NexMenu> self = this;
+        m_peopleInput->setEnterCallback([self](std::string const&) {
+            queueInMainThread([self] {
+                if (self->getParent() && self->m_peopleInput) self->onPeopleSearch(nullptr);
+            });
+        });
+    }
+    add(m_peopleInput, 103.f, kTop - 10.f);
+    addButton(kit::button(m_peopleQuery.empty() ? "Find" : "Clear", {40.f, 20.f}, kit::Style::Secondary, this, menu_selector(NexMenu::onPeopleSearch), 7.5f),
+              214.f, kTop - 10.f);
+    addButton(kit::button("GD friends", {80.f, 20.f}, kit::Style::Secondary, this, menu_selector(NexMenu::onImportGdFriends), 7.5f, "players"), 284.f,
+              kTop - 10.f);
+    const auto& box = community::inbox();
+    if (const int unread = community::unreadMessages(); unread > 0) {
+        auto* chip = kit::chip(std::to_string(unread) + " unread", kPink, 6.5f);
+        add(chip, W - 22.f - chip->getContentSize().width / 2.f, kTop - 10.f);
+    }
+
+    // what the list shows
+    g_friendEntries.clear();
+    if (!m_peopleQuery.empty()) {
+        for (auto const& u : g_peopleFeed.items) g_friendEntries.push_back({4, u});
+    } else if (!g_friendsFeed.items.empty()) {
+        auto const& data = g_friendsFeed.items.front();
+        for (auto const& inv : box.invites) g_friendEntries.push_back({0, inv});
+        if (auto list = data["incoming"].asArray(); list.isOk()) {
+            for (auto const& v : list.unwrap()) g_friendEntries.push_back({1, v});
+        }
+        if (auto list = data["friends"].asArray(); list.isOk()) {
+            for (auto const& v : list.unwrap()) g_friendEntries.push_back({3, v});
+        }
+        if (auto list = data["gd_friends"].asArray(); list.isOk()) {
+            for (auto const& v : list.unwrap()) g_friendEntries.push_back({2, v});
+        }
+    }
+    auto empty = [this](std::string const& s) { addText(s, 8.5f, W / 2.f, 110.f, kit::kMuted, 0, {.5f, .5f}); };
+    if (!m_peopleQuery.empty()) {
+        if (g_peopleFeed.loading && !g_peopleFeed.loaded) return empty("Searching...");
+        if (g_friendEntries.empty()) return empty("Nobody with that name uses NexLevel yet");
+    } else {
+        if (g_friendsFeed.loading && !g_friendsFeed.loaded) return empty("Loading...");
+        if (!g_friendsFeed.error.empty()) return empty(g_friendsFeed.error);
+        if (g_friendEntries.empty()) return empty("No friends yet - find people above, or bring your GD friends");
+    }
+
+    constexpr std::size_t kPer = 5;
+    addPager(g_friendEntries.size(), kPer);
+    const std::size_t first = static_cast<std::size_t>(m_communityPage) * kPer;
+    std::map<std::int64_t, std::int64_t> unreadBy;
+    for (auto const& u : box.unread) unreadBy[num(u, "account_id")] = num(u, "n");
+    for (std::size_t i = first; i < g_friendEntries.size() && i < first + kPer; ++i) {
+        auto const& e = g_friendEntries[i];
+        auto const& v = e.v;
+        const float y = 170.f - static_cast<float>(i - first) * 32.f;
+        add(kit::card({W - 32.f, 29.f}, 9.f, kit::rgba(30, 34, 66, e.kind == 0 ? 1.f : .85f), kit::rgba(e.kind == 0 ? kPink : kit::kViolet, e.kind == 0 ? .8f : .28f),
+                      .6f),
+            W / 2.f, y);
+        add(playerAvatar(str(v, "username"), v["avatar"], 10.f), 34.f, y);
+        auto* name = add(nameRow(str(v, "username"), isDevAccount(v["badges"]), 8.5f, kit::kText, 130.f), 50.f, y + 5.f);
+        addButton(hitArea({name->getContentSize().width + 30.f, 26.f}, this, menu_selector(NexMenu::onFriendProfile), static_cast<int>(i)),
+                  40.f + name->getContentSize().width / 2.f, y);
+        std::string sub;
+        ccColor3B subColor = kit::kMuted;
+        switch (e.kind) {
+            case 0: sub = "invites you to their room" + (str(v, "level").empty() ? std::string() : " - " + str(v, "level")); subColor = kPink; break;
+            case 1: sub = "wants to be your friend"; subColor = kit::kTeal; break;
+            case 2: sub = "your friend on GD"; break;
+            case 3: sub = statusText(v, subColor); break;
+            default:
+                sub = v["self"].asBool().unwrapOr(false) ? "you" : v["friend"].asBool().unwrapOr(false) ? "friend" : "";
+                break;
+        }
+        if (e.kind == 3) {
+            auto* dot = CCDrawNode::create();
+            kit::fillCircle(dot, {0.f, 0.f}, 2.4f, kit::rgba(subColor, 1.f));
+            add(dot, 53.f, y - 6.f);
+        }
+        auto* subLabel = addText(sub, 6.f, e.kind == 3 ? 59.f : 50.f, y - 6.f, subColor);
+        if (subLabel->getContentSize().width > 190.f) subLabel->setScale(190.f / subLabel->getContentSize().width);
+        // buttons, from the right
+        auto button = [&](const char* caption, kit::Style style, int action, float x, float w = 52.f) {
+            auto* b = kit::button(caption, {w, 18.f}, style, this, menu_selector(NexMenu::onFriendButton), 7.f);
+            b->setTag(static_cast<int>(i) * 10 + action);
+            addButton(b, x, y);
+            return b;
+        };
+        switch (e.kind) {
+            case 0:
+                button("Join", kit::Style::Primary, 0, W - 50.f);
+                button("Later", kit::Style::Secondary, 1, W - 108.f);
+                break;
+            case 1:
+                button("Accept", kit::Style::Primary, 0, W - 50.f);
+                button("Decline", kit::Style::Secondary, 1, W - 108.f);
+                break;
+            case 2: button("Add", kit::Style::Primary, 0, W - 50.f); break;
+            case 3: {
+                const auto unread = unreadBy[num(v, "account_id")];
+                auto* chat = button(unread > 0 ? ("Chat (" + std::to_string(unread) + ")").c_str() : "Chat", unread > 0 ? kit::Style::Primary : kit::Style::Secondary,
+                                    0, W - 50.f);
+                (void)chat;
+                if (!str(v, "room_code").empty()) button("Join", kit::Style::Primary, 1, W - 108.f);
+                break;
+            }
+            default:
+                if (v["self"].asBool().unwrapOr(false) || v["friend"].asBool().unwrapOr(false)) break;
+                if (v["requested"].asBool().unwrapOr(false)) button("Sent", kit::Style::Secondary, 9, W - 50.f)->setEnabled(false);
+                else button("Add", kit::Style::Primary, 0, W - 50.f);
+                break;
+        }
+    }
+}
+
+void NexMenu::onPeopleSearch(CCObject*) {
+    const std::string typed = m_peopleInput ? std::string(m_peopleInput->getString()) : "";
+    if (!m_peopleQuery.empty() && (typed.empty() || typed == m_peopleQuery)) {  // "Clear"
+        m_peopleQuery.clear();
+        m_communityPage = 0;
+        buildTab();
+        return;
+    }
+    if (typed.size() < 2) {
+        toast("Type at least 2 letters", "", ToastKind::Info);
+        return;
+    }
+    m_peopleQuery = typed;
+    m_communityPage = 0;
+    load(g_peopleFeed, "/v1/users?q=" + [&] {
+        std::string enc;
+        for (unsigned char c : typed) {
+            if (std::isalnum(c)) enc += static_cast<char>(c);
+            else {
+                char b[4];
+                std::snprintf(b, sizeof b, "%%%02X", c);
+                enc += b;
+            }
+        }
+        return enc;
+    }(), "users");
+    buildTab();
+}
+
+void NexMenu::onImportGdFriends(CCObject*) {
+    if (!communityGate("bring your GD friends")) return;
+    GdFriendsImport::start();
+}
+
+void NexMenu::onFriendProfile(CCObject* sender) {
+    const auto i = static_cast<std::size_t>(static_cast<CCNode*>(sender)->getTag());
+    if (i < g_friendEntries.size()) showProfile(num(g_friendEntries[i].v, "account_id"));
+}
+
+void NexMenu::onFriendButton(CCObject* sender) {
+    const int tag = static_cast<CCNode*>(sender)->getTag();
+    const auto i = static_cast<std::size_t>(tag / 10);
+    const int action = tag % 10;
+    if (i >= g_friendEntries.size()) return;
+    const auto e = g_friendEntries[i];
+    const auto account = num(e.v, "account_id");
+    auto refresh = [] {
+        g_friendsFeed.loaded = false;
+        loadFriends();
+        if (!g_peopleFeed.path.empty()) invalidate(g_peopleFeed);
+    };
+    auto friendCall = [refresh](const char* method, std::int64_t who, std::string done) {
+        community::send(method, "/v1/friends/" + std::to_string(who), matjson::Value::object(), [refresh, done](int status, matjson::Value const& res) {
+            if (status != 200) {
+                toast("Friends", res["error"].asString().unwrapOr("Try again later"), ToastKind::Error);
+                return;
+            }
+            if (!done.empty()) toast(done, "", ToastKind::Success);
+            refresh();
+        });
+    };
+    switch (e.kind) {
+        case 0:  // invite
+            if (action == 0) {
+                if (community::joinFriendRoom(str(e.v, "code"))) {
+                    community::dismissInvite(num(e.v, "id"));
+                    this->onClose(nullptr);
+                }
+            } else {
+                community::dismissInvite(num(e.v, "id"));
+            }
+            break;
+        case 1: friendCall(action == 0 ? "POST" : "DELETE", account, action == 0 ? "Friend added" : ""); break;
+        case 2: friendCall("POST", account, "Friend request sent"); break;
+        case 3:
+            if (action == 0) openChat(account, str(e.v, "username"), e.v["avatar"]);
+            else if (community::joinFriendRoom(str(e.v, "room_code"))) this->onClose(nullptr);
+            break;
+        default:
+            if (action == 0) friendCall("POST", account, "Friend request sent");
+            break;
+    }
+}
+
+void NexMenu::onInviteFriends(CCObject*) {
+    if (!communityGate("invite friends")) return;
+    if (auto* p = InviteFriendsPopup::create()) p->show();
 }
 
 // Tap on an author in Recruit (tag = index) or Showcase (1000 + index): their profile.
