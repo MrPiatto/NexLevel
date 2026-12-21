@@ -17,7 +17,7 @@ namespace nexlevel::mod {
 
 namespace {
 
-constexpr float kPixelsW = 320.f, kPixelsH = 180.f;  // size of the picture
+constexpr float kPixelsW = 480.f, kPixelsH = 270.f;  // size of the picture
 
 std::string fileKey(const std::string& levelName) {
     std::string safe;

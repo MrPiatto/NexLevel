@@ -15,6 +15,7 @@
 #include <Geode/utils/base64.hpp>
 #include <Geode/utils/file.hpp>
 #include <Geode/utils/web.hpp>
+#include <Geode/modify/ProfilePage.hpp>
 
 #include <algorithm>
 #include <cctype>
@@ -25,6 +26,7 @@
 #include <functional>
 #include <map>
 #include <optional>
+#include <typeinfo>
 #include <set>
 #include <span>
 #include <deque>
@@ -186,6 +188,82 @@ std::pair<ccColor3B, ccColor3B> thumbColors(const std::string& name) {
 std::map<std::int64_t, Ref<CCTexture2D>> g_pictures;
 std::set<std::int64_t> g_picturesAsked;
 std::deque<arc::TaskHandle<void>> g_pictureTasks;
+std::map<std::int64_t, std::vector<std::uint8_t>> g_pictureBytes;
+std::map<std::int64_t, Ref<CCTexture2D>> g_roundPictures;
+
+// A texture from PNG/JPG bytes, with mipmaps (smooth when drawn small, never jagged). round: the
+// picture is cut to a circle with a soft edge, in the pixels themselves (no stencil, so no jaggies).
+CCTexture2D* makeTexture(std::vector<std::uint8_t> const& bytes, bool round) {
+    if (bytes.empty()) return nullptr;
+    auto* image = new CCImage();
+    auto copy = bytes;
+    if (!image->initWithImageData(copy.data(), static_cast<int>(copy.size()))) {
+        image->release();
+        return nullptr;
+    }
+    const int w = image->getWidth(), h = image->getHeight();
+    const unsigned char* src = image->getData();
+    if (!src || w <= 0 || h <= 0 || image->getBitsPerComponent() != 8) {
+        image->release();
+        return nullptr;
+    }
+    const bool alpha = image->hasAlpha(), pre = image->isPremultipliedAlpha();
+    const int step = alpha ? 4 : 3;
+    std::vector<unsigned char> rgba(static_cast<std::size_t>(w) * h * 4);
+    const float cx = w / 2.f, cy = h / 2.f, radius = std::min(w, h) / 2.f - .5f, edge = std::max(1.2f, radius / 60.f);
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            const unsigned char* px = src + (static_cast<std::size_t>(y) * w + x) * step;
+            float a = alpha ? px[3] / 255.f : 1.f;
+            float rgb[3] = {static_cast<float>(px[0]), static_cast<float>(px[1]), static_cast<float>(px[2])};
+            if (alpha && pre && a > 0.f) {
+                for (auto& c : rgb) c = std::min(255.f, c / a);
+            }
+            if (round) {
+                const float d = std::hypot(x + .5f - cx, y + .5f - cy);
+                a *= std::clamp((radius - d) / edge + .5f, 0.f, 1.f);
+            }
+            auto* out = &rgba[(static_cast<std::size_t>(y) * w + x) * 4];
+            out[0] = static_cast<unsigned char>(rgb[0]);
+            out[1] = static_cast<unsigned char>(rgb[1]);
+            out[2] = static_cast<unsigned char>(rgb[2]);
+            out[3] = static_cast<unsigned char>(a * 255.f + .5f);
+        }
+    }
+    image->release();
+    auto* tex = new CCTexture2D();
+    if (!tex->initWithData(rgba.data(), kCCTexture2DPixelFormat_RGBA8888, static_cast<unsigned int>(w), static_cast<unsigned int>(h),
+                           CCSize(static_cast<float>(w), static_cast<float>(h)))) {
+        tex->release();
+        return nullptr;
+    }
+    if (w == h && (w & (w - 1)) == 0) {
+        tex->generateMipmap();
+        ccTexParams params{GL_LINEAR_MIPMAP_LINEAR, GL_LINEAR, GL_CLAMP_TO_EDGE, GL_CLAMP_TO_EDGE};
+        tex->setTexParameters(&params);
+    } else {
+        ccTexParams params{GL_LINEAR, GL_LINEAR, GL_CLAMP_TO_EDGE, GL_CLAMP_TO_EDGE};
+        tex->setTexParameters(&params);
+    }
+    tex->autorelease();
+    return tex;
+}
+
+CCTexture2D* picture(std::int64_t id);
+// Profile picture: round, smooth edge (downloaded once, like the level pictures).
+CCTexture2D* roundPicture(std::int64_t id) {
+    if (auto it = g_roundPictures.find(id); it != g_roundPictures.end()) return it->second;
+    if (auto it = g_pictureBytes.find(id); it != g_pictureBytes.end()) {
+        if (auto* tex = makeTexture(it->second, true)) {
+            g_roundPictures[id] = tex;
+            return tex;
+        }
+        return nullptr;
+    }
+    picture(id);  // starts the download (a redraw follows)
+    return nullptr;
+}
+
 CCTexture2D* picture(std::int64_t id) {
     if (id <= 0 || std::string(community::kServerUrl).empty()) return nullptr;
     if (auto it = g_pictures.find(id); it != g_pictures.end()) return it->second;
@@ -201,39 +279,102 @@ CCTexture2D* picture(std::int64_t id) {
             if (!res.ok()) return;
             std::vector<std::uint8_t> data(res.data().begin(), res.data().end());
             queueInMainThread([id, data = std::move(data)]() mutable {
-                auto* image = new CCImage();
-                if (image->initWithImageData(data.data(), static_cast<int>(data.size()))) {
-                    auto* tex = new CCTexture2D();
-                    if (tex->initWithImage(image)) {
-                        g_pictures[id] = tex;
-                        community::bump();  // redraw with the picture
-                    }
-                    tex->release();
+                if (auto* tex = makeTexture(data, false)) {
+                    g_pictureBytes[id] = std::move(data);
+                    g_pictures[id] = tex;
+                    community::bump();  // redraw with the picture
                 }
-                image->release();
             });
         }));
     while (g_pictureTasks.size() > 200) g_pictureTasks.pop_front();
     return nullptr;
 }
 
+// A level picture cut to this box's shape (aspect + rounded corners) in its own pixels: smooth
+// corners, no stencil. Cached per picture and shape.
+std::map<std::pair<std::int64_t, int>, Ref<CCTexture2D>> g_boxPictures;
+CCTexture2D* boxPicture(std::int64_t id, CCSize size, float cornerRadius) {
+    if (size.width <= 0.f || size.height <= 0.f) return nullptr;
+    const int key = static_cast<int>(size.width / size.height * 1000.f) * 100 + static_cast<int>(cornerRadius / size.height * 99.f);
+    if (auto it = g_boxPictures.find({id, key}); it != g_boxPictures.end()) return it->second;
+    auto it = g_pictureBytes.find(id);
+    if (it == g_pictureBytes.end()) {
+        picture(id);
+        return nullptr;
+    }
+    auto* image = new CCImage();
+    auto copy = it->second;
+    if (!image->initWithImageData(copy.data(), static_cast<int>(copy.size())) || image->getBitsPerComponent() != 8) {
+        image->release();
+        return nullptr;
+    }
+    const int sw = image->getWidth(), sh = image->getHeight();
+    const bool alpha = image->hasAlpha(), pre = image->isPremultipliedAlpha();
+    const int step = alpha ? 4 : 3;
+    // cover: the largest box of this aspect in the middle of the picture
+    const float aspect = size.width / size.height;
+    int w = sw, h = static_cast<int>(sw / aspect);
+    if (h > sh) {
+        h = sh;
+        w = static_cast<int>(sh * aspect);
+    }
+    const int ox = (sw - w) / 2, oy = (sh - h) / 2;
+    const float rad = cornerRadius / size.height * static_cast<float>(h), edge = std::max(1.f, static_cast<float>(h) / 160.f);
+    std::vector<unsigned char> rgba(static_cast<std::size_t>(w) * h * 4);
+    const unsigned char* src = image->getData();
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            const unsigned char* px = src + (static_cast<std::size_t>(y + oy) * sw + (x + ox)) * step;
+            float a = alpha ? px[3] / 255.f : 1.f;
+            float rgb[3] = {static_cast<float>(px[0]), static_cast<float>(px[1]), static_cast<float>(px[2])};
+            if (alpha && pre && a > 0.f) {
+                for (auto& c : rgb) c = std::min(255.f, c / a);
+            }
+            // rounded corners: distance to the corner's circle
+            const float fx = x + .5f, fy = y + .5f;
+            const float qx = std::max(0.f, std::max(rad - fx, fx - (w - rad))), qy = std::max(0.f, std::max(rad - fy, fy - (h - rad)));
+            if (qx > 0.f && qy > 0.f) a *= std::clamp((rad - std::hypot(qx, qy)) / edge + .5f, 0.f, 1.f);
+            auto* out = &rgba[(static_cast<std::size_t>(y) * w + x) * 4];
+            out[0] = static_cast<unsigned char>(rgb[0]);
+            out[1] = static_cast<unsigned char>(rgb[1]);
+            out[2] = static_cast<unsigned char>(rgb[2]);
+            out[3] = static_cast<unsigned char>(a * 255.f + .5f);
+        }
+    }
+    image->release();
+    auto* tex = new CCTexture2D();
+    if (!tex->initWithData(rgba.data(), kCCTexture2DPixelFormat_RGBA8888, static_cast<unsigned int>(w), static_cast<unsigned int>(h),
+                           CCSize(static_cast<float>(w), static_cast<float>(h)))) {
+        tex->release();
+        return nullptr;
+    }
+    ccTexParams params{GL_LINEAR, GL_LINEAR, GL_CLAMP_TO_EDGE, GL_CLAMP_TO_EDGE};
+    tex->setTexParameters(&params);
+    tex->autorelease();
+    g_boxPictures[{id, key}] = tex;
+    return tex;
+}
+
 // Picture of a level: the real one when there is one (taken in its editor), otherwise colours.
 CCNode* thumbnail(const std::string& name, CCSize size, std::int64_t pictureId = 0) {
+    if (pictureId > 0) {
+        if (auto* tex = boxPicture(pictureId, size, 6.f)) {
+            auto* node = CCNode::create();
+            node->setContentSize(size);
+            node->setAnchorPoint({.5f, .5f});
+            auto* sprite = CCSprite::createWithTexture(tex);
+            const CCSize ts = sprite->getContentSize();
+            if (ts.width > 0.f && ts.height > 0.f) {
+                sprite->setScaleX(size.width / ts.width);
+                sprite->setScaleY(size.height / ts.height);
+            }
+            sprite->setPosition({size.width / 2.f, size.height / 2.f});
+            node->addChild(sprite);
+            return node;
+        }
+    }
     auto [a, b] = thumbColors(name);
     auto* node = kit::gradientPill(size, 6.f, a, b, 235);
-    if (auto* tex = picture(pictureId)) {
-        auto* stencil = CCDrawNode::create();
-        auto pts = kit::roundedRectPoints(size.width, size.height, 6.f, 6);
-        stencil->drawPolygon(pts.data(), static_cast<unsigned int>(pts.size()), kit::rgba(255, 255, 255, 1.f), 0.f, ccColor4F{0, 0, 0, 0});
-        auto* clip = CCClippingNode::create(stencil);
-        auto* sprite = CCSprite::createWithTexture(tex);
-        const CCSize ts = sprite->getContentSize();
-        if (ts.width > 0.f && ts.height > 0.f) sprite->setScale(std::max(size.width / ts.width, size.height / ts.height));
-        sprite->setPosition({size.width / 2.f, size.height / 2.f});
-        clip->addChild(sprite);
-        node->addChild(clip);
-        return node;
-    }
     // a few "blocks" along the bottom, like a level
     auto* draw = CCDrawNode::create();
     const float s = std::max(4.f, size.height / 6.f);
@@ -318,26 +459,18 @@ CCNode* playerAvatar(const std::string& name, matjson::Value const& avatar, floa
     const std::string type = avatar["type"].asString().unwrapOr("");
     if (type == "image") {
         // uploaded picture (approved by the staff, or your own while it waits): round, letter until it loads
-        if (auto* tex = picture(avatar["image_id"].asInt().unwrapOr(0))) {
+        if (auto* tex = roundPicture(avatar["image_id"].asInt().unwrapOr(0))) {
             auto* node = CCNode::create();
             node->setContentSize({radius * 2.f, radius * 2.f});
             node->setAnchorPoint({.5f, .5f});
-            auto* stencil = CCDrawNode::create();
-            kit::fillCircleSharp(stencil, {radius, radius}, radius, kit::rgba(255, 255, 255, 1.f));
-            auto* clip = CCClippingNode::create(stencil);
+            auto* ring = CCDrawNode::create();  // thin coloured edge under the picture
+            kit::fillCircle(ring, {radius, radius}, radius, kit::rgba(color, .9f));
+            node->addChild(ring);
             auto* sprite = CCSprite::createWithTexture(tex);
             const CCSize ts = sprite->getContentSize();
-            if (ts.width > 0.f && ts.height > 0.f) sprite->setScale(std::max(radius * 2.f / ts.width, radius * 2.f / ts.height));
+            if (ts.width > 0.f) sprite->setScale((radius - .8f) * 2.f / ts.width);
             sprite->setPosition({radius, radius});
-            clip->addChild(sprite);
-            node->addChild(clip);
-            auto* ring = CCDrawNode::create();  // smooth edge over the clipped picture
-            for (int k = 0; k < 48; ++k) {
-                const float a0 = 6.2831853f * static_cast<float>(k) / 48.f, a1 = 6.2831853f * static_cast<float>(k + 1) / 48.f;
-                ring->drawSegment({radius + std::cos(a0) * radius, radius + std::sin(a0) * radius},
-                                  {radius + std::cos(a1) * radius, radius + std::sin(a1) * radius}, .45f, kit::rgba(color, .9f));
-            }
-            node->addChild(ring);
+            node->addChild(sprite);
             return node;
         }
         return kit::avatar(name, color, radius);
@@ -594,7 +727,7 @@ private:
                 toast("Couldn't read the picture", "", ToastKind::Error);
                 return;
             }
-            auto png = fitPng(bytes.unwrap(), 320, 180);
+            auto png = fitPng(bytes.unwrap(), 480, 270);
             if (png.empty()) {
                 toast("Couldn't use this picture", "Try a PNG or JPG", ToastKind::Error);
                 return;
@@ -1388,7 +1521,7 @@ private:
                 toast("Couldn't read the picture", "", ToastKind::Error);
                 return;
             }
-            const auto png = squarePng(bytes.unwrap(), 128);
+            const auto png = squarePng(bytes.unwrap(), 256);  // sharp even when shown big
             if (png.empty()) {
                 toast("Couldn't use this picture", "Try a PNG or JPG", ToastKind::Error);
                 return;
@@ -2638,4 +2771,94 @@ void NexMenu::onAdminNotice(CCObject*) {  // the staff panel
     if (auto* p = StaffPopup::create()) p->show();
 }
 
+// ---------------------------------------------------------------- GD profile page
+// The NexLevel picture (with its frame) in GD's own profile page, in place of the round profile
+// icon there (found by its node ID), or next to the name if there is none.
+namespace {
+std::map<int, matjson::Value> g_gdProfiles;  // account -> NexLevel profile (or null: none)
+std::set<int> g_gdProfilesAsked;
+
+CCNode* findPictureNode(CCNode* root, int depth = 0) {
+    if (!root || depth > 6) return nullptr;
+    std::string id = root->getID();
+    for (auto& c : id) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    for (const char* key : {"pfp", "profile-picture", "profile_picture", "profilepicture", "avatar", "profile-icon", "player-picture"}) {
+        if (!id.empty() && id.find(key) != std::string::npos) return root;
+    }
+    if (auto* children = root->getChildren()) {
+        for (auto* child : CCArrayExt<CCNode*>(children)) {
+            if (auto* found = findPictureNode(child, depth + 1)) return found;
+        }
+    }
+    return nullptr;
+}
+
+void logTree(CCNode* node, int depth) {
+    if (!node || depth > 4) return;
+    log::debug("NexLevel profile page: {}{} id='{}' pos=({:.0f},{:.0f}) size=({:.0f},{:.0f})", std::string(depth * 2, ' '),
+               typeid(*node).name(), node->getID(), node->getPositionX(), node->getPositionY(), node->getContentSize().width,
+               node->getContentSize().height);
+    if (auto* children = node->getChildren()) {
+        for (auto* child : CCArrayExt<CCNode*>(children)) logTree(child, depth + 1);
+    }
+}
+
+void placeOnProfile(Ref<ProfilePage> page, int account, int attempt) {
+    if (!page->getParent()) return;
+    auto it = g_gdProfiles.find(account);
+    if (it == g_gdProfiles.end() || it->second.isNull()) return;
+    auto const& p = it->second;
+    const auto avatar = p["avatar"];
+    const bool picture = avatar["type"].asString().unwrapOr("") == "image";
+    if (picture && !roundPicture(avatar["image_id"].asInt().unwrapOr(0)) && attempt < 30) {  // still downloading
+        geode::queueInMainThread([page, account, attempt] { placeOnProfile(page, account, attempt + 1); });
+        return;
+    }
+    auto* layer = page->m_mainLayer;
+    if (!layer || layer->getChildByIDRecursive("nexlevel-profile-picture"_spr)) return;
+    auto* target = findPictureNode(layer);
+    if (attempt == 0) logTree(layer, 0);  // in the log, to place it better if needed
+    CCNode* pic = nullptr;
+    if (target && target->getParent()) {
+        const CCSize ts = target->getScaledContentSize();
+        const float radius = std::max(8.f, std::min(ts.width, ts.height) / 2.f - 3.f);
+        pic = framedAvatar(str(p, "username"), str(p, "frame"), radius, avatar);
+        pic->setID("nexlevel-profile-picture"_spr);
+        target->getParent()->addChild(pic, target->getZOrder() + 1);
+        pic->setPosition(target->getPosition() + CCPoint{(.5f - target->getAnchorPoint().x) * ts.width, (.5f - target->getAnchorPoint().y) * ts.height});
+        target->setVisible(false);
+        return;
+    }
+    // no picture there: next to the player's name at the top
+    pic = framedAvatar(str(p, "username"), str(p, "frame"), 13.f, avatar);
+    pic->setID("nexlevel-profile-picture"_spr);
+    const auto win = CCDirector::sharedDirector()->getWinSize();
+    layer->addChild(pic, 10);
+    pic->setPosition({win.width / 2.f - 150.f, win.height / 2.f + 122.f});
+}
+} // namespace
+
+void decorateGdProfile(ProfilePage* page, int account) {
+    if (account <= 0 || std::string(community::kServerUrl).empty()) return;
+    Ref<ProfilePage> ref = page;
+    if (g_gdProfiles.contains(account)) {
+        geode::queueInMainThread([ref, account] { placeOnProfile(ref, account, 0); });
+        return;
+    }
+    if (!g_gdProfilesAsked.insert(account).second) return;
+    community::get("/v1/profile/" + std::to_string(account), [ref, account](int status, matjson::Value const& body) {
+        g_gdProfiles[account] = status == 200 ? body : matjson::Value();
+        g_gdProfilesAsked.erase(account);
+        placeOnProfile(ref, account, 0);
+    });
+}
+
 } // namespace nexlevel::mod
+
+class $modify(NLProfilePage, ProfilePage) {
+    void loadPageFromUserInfo(GJUserScore* score) {
+        ProfilePage::loadPageFromUserInfo(score);
+        if (score) nexlevel::mod::decorateGdProfile(this, score->m_accountID);
+    }
+};
+
