@@ -1,6 +1,9 @@
-# NexLevel 2.0 - Community Update (Geometry Dash 2.2091)
+# NexLevel 2.1 - Community Update (Geometry Dash 2.2091)
 
-- **Community tabs** in the main-menu NexLevel menu: **Recruit** (find decorators, layout builders, playtesters), **Forum**, **Showcase** (your levels, likes) and **Profile**.
+- **Community tabs** in the main-menu NexLevel menu: **Recruit** (find decorators, layout builders, playtesters), **Forum**, **Showcase** (your levels, likes), **Friends** and **Profile**.
+- **Friends and private chats:** find people, bring your GD friends, see who is online and join their room.
+- **Invite friends without a code:** they get a Join button. Codes still work.
+- **New in-editor menu**, and closing a room now takes everyone out of the level.
 - **Automatic login** with your GD account, checked with Argon. Nothing to sign up for.
 - **Real pictures of the levels**, taken in the editor.
 - **Notifications** for requests that match your skills, replies, applications and server notices.

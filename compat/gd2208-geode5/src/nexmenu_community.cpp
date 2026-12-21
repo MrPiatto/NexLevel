@@ -2065,7 +2065,7 @@ private:
         }
     }
     void buildNotice() {
-        text("System notice - every player with NexLevel 2.0+ sees it as a notification (within ~2 minutes)", 6.5f, {20.f, kH - 70.f}, kit::kMuted);
+        text("System notice - every player with NexLevel 2.1+ sees it as a notification (within ~2 minutes)", 6.5f, {20.f, kH - 70.f}, kit::kMuted);
         put(kit::card({kW - 40.f, 20.f}, 8.f, kit::rgba(12, 14, 30, 1.f), kit::rgba(kGold, .5f), .6f), {kW / 2.f, kH - 92.f});
         m_input = TextInput::create(kW - 52.f, "Server restart in 10 minutes - save and close your rooms", "chatFont.fnt");
         m_input->hideBG();
