@@ -17,5 +17,7 @@ std::vector<std::uint8_t> levelThumbPng(const std::string& levelName);
 // Any PNG/JPG picked by the player, cut to a square of `size` pixels and saved as PNG (profile
 // pictures). Empty if it can't be read. Main thread only.
 std::vector<std::uint8_t> squarePng(std::vector<std::uint8_t> const& imageData, int size);
+// Same, cut to w x h ("cover": the middle is kept). Main thread only.
+std::vector<std::uint8_t> fitPng(std::vector<std::uint8_t> const& imageData, int w, int h);
 
 } // namespace nexlevel::mod

@@ -415,8 +415,9 @@ public:
     using Submit = std::function<void(FormPopup*, std::vector<std::string> const&, std::set<std::string> const&)>;
 
     static FormPopup* create(std::string title, std::string subtitle, std::vector<FormField> fields, std::vector<FormChoice> choices,
-                             bool multi, std::string choiceLabel, std::string sendText, Submit submit) {
+                             bool multi, std::string choiceLabel, std::string sendText, Submit submit, bool withPicture = false) {
         auto* ret = new FormPopup();
+        ret->m_withPicture = withPicture;
         ret->m_title = std::move(title);
         ret->m_subtitle = std::move(subtitle);
         ret->m_fields = std::move(fields);
@@ -435,6 +436,8 @@ public:
     void done() {
         if (this->getParent()) this->onClose(nullptr);
     }
+    // The level's picture to post with the form (PNG), empty if none.
+    std::vector<std::uint8_t> const& picture() const { return m_picture; }
     void failed(const std::string& error) {
         m_busy = false;
         toast("Couldn't send", error, ToastKind::Error);
@@ -449,11 +452,19 @@ private:
     std::vector<TextInput*> m_inputs;
     std::set<std::string> m_chosen;
     std::vector<CCNode*> m_chips;
-    float m_w = 320.f, m_h = 0.f, m_choicesY = 0.f;
+    float m_w = 320.f, m_h = 0.f, m_choicesY = 0.f, m_fieldW = 284.f;
     bool m_busy = false;
+    // picture column (Recruit / Showcase): found from the editor by the level's name, or uploaded
+    bool m_withPicture = false;
+    bool m_uploaded = false;
+    std::vector<std::uint8_t> m_picture;
+    std::vector<CCNode*> m_picNodes;
+    std::optional<arc::TaskHandle<void>> m_pick;
 
     bool init() override {
         m_h = 64.f + static_cast<float>(m_fields.size()) * 36.f + (m_choices.empty() ? 0.f : 36.f) + 40.f;
+        if (m_withPicture) m_w = 430.f;
+        m_fieldW = m_withPicture ? 290.f : m_w - 36.f;
         if (!Popup::init(m_w, m_h, "square02b_001.png", {0, 0, 80, 80})) return false;
         m_bgSprite->setVisible(false);
         if (m_closeBtn) m_closeBtn->setVisible(false);
@@ -467,9 +478,9 @@ private:
             auto* label = kit::text(f.label, 7.f, kit::kMuted, 1);
             label->setAnchorPoint({0.f, .5f});
             m_mainLayer->addChildAtPosition(label, Anchor::BottomLeft, {18.f, y});
-            m_mainLayer->addChildAtPosition(kit::card({m_w - 36.f, 20.f}, 7.f, kit::rgba(12, 14, 30, 1.f), kit::rgba(kit::kTeal, .45f), .6f),
-                                            Anchor::BottomLeft, {m_w / 2.f, y - 16.f});
-            auto* input = TextInput::create(m_w - 46.f, f.placeholder, "chatFont.fnt");
+            m_mainLayer->addChildAtPosition(kit::card({m_fieldW, 20.f}, 7.f, kit::rgba(12, 14, 30, 1.f), kit::rgba(kit::kTeal, .45f), .6f),
+                                            Anchor::BottomLeft, {18.f + m_fieldW / 2.f, y - 16.f});
+            auto* input = TextInput::create(m_fieldW - 10.f, f.placeholder, "chatFont.fnt");
             input->hideBG();
             compat::alignLeft(input);
             if (f.digits) input->setFilter("0123456789");
@@ -486,7 +497,11 @@ private:
                     });
                 });
             }
-            m_mainLayer->addChildAtPosition(input, Anchor::BottomLeft, {m_w / 2.f, y - 16.f});
+            m_mainLayer->addChildAtPosition(input, Anchor::BottomLeft, {18.f + m_fieldW / 2.f, y - 16.f});
+            if (m_withPicture && m_inputs.empty()) {  // the level's name: look for its picture as it is typed
+                Ref<FormPopup> self = this;
+                input->setCallback([self](std::string const& name) { self->nameChanged(name); });
+            }
             m_inputs.push_back(input);
             y -= 36.f;
         }
@@ -502,8 +517,92 @@ private:
                                          Anchor::Bottom, {-48.f, 20.f});
         m_buttonMenu->addChildAtPosition(kit::button(m_sendText, {100.f, 22.f}, kit::Style::Primary, this, menu_selector(FormPopup::onSend), 8.f),
                                          Anchor::Bottom, {58.f, 20.f});
+        if (m_withPicture) {
+            auto* label = kit::text("Picture", 7.f, kit::kMuted, 1);
+            label->setAnchorPoint({0.f, .5f});
+            m_mainLayer->addChildAtPosition(label, Anchor::BottomLeft, {m_w - 112.f, m_h - 58.f});
+            m_buttonMenu->addChildAtPosition(kit::button("Upload", {70.f, 18.f}, kit::Style::Secondary, this, menu_selector(FormPopup::onUploadPicture), 7.5f),
+                                             Anchor::BottomLeft, {m_w - 62.f, m_h - 168.f});
+            showPicture();
+        }
         if (!m_inputs.empty()) m_inputs.front()->focus();
         return true;
+    }
+    void nameChanged(std::string const& name) {
+        if (m_uploaded) return;
+        m_picture = levelThumbPng(name);
+        showPicture();
+    }
+    void showPicture() {
+        for (auto* n : m_picNodes) n->removeFromParent();
+        m_picNodes.clear();
+        const CCPoint at{m_w - 62.f, m_h - 92.f};
+        const CCSize size{96.f, 54.f};
+        CCTexture2D* tex = nullptr;
+        if (!m_picture.empty()) {
+            auto* image = new CCImage();
+            auto copy = m_picture;
+            if (image->initWithImageData(copy.data(), static_cast<int>(copy.size()))) {
+                tex = new CCTexture2D();
+                if (!tex->initWithImage(image)) {
+                    tex->release();
+                    tex = nullptr;
+                } else {
+                    tex->autorelease();
+                }
+            }
+            image->release();
+        }
+        CCNode* box = nullptr;
+        if (tex) {
+            box = kit::gradientPill(size, 6.f, {30, 34, 66}, {30, 34, 66}, 255);
+            auto* stencil = CCDrawNode::create();
+            auto pts = kit::roundedRectPoints(size.width, size.height, 6.f, 6);
+            stencil->drawPolygon(pts.data(), static_cast<unsigned int>(pts.size()), kit::rgba(255, 255, 255, 1.f), 0.f, ccColor4F{0, 0, 0, 0});
+            auto* clip = CCClippingNode::create(stencil);
+            auto* sprite = CCSprite::createWithTexture(tex);
+            const CCSize ts = sprite->getContentSize();
+            if (ts.width > 0.f && ts.height > 0.f) sprite->setScale(std::max(size.width / ts.width, size.height / ts.height));
+            sprite->setPosition({size.width / 2.f, size.height / 2.f});
+            clip->addChild(sprite);
+            box->addChild(clip);
+        } else {
+            box = kit::card(size, 6.f, kit::rgba(30, 34, 66, .9f), kit::rgba(kit::kViolet, .35f), .6f);
+            auto* none = kit::text("No picture", 6.5f, kit::kMuted, 1);
+            none->setPosition({size.width / 2.f, size.height / 2.f});
+            box->addChild(none);
+        }
+        m_mainLayer->addChildAtPosition(box, Anchor::BottomLeft, at);
+        m_picNodes.push_back(box);
+        auto* status = kit::wrappedText(m_uploaded ? "Your picture" : tex ? "From your editor" : "Open the level in the editor and pause once - or upload a picture",
+                                        5.8f, 104.f, tex ? kit::kGood : kit::kMuted);
+        status->setAnchorPoint({.5f, 1.f});
+        status->setHorizontalAlignment(kCCTextAlignmentCenter);
+        m_mainLayer->addChildAtPosition(status, Anchor::BottomLeft, {at.x, at.y - 32.f});
+        m_picNodes.push_back(status);
+    }
+    void onUploadPicture(CCObject*) {
+        Ref<FormPopup> self = this;
+        utils::file::FilePickOptions opts;
+        opts.filters.push_back({"Images", {"*.png", "*.jpg", "*.jpeg"}});
+        m_pick = geode::async::spawn(utils::file::pick(utils::file::PickMode::OpenFile, opts), [self](utils::file::PickResult res) {
+            if (res.isErr()) return;
+            auto path = std::move(res).unwrap();
+            if (!path) return;
+            auto bytes = utils::file::readBinary(*path);
+            if (bytes.isErr()) {
+                toast("Couldn't read the picture", "", ToastKind::Error);
+                return;
+            }
+            auto png = fitPng(bytes.unwrap(), 320, 180);
+            if (png.empty()) {
+                toast("Couldn't use this picture", "Try a PNG or JPG", ToastKind::Error);
+                return;
+            }
+            self->m_picture = std::move(png);
+            self->m_uploaded = true;
+            self->showPicture();
+        });
     }
     void buildChips() {
         for (auto* n : m_chips) n->removeFromParent();
@@ -553,6 +652,153 @@ void sendForm(FormPopup* popup, const std::string& method, const std::string& pa
             ref->failed(status == 0 ? "Can't reach the community server" : res["error"].asString().unwrapOr("Error " + std::to_string(status)));
         }
     });
+}
+
+// Someone's NexLevel profile (tap their name or picture): picture, about, skills, stats, work.
+class ProfileViewPopup : public geode::Popup {
+public:
+    static ProfileViewPopup* create(std::int64_t accountId) {
+        auto* ret = new ProfileViewPopup();
+        ret->m_account = accountId;
+        if (ret->init()) {
+            ret->autorelease();
+            return ret;
+        }
+        delete ret;
+        return nullptr;
+    }
+
+private:
+    static constexpr float kW = 410.f, kH = 260.f;
+    std::int64_t m_account = 0;
+    std::vector<CCNode*> m_dyn;
+    int m_status = 0;
+    matjson::Value m_p;
+
+    bool init() override {
+        if (!Popup::init(kW, kH, "square02b_001.png", {0, 0, 80, 80})) return false;
+        m_bgSprite->setVisible(false);
+        if (m_closeBtn) m_closeBtn->setVisible(false);
+        auto* panel = kit::card({kW, kH}, 14.f, kit::rgba(16, 18, 38, .98f), kit::rgba(kit::kViolet, .8f), 1.f);
+        m_mainLayer->addChildAtPosition(panel, Anchor::Center);
+        panel->setZOrder(-10);
+        m_buttonMenu->addChildAtPosition(kit::button("", {20.f, 20.f}, kit::Style::Ghost, this, menu_selector(ProfileViewPopup::onDone), 9.f, "close"),
+                                         Anchor::TopRight, {-18.f, -18.f});
+        Ref<ProfileViewPopup> self = this;
+        community::get("/v1/profile/" + std::to_string(m_account), [self](int status, matjson::Value const& body) {
+            self->m_status = status;
+            self->m_p = body;
+            self->fill();
+        });
+        fill();
+        return true;
+    }
+    void put(CCNode* n, CCPoint at, bool button = false) {
+        if (button) m_buttonMenu->addChildAtPosition(n, Anchor::BottomLeft, at);
+        else m_mainLayer->addChildAtPosition(n, Anchor::BottomLeft, at);
+        m_dyn.push_back(n);
+    }
+    CCLabelTTF* label(const std::string& s, float size, CCPoint at, ccColor3B c = kit::kText, int weight = 0, CCPoint anchor = {0.f, .5f}) {
+        auto* l = kit::text(s, size, c, weight);
+        l->setAnchorPoint(anchor);
+        put(l, at);
+        return l;
+    }
+    void fill() {
+        for (auto* n : m_dyn) n->removeFromParent();
+        m_dyn.clear();
+        if (m_status != 200) {
+            label(m_status == 0 ? "Loading..." : "No NexLevel profile for this player", 9.f, {kW / 2.f, kH / 2.f}, kit::kMuted, 0, {.5f, .5f});
+            return;
+        }
+        auto const& p = m_p;
+        const std::string name = str(p, "username");
+        // left: picture, name, looking for, skills
+        put(kit::card({140.f, kH - 30.f}, 12.f, kit::rgba(30, 34, 66, .85f), kit::rgba(kit::kViolet, .3f), .6f), {16.f + 70.f, kH / 2.f});
+        put(framedAvatar(name, str(p, "frame"), 24.f, p["avatar"]), {86.f, kH - 56.f});
+        auto* row = nameRow(name, isDevAccount(p["badges"]), 9.f, kit::kText, 110.f);
+        put(row, {86.f - row->getContentSize().width / 2.f, kH - 96.f});
+        label("GD account verified", 6.f, {86.f, kH - 108.f}, kit::kMuted, 0, {.5f, .5f});
+        label("LOOKING FOR", 5.8f, {28.f, kH - 126.f}, kit::kMuted, 1);
+        static const std::map<std::string, std::string> looking{
+            {"building", "Building"}, {"deco", "Deco"}, {"layout", "Layout"}, {"playtesting", "Playtesting"}, {"nothing", "Nothing now"}};
+        const auto lf = str(p, "looking_for");
+        auto it = looking.find(lf);
+        auto* lchip = kit::chip(it != looking.end() ? it->second : "Nothing now", lf == "nothing" || lf.empty() ? kGreyChip : kit::kViolet, 6.5f);
+        put(lchip, {28.f + lchip->getContentSize().width / 2.f, kH - 140.f});
+        label("GOOD AT", 5.8f, {28.f, kH - 158.f}, kit::kMuted, 1);
+        static const std::pair<const char*, const char*> skillNames[] = {
+            {"layout", "Layout"}, {"deco", "Deco"}, {"effects", "Effects"}, {"gameplay", "Gameplay"}, {"playtesting", "Playtesting"}};
+        std::vector<std::pair<int, std::string>> skills;
+        for (auto [key, nice] : skillNames) {
+            if (const int v = static_cast<int>(p["skills"][key].asInt().unwrapOr(0)); v > 0) skills.push_back({v, key});
+        }
+        std::stable_sort(skills.begin(), skills.end(), [](auto& a, auto& b) { return a.first > b.first; });
+        if (skills.empty()) label("-", 7.f, {28.f, kH - 172.f}, kit::kMuted);
+        for (std::size_t i = 0; i < skills.size() && i < 3; ++i) {
+            const float y = kH - 172.f - static_cast<float>(i) * 13.f;
+            std::string nice = skills[i].second;
+            for (auto [key, n] : skillNames) {
+                if (nice == key) nice = n;
+            }
+            label(nice, 6.8f, {28.f, y});
+            for (int sq = 0; sq < 5; ++sq) {
+                const auto c = roleColor(skills[i].second);
+                put(kit::pill({10.f, 6.f}, sq < skills[i].first ? kit::rgba(c, 1.f) : kit::rgba(50, 54, 90, 1.f), kit::rgba(c, sq < skills[i].first ? 1.f : .3f), .5f),
+                    {96.f + static_cast<float>(sq) * 11.f, y});
+            }
+        }
+        // right: stats, about, work
+        static const std::pair<const char*, const char*> stats[] = {
+            {"rooms_hosted", "ROOMS HOSTED"}, {"objects_placed", "OBJECTS PLACED"}, {"collabs", "COLLABS"}};
+        for (int i = 0; i < 3; ++i) {
+            const float cx = 210.f + static_cast<float>(i) * 64.f;
+            put(kit::card({60.f, 34.f}, 8.f, kit::rgba(30, 34, 66, .85f), kit::rgba(kit::kViolet, .3f), .6f), {cx, kH - 36.f});
+            label(grouped(p["stats"][stats[i].first].asInt().unwrapOr(0)), 10.f, {cx, kH - 31.f}, kit::kText, 1, {.5f, .5f});
+            label(stats[i].second, 4.6f, {cx, kH - 45.f}, kit::kMuted, 1, {.5f, .5f});
+        }
+        put(kit::card({kW - 196.f, 78.f}, 10.f, kit::rgba(30, 34, 66, .85f), kit::rgba(kit::kViolet, .3f), .6f), {178.f + (kW - 196.f) / 2.f, kH - 101.f});
+        label("ABOUT", 5.8f, {190.f, kH - 70.f}, kit::kMuted, 1);
+        const auto about = str(p, "about");
+        auto* text = kit::wrappedText(about.empty() ? "Nothing written yet." : about, 7.f, kW - 222.f, about.empty() ? kit::kMuted : kit::kText);
+        text->setAnchorPoint({0.f, 1.f});
+        put(text, {190.f, kH - 78.f});
+        label("WORK", 5.8f, {190.f, kH - 150.f}, kit::kMuted, 1);
+        std::vector<matjson::Value> works;
+        if (auto list = p["works"].asArray(); list.isOk()) works = list.unwrap();
+        if (works.empty()) label("Nothing in Showcase yet", 7.f, {190.f, kH - 175.f}, kit::kMuted);
+        for (std::size_t i = 0; i < works.size() && i < 3; ++i) {
+            const float cx = 222.f + static_cast<float>(i) * 68.f;
+            put(thumbnail(str(works[i], "level_name"), {62.f, 32.f}, num(works[i], "image_id")), {cx, kH - 178.f});
+            auto* t = label(shorten(str(works[i], "level_name"), 20), 6.f, {cx, kH - 201.f}, kit::kText, 1, {.5f, .5f});
+            if (t->getContentSize().width > 64.f) t->setScale(64.f / t->getContentSize().width);
+        }
+        // buttons
+        put(kit::button("GD profile", {80.f, 18.f}, kit::Style::Secondary, this, menu_selector(ProfileViewPopup::onGdProfile), 7.5f), {230.f, 24.f}, true);
+        if (community::accountId() != 0 && static_cast<std::int64_t>(community::accountId()) != m_account) {
+            put(kit::button("Report", {60.f, 18.f}, kit::Style::Ghost, this, menu_selector(ProfileViewPopup::onReport), 7.f), {kW - 46.f, 24.f}, true);
+        }
+    }
+    void onGdProfile(CCObject*) {
+        if (auto* page = ProfilePage::create(static_cast<int>(m_account), static_cast<std::int64_t>(community::accountId()) == m_account)) page->show();
+    }
+    void onReport(CCObject*) {
+        const auto id = m_account;
+        geode::createQuickPopup("Report this profile?", "For a bad picture or text. Forg3 Studios will look at it.", "Cancel", "Report",
+                                [id](FLAlertLayer*, bool yes) {
+                                    if (!yes) return;
+                                    community::send("POST", "/v1/report", matjson::makeObject({{"kind", "profile"}, {"target", id}, {"reason", ""}}),
+                                                    [](int status, matjson::Value const&) {
+                                                        if (status == 200) toast("Reported", "Thanks - we'll take a look", ToastKind::Success);
+                                                    });
+                                });
+    }
+    void onDone(CCObject*) { this->onClose(nullptr); }
+};
+
+void showProfile(std::int64_t accountId) {
+    if (accountId <= 0) return;
+    if (auto* p = ProfileViewPopup::create(accountId)) p->show();
 }
 
 // A forum post with its replies: likes, replies to a reply, and a box to answer.
@@ -691,6 +937,7 @@ private:
         body->setAnchorPoint({0.f, 1.f});
         put(body, {22.f, top - 55.f});
         likeButton(m_id, num(m_post, "likes"), 0, {kW - 70.f, top - 18.f});
+        put(hitArea({150.f, 28.f}, this, menu_selector(ThreadPopup::onAuthor), 0), {97.f, top - 21.f}, true);  // tap: their profile
         // replies, newest page first
         const float listTop = top - cardH - 12.f;
         label(std::to_string(m_replies.size()) + (m_replies.size() == 1 ? " reply" : " replies"), 7.5f, {22.f, listTop}, kit::kMuted, 1);
@@ -721,6 +968,7 @@ private:
             label(meta, 5.8f, {50.f + name->getContentSize().width, y + 8.f}, kit::kMuted, 0, 150.f);
             label(shorten(str(r, "body"), 160), 7.f, {46.f, y - 6.f}, kit::kText, 0, kW - 160.f);
             likeButton(num(r, "id"), num(r, "likes"), static_cast<int>(i) + 1, {kW - 88.f, y});
+            put(hitArea({120.f, 22.f}, this, menu_selector(ThreadPopup::onAuthor), static_cast<int>(i) + 1), {82.f, y + 4.f}, true);
             auto* answer = kit::button("Reply", {40.f, 15.f}, kit::Style::Ghost, this, menu_selector(ThreadPopup::onAnswer), 6.5f);
             answer->setTag(static_cast<int>(i));
             put(answer, {kW - 42.f, y}, true);
@@ -731,6 +979,11 @@ private:
             put(cancel, {30.f + kit::text("Replying to " + m_replyName, 6.5f, kPink, 1)->getContentSize().width, 38.f}, true);
         }
         put(kit::button("Report", {44.f, 14.f}, kit::Style::Ghost, this, menu_selector(ThreadPopup::onReport), 6.f), {kW - 64.f, kH - 18.f}, true);
+    }
+    void onAuthor(CCObject* s) {
+        const int tag = static_cast<CCNode*>(s)->getTag();
+        if (tag == 0) showProfile(num(m_post, "author"));
+        else if (static_cast<std::size_t>(tag - 1) < m_replies.size()) showProfile(num(m_replies[tag - 1], "author"));
     }
     void onPage(CCObject* s) {
         m_page += static_cast<CCNode*>(s)->getTag();
@@ -1407,8 +1660,7 @@ private:
 };
 
 // Uploads the picture of the player's level `name` (taken in its editor), then calls next(id or 0).
-void withLevelPicture(const std::string& name, std::function<void(std::int64_t)> next) {
-    const auto png = levelThumbPng(name);
+void withLevelPicture(std::vector<std::uint8_t> const& png, std::function<void(std::int64_t)> next) {
     if (png.empty()) {
         next(0);
         return;
@@ -1909,6 +2161,8 @@ void NexMenu::buildRecruit() {
         auto* title = addText(shorten(str(r, "level_name"), 40), 9.5f, 96.f, y + 14.f, kit::kText, 1);
         if (title->getContentSize().width > 230.f) title->setScale(230.f / title->getContentSize().width);
         auto* by = add(nameRow("by " + str(r, "author_name"), isDevAccount(r["author_badges"]), 6.5f, kit::kMuted, 110.f, false), 96.f, y + 3.f);
+        addButton(hitArea({by->getContentSize().width + 6.f, 12.f}, this, menu_selector(NexMenu::onOpenAuthor), static_cast<int>(i)),
+                  96.f + by->getContentSize().width / 2.f, y + 3.f);
         if (auto info = str(r, "info"); !info.empty()) {
             auto* l = addText("-  " + shorten(info, 60), 6.5f, 100.f + by->getContentSize().width, y + 3.f, kit::kMuted);
             if (l->getContentSize().width > 160.f) l->setScale(160.f / l->getContentSize().width);
@@ -2088,6 +2342,7 @@ void NexMenu::buildShowcase() {
         std::string credits = str(s, "credits");
         if (credits.empty()) credits = str(s, "author_name");
         auto* who = addText(shorten(credits, 40), 6.f, cx - 63.f, cy - 18.f, kit::kMuted);
+        addButton(hitArea({124.f, 11.f}, this, menu_selector(NexMenu::onOpenAuthor), 1000 + static_cast<int>(i)), cx, cy - 18.f);
         if (who->getContentSize().width > 124.f) who->setScale(124.f / who->getContentSize().width);
         std::string meta = str(s, "difficulty");
         if (const auto lid = num(s, "level_id"); lid > 0) meta += (meta.empty() ? "" : "  -  ") + std::string("ID ") + std::to_string(lid);
@@ -2214,6 +2469,14 @@ void NexMenu::maybeShowCommunityIntro() {
     });
 }
 
+// Tap on an author in Recruit (tag = index) or Showcase (1000 + index): their profile.
+void NexMenu::onOpenAuthor(CCObject* sender) {
+    const int tag = static_cast<CCNode*>(sender)->getTag();
+    auto& feed = tag >= 1000 ? g_showcase : g_recruit;
+    const auto i = static_cast<std::size_t>(tag % 1000);
+    if (i < feed.items.size()) showProfile(num(feed.items[i], "author"));
+}
+
 void NexMenu::onOpenProfileTab(CCObject*) {
     if (m_fromEditor) return;  // the community tabs are in the main menu's NexLevel menu
     m_tab = Tab::Profile;
@@ -2288,11 +2551,11 @@ void NexMenu::onNewRequest(CCObject*) {
             auto body = matjson::makeObject({{"level_name", v[0]}, {"info", v[2]}, {"description", v[3]}, {"roles", roles}});
             if (auto id = parseId(v[1])) body["level_id"] = id;
             Ref<FormPopup> keep = form;
-            withLevelPicture(v[0], [keep, body](std::int64_t picture) mutable {
+            withLevelPicture(keep->picture(), [keep, body](std::int64_t picture) mutable {
                 if (picture > 0) body["image_id"] = picture;
                 sendForm(keep.data(), "POST", "/v1/recruit", body, "Request posted", &g_recruit);
             });
-        });
+        }, true);
     if (p) p->show();
 }
 
@@ -2321,11 +2584,11 @@ void NexMenu::onShowWork(CCObject*) {
                                                                      {"made_with_nexlevel", chosen.contains("nexlevel")}});
                                     if (auto id = parseId(v[1])) body["level_id"] = id;
                                     Ref<FormPopup> keep = form;
-                                    withLevelPicture(v[0], [keep, body](std::int64_t picture) mutable {
+                                    withLevelPicture(keep->picture(), [keep, body](std::int64_t picture) mutable {
                                         if (picture > 0) body["image_id"] = picture;
                                         sendForm(keep.data(), "POST", "/v1/showcase", body, "Posted in Showcase", &g_showcase);
                                     });
-                                });
+                                }, true);
     if (p) p->show();
 }
 
