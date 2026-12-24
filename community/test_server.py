@@ -16,9 +16,10 @@ class Client:
     def __init__(self, svc):
         self.svc = svc
         self.session = None
+        self.agent = "NexLevel-mod/v2.2.0"
 
     def call(self, method, path, body=None, token=None):
-        headers = {}
+        headers = {"User-Agent": self.agent}
         if token or self.session:
             headers["Authorization"] = "Bearer " + (token or self.session)
         raw = json.dumps(body).encode() if body is not None else b""
@@ -383,6 +384,9 @@ class CommunityTest(unittest.TestCase):
         self.assertFalse(c.call("GET", "/v1/me")[1]["rules_accepted"])
         status, d = c.call("POST", "/v1/forum", {"category": "help", "title": "x", "body": "y"})
         self.assertEqual((status, d["code"]), (403, "rules"))
+        c.agent = "NexLevel-mod"  # up to v2.1.0: no screen to accept them, never locked out
+        self.assertEqual(c.call("POST", "/v1/forum", {"category": "help", "title": "old version", "body": "y"})[0], 200)
+        c.agent = "NexLevel-mod/v2.2.0"
         _, r = c.call("GET", "/v1/rules")
         self.assertGreater(len(r["rules"]), 5)
         self.assertEqual(c.call("POST", "/v1/me/rules", {"version": 999})[0], 409)

@@ -87,7 +87,7 @@ void readProfile(matjson::Value const& p) {
 
 web::WebRequest request() {
     auto req = web::WebRequest();
-    req.timeout(compat::seconds(12)).header("User-Agent", "NexLevel-mod").header("Content-Type", "application/json");
+    req.timeout(compat::seconds(12)).header("User-Agent", "NexLevel-mod/" + Mod::get()->getVersion().toVString()).header("Content-Type", "application/json");
     if (!g_session.empty()) req.header("Authorization", "Bearer " + g_session);
     return req;
 }

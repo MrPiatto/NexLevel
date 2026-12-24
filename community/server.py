@@ -253,6 +253,7 @@ class Community:
             except sqlite3.OperationalError:
                 pass
         self.lock = threading.Lock()
+        self.request = threading.local()  # about the request being answered (one thread each)
         self.admins = {int(a) for a in admins}
         self.filter = WordFilter(words)
         self.verify = verify
@@ -335,7 +336,8 @@ class Community:
 
     def can_write(self, me: int):
         acc = self.account(me)
-        if RULES_REQUIRED and acc["rules"] < RULES_VERSION:
+        # Versions before 2.2.0 have no screen for the rules: they can write as before.
+        if RULES_REQUIRED and getattr(self.request, "shows_rules", False) and acc["rules"] < RULES_VERSION:
             raise ApiError(403, "Read and accept the community rules first", "rules")
         until = acc["muted_until"]
         if until > now():
@@ -1602,6 +1604,7 @@ class Community:
 
     def handle(self, method: str, path: str, headers, raw_body: bytes):
         """Returns (status, json-able dict). Never raises."""
+        self.request.shows_rules = str(headers.get("User-Agent") or "").startswith("NexLevel-mod/")  # 2.2.0+ add their version
         try:
             url = urllib.parse.urlsplit(path)
             params = {k: v[0] for k, v in urllib.parse.parse_qs(url.query).items()}
