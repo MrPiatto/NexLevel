@@ -259,7 +259,7 @@ void SessionManager::joinRequestsTick() {
             m_host->answerJoinRequest(r.id, false);
             continue;
         }
-        toast("Join request", r.name + " wants to join your room", ToastKind::Info);
+        playerToast(r.accountId, r.name, r.name, "wants to join your room");
         m_joinQueue.push_back(std::move(r));
     }
     if (playingQuietly()) return;  // the question waits until the level is over
@@ -268,7 +268,7 @@ void SessionManager::joinRequestsTick() {
     m_joinQueue.pop_front();
     m_joinPanelOpen = true;
     const auto id = req.id;
-    showJoinRequestPanel(req.name, [id](bool accept) {
+    showJoinRequestPanel(req.accountId, req.name, [id](bool accept) {
         auto* sm = SessionManager::get();
         sm->m_joinPanelOpen = false;
         if (sm->m_host) sm->m_host->answerJoinRequest(id, accept);
@@ -330,7 +330,10 @@ void SessionManager::featuresTick() {
         return;
     }
 
-    for (auto& p : peers()) m_knownNames[p.id] = p.name;  // credits keep names of players who left
+    for (auto& p : peers()) {  // credits, chat and history keep the players who left
+        m_knownNames[p.id] = p.name;
+        m_knownAccounts[p.id] = p.accountId;
+    }
 
     // Markers from the others: shown 8 seconds in the editor, and a notice.
     std::vector<session::Marker> incoming;
@@ -339,11 +342,7 @@ void SessionManager::featuresTick() {
     const auto nowT = std::chrono::steady_clock::now();
     for (auto& mk : incoming) {
         m_markers.push_back({mk.peer, mk.x, mk.y, nowT});
-        Toast t;
-        t.title = peerName(mk.peer);
-        t.text = "marked a spot - look for the circle";
-        t.stale = true;
-        toast(std::move(t));
+        playerToast(accountOf(mk.peer), peerName(mk.peer), peerName(mk.peer), "marked a spot - look for the circle", ToastKind::Info, true);
     }
     std::erase_if(m_markers, [&](auto& m) { return nowT - m.at > std::chrono::seconds(8); });
 
@@ -369,13 +368,13 @@ void SessionManager::featuresTick() {
     else if (m_client) lines = m_client->takeChat();
     const auto self = selfId();
     for (auto& l : lines) {
-        ChatLine line{l.peer, peerName(l.peer), l.text};
+        ChatLine line{l.peer, peerName(l.peer), l.text, accountOf(l.peer)};
         const bool fromMe = self && l.peer == *self;
         if (!fromMe && isMuted(line.name)) continue;  // muted with /mute: not shown at all
         if (!fromMe && mentionsMe(line.text)) {
-            toast(line.name + " mentioned you", line.text, ToastKind::Warning);  // even with the chat open
+            playerToast(line.account, line.name, line.name + " mentioned you", line.text, ToastKind::Warning);  // even with the chat open
         } else if (!m_chatOpen && !fromMe) {
-            toast(line.name, line.text, ToastKind::Chat);
+            playerToast(line.account, line.name, line.name, line.text, ToastKind::Chat);
         }
         if (!m_chatOpen && !fromMe) ++m_chatUnread;
         m_chatLog.push_back(std::move(line));

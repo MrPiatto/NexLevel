@@ -28,6 +28,9 @@ struct Toast {
 // Safe from any thread and during scene changes (shown on the next frame).
 void toast(const std::string& title, const std::string& text = "", ToastKind kind = ToastKind::Info);
 void toast(Toast t);
+// The same with the picture of a player (their GD account; 0: the first letter of the name).
+void playerToast(std::uint32_t account, const std::string& name, const std::string& title, const std::string& text,
+                 ToastKind kind = ToastKind::Info, bool stale = false);
 
 // A level is being played (or tested in the editor) and the player wants no interruptions.
 bool playingQuietly();

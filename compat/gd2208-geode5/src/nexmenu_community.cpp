@@ -619,6 +619,7 @@ CCNode* playerAvatar(const std::string& name, matjson::Value const& avatar, floa
     node->addChild(player);
     return node;
 }
+std::map<int, matjson::Value> g_gdProfiles;  // account -> NexLevel profile (or null: none)
 // The logged-in player's current GD icon, as a profile picture.
 matjson::Value myGdIcon() {
     auto* gm = GameManager::get();
@@ -2145,10 +2146,11 @@ private:
         float y = kH - 60.f;
         for (std::size_t i = 0; i < list.size() && i < 8; ++i) {
             auto* who = nameRow(str(list[i], "username"), false, 8.f, kit::kText, 100.f);
-            m_mainLayer->addChildAtPosition(who, Anchor::BottomLeft, {18.f, y});
+            m_mainLayer->addChildAtPosition(playerAvatar(str(list[i], "username"), list[i]["avatar"], 7.5f), Anchor::BottomLeft, {25.f, y});
+            m_mainLayer->addChildAtPosition(who, Anchor::BottomLeft, {37.f, y});
             auto* msg = kit::text(shorten(str(list[i], "message"), 80), 6.5f, kit::kMuted);
             msg->setAnchorPoint({0.f, .5f});
-            const float x = 26.f + who->getContentSize().width;
+            const float x = 45.f + who->getContentSize().width;
             if (msg->getContentSize().width > kW - 18.f - x) msg->setScale((kW - 18.f - x) / msg->getContentSize().width);
             m_mainLayer->addChildAtPosition(msg, Anchor::BottomLeft, {x, y});
             y -= 18.f;
@@ -2428,6 +2430,9 @@ private:
                 self->m_avatarType = "image";
                 self->m_pictureId = r["id"].asInt().unwrapOr(0);
                 self->m_pictureStatus = "pending";
+                if (auto& mine = g_gdProfiles[static_cast<int>(community::accountId())]; !mine.isNull()) {  // at once, on every page
+                    mine["avatar"] = matjson::makeObject({{"type", "image"}, {"image_id", self->m_pictureId}});
+                }
                 community::refreshMe();
                 self->later();
             });
@@ -3115,12 +3120,14 @@ private:
             rowCard(r, w, 30.f);
             const auto kind = str(r0, "kind");
             auto* ch = kit::chip(kind == "team_message" ? "team chat" : kind == "message" ? "chat" : kind, kGold, 5.f);
-            r.put(ch, 7.f + ch->getContentSize().width / 2.f, 21.f);
+            const float left = num(r0, "about") > 0 ? 26.f : 7.f;
+            if (left > 7.f) r.put(playerAvatar(str(r0, "about_name"), r0["about_avatar"], 8.f), 14.5f, 15.f);
+            r.put(ch, left + ch->getContentSize().width / 2.f, 21.f);
             const float bx = w - (kind == "image" ? 192.f : 162.f);
             r.text((str(r0, "about_name").empty() ? "#" + std::to_string(num(r0, "target")) : str(r0, "about_name")) + "  -  reported by " + str(r0, "reporter_name") + ", " +
                        ago(num(r0, "created")),
-                   6.2f, 12.f + ch->getContentSize().width, 21.f, kit::kText, 1, bx - 14.f - ch->getContentSize().width);
-            r.text(str(r0, "reason").empty() ? "(no reason given)" : str(r0, "reason"), 6.f, 8.f, 8.5f, kit::kMuted, 0, bx - 10.f);
+                   6.2f, left + 5.f + ch->getContentSize().width, 21.f, kit::kText, 1, bx - left - 7.f - ch->getContentSize().width);
+            r.text(str(r0, "reason").empty() ? "(no reason given)" : str(r0, "reason"), 6.f, left + 1.f, 8.5f, kit::kMuted, 0, bx - left - 3.f);
             float x = w - 6.f;
             auto button = [&](const char* s, float bw, kit::Style st, SEL_MenuHandler sel) {
                 r.button(smallButton(s, bw, st, this, sel, tag), x - bw / 2.f, 15.f);
@@ -3156,9 +3163,10 @@ private:
             const bool hidden = flag(c, "hidden");
             auto r = list->row(23.f, 3.f);
             rowCard(r, w, 23.f);
-            r.text(str(c, "text"), 6.8f, 8.f, 15.5f, hidden ? kit::kMuted : kit::kText, 1, w - 160.f);
-            r.text((hidden ? "hidden - " : "") + std::string(flag(c, "reply") ? "reply by " : "by ") + str(c, "author_name") + ", " + ago(num(c, "created")), 5.6f, 8.f, 6.5f,
-                   hidden ? kPink : kit::kMuted, 0, w - 160.f);
+            r.put(playerAvatar(str(c, "author_name"), c["author_avatar"], 7.5f), 13.f, 11.5f);
+            r.text(str(c, "text"), 6.8f, 25.f, 15.5f, hidden ? kit::kMuted : kit::kText, 1, w - 177.f);
+            r.text((hidden ? "hidden - " : "") + std::string(flag(c, "reply") ? "reply by " : "by ") + str(c, "author_name") + ", " + ago(num(c, "created")), 5.6f, 25.f, 6.5f,
+                   hidden ? kPink : kit::kMuted, 0, w - 177.f);
             float bx = w - 6.f;
             auto button = [&](const char* s, float bw, kit::Style st, SEL_MenuHandler sel) {
                 r.button(smallButton(s, bw, st, this, sel, tag), bx - bw / 2.f, 11.5f);
@@ -5966,7 +5974,6 @@ void NexMenu::onAdminNotice(CCObject*) {  // the staff panel
 // The NexLevel picture (with its frame) in GD's own profile page, in place of the round profile
 // icon there (found by its node ID), or next to the name if there is none.
 namespace {
-std::map<int, matjson::Value> g_gdProfiles;  // account -> NexLevel profile (or null: none)
 std::set<int> g_gdProfilesAsked;
 
 CCNode* findPictureNode(CCNode* root, int depth = 0) {
@@ -6022,6 +6029,79 @@ void placeOnProfile(Ref<ProfilePage> page, int account) {
     layer->addChild(pic, 10);
     pic->setPosition({win.width / 2.f - 150.f, win.height / 2.f + 122.f});
 }
+// Someone's profile, asked again every two minutes while their picture is on screen (sooner if the
+// server didn't answer): a picture that changed, or was just approved, shows up by itself.
+void keepProfileFresh(int account) {
+    static std::map<int, std::int64_t> next;
+    const auto now = static_cast<std::int64_t>(std::time(nullptr));
+    auto& at = next[account];
+    if (now < at) return;
+    at = now + 120;
+    community::get("/v1/profile/" + std::to_string(account), [account](int status, matjson::Value const& body) {
+        if (status == 200) g_gdProfiles[account] = body;
+        else if (status == 404) g_gdProfiles[account] = matjson::Value();
+        else next[account] = static_cast<std::int64_t>(std::time(nullptr)) + 15;
+    });
+}
+// The GD account with this name if it is on NexLevel, 0 while unknown.
+int accountNamed(std::string const& name) {
+    static std::map<std::string, std::pair<int, std::int64_t>> known;  // account, when to ask again
+    const auto now = static_cast<std::int64_t>(std::time(nullptr));
+    auto& k = known[name];
+    if (k.first > 0 || now < k.second) return k.first;
+    k.second = now + 300;
+    std::string hex;
+    for (const unsigned char c : name) hex += fmt::format("%{:02X}", c);
+    community::get("/v1/account?name=" + hex, [name](int status, matjson::Value const& body) {
+        if (status == 200) known[name].first = static_cast<int>(num(body, "account_id"));
+        else if (status != 404) known[name].second = static_cast<std::int64_t>(std::time(nullptr)) + 15;
+    });
+    return 0;
+}
+// A player's picture that follows their profile while it is on screen; the letter until it's known.
+class AccountFace : public CCNode {
+public:
+    static AccountFace* create(std::function<int()> account, std::string const& name, ccColor3B color, float radius) {
+        auto* ret = new AccountFace();
+        ret->init();
+        ret->autorelease();
+        ret->setContentSize({radius * 2.f, radius * 2.f});
+        ret->setAnchorPoint({.5f, .5f});
+        ret->m_account = std::move(account);
+        ret->m_name = name;
+        ret->m_color = color;
+        ret->m_radius = radius;
+        ret->show(matjson::Value());
+        ret->check(0.f);
+        ret->schedule(schedule_selector(AccountFace::check), .3f);
+        return ret;
+    }
+
+private:
+    std::function<int()> m_account;
+    std::string m_name, m_shown;
+    ccColor3B m_color{255, 255, 255};
+    float m_radius = 0.f;
+    void show(matjson::Value const& avatar) {
+        removeAllChildren();
+        auto* n = playerAvatar(m_name, avatar, m_radius, m_color);
+        n->setAnchorPoint({.5f, .5f});
+        n->setPosition({m_radius, m_radius});
+        addChild(n);
+    }
+    void check(float) {
+        const int id = m_account();
+        if (id <= 0) return;
+        keepProfileFresh(id);
+        const auto it = g_gdProfiles.find(id);
+        if (it == g_gdProfiles.end()) return;
+        const matjson::Value avatar = it->second.isNull() ? matjson::Value() : it->second["avatar"];
+        std::string now = avatar.dump(matjson::NO_INDENTATION);
+        if (now == m_shown) return;
+        m_shown = std::move(now);
+        show(avatar);
+    }
+};
 // Main menu: GD's round profile button (under your name) shows your NexLevel picture and frame.
 void placeOnMenuButton(Ref<MenuLayer> menu, int account) {
     if (!menu->getParent()) return;
@@ -6049,24 +6129,12 @@ namespace community {
 
 CCNode* accountAvatar(std::int64_t account, std::string const& name, ccColor3B color, float radius) {
     const int id = static_cast<int>(account);
-    auto known = [id, name, color, radius]() -> CCNode* {
-        auto it = g_gdProfiles.find(id);
-        if (it == g_gdProfiles.end() || it->second.isNull()) return nullptr;
-        return playerAvatar(name, it->second["avatar"], radius, color);
-    };
     if (id <= 0 || std::string(kServerUrl).empty()) return kit::avatar(name, color, radius);
-    if (auto* node = known()) return node;
-    // asked at most once a minute for each player (someone may make a profile meanwhile)
-    static std::map<int, std::int64_t> asked;
-    const auto now = static_cast<std::int64_t>(std::time(nullptr));
-    if (auto& last = asked[id]; now - last > 60) {
-        last = now;
-        get("/v1/profile/" + std::to_string(id), [id](int status, matjson::Value const& body) {
-            if (status == 200) g_gdProfiles[id] = body;
-            else if (status == 404) g_gdProfiles[id] = matjson::Value();
-        });
-    }
-    return LivePicture::create({radius * 2.f, radius * 2.f}, kit::avatar(name, color, radius), known);
+    return AccountFace::create([id] { return id; }, name, color, radius);
+}
+CCNode* nameAvatar(std::string const& name, ccColor3B color, float radius) {
+    if (name.empty() || std::string(kServerUrl).empty()) return kit::avatar(name, color, radius);
+    return AccountFace::create([name] { return accountNamed(name); }, name, color, radius);
 }
 
 void openPlayer(std::int64_t account) {
@@ -6101,14 +6169,19 @@ void decorateMenuProfileButton(MenuLayer* menu) {
 void decorateGdProfile(ProfilePage* page, int account) {
     if (account <= 0 || std::string(community::kServerUrl).empty()) return;
     Ref<ProfilePage> ref = page;
-    if (g_gdProfiles.contains(account)) {
-        geode::queueInMainThread([ref, account] { placeOnProfile(ref, account); });
-        return;
-    }
+    if (g_gdProfiles.contains(account)) geode::queueInMainThread([ref, account] { placeOnProfile(ref, account); });
+    // asked again each time: the picture may have changed, or the server didn't answer before
     if (!g_gdProfilesAsked.insert(account).second) return;
     community::get("/v1/profile/" + std::to_string(account), [ref, account](int status, matjson::Value const& body) {
-        g_gdProfiles[account] = status == 200 ? body : matjson::Value();
         g_gdProfilesAsked.erase(account);
+        if (status != 200 && status != 404) return;
+        const auto old = g_gdProfiles.find(account);
+        const bool changed = old != g_gdProfiles.end() && !old->second.isNull() &&
+                             (status != 200 || old->second["avatar"].dump() != body["avatar"].dump() || str(old->second, "frame") != str(body, "frame"));
+        g_gdProfiles[account] = status == 200 ? body : matjson::Value();
+        if (changed && ref->m_mainLayer) {
+            if (auto* before = ref->m_mainLayer->getChildByIDRecursive("nexlevel-profile-picture"_spr)) before->removeFromParent();
+        }
         placeOnProfile(ref, account);
     });
 }

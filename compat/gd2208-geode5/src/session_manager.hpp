@@ -112,6 +112,7 @@ public:
         sync::PeerId peer = 0;
         std::string name;
         std::string text;
+        std::uint32_t account = 0;
     };
     void sendChat(const std::string& text);
     const std::deque<ChatLine>& chatLog() const { return m_chatLog; }
@@ -153,6 +154,7 @@ public:
         sync::PeerId peer = 0;
         std::string name;
         std::string text;
+        std::uint32_t account = 0;
     };
     const std::deque<HistoryLine>& history() const { return m_history; }
     std::size_t historyCount() const { return m_historyTotal; }
@@ -296,6 +298,7 @@ private:
     std::vector<PublicRoomEntry> m_publicRooms;
     bool m_publicLoading = false;
     std::map<sync::PeerId, std::string> m_knownNames;
+    std::map<sync::PeerId, std::uint32_t> m_knownAccounts;
     std::chrono::steady_clock::time_point m_lastListing{};
     void applyHostSettings();
     std::size_t m_chatTotal = 0;

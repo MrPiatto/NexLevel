@@ -68,6 +68,8 @@ void clearUnreadNotifications();  // the bell's number, right away
 // A round picture of the player with this GD account: their NexLevel one (it appears as soon as it is
 // loaded), or the first letter of the name.
 cocos2d::CCNode* accountAvatar(std::int64_t account, std::string const& name, cocos2d::ccColor3B color, float radius);
+// The same when only the GD name is known (public rooms).
+cocos2d::CCNode* nameAvatar(std::string const& name, cocos2d::ccColor3B color, float radius);
 void openPlayer(std::int64_t account);  // NexLevel profile; GD's own page if they don't have one
 // Cards for what comes from the server (nexmenu_community.cpp: they need the pictures and the chats).
 void showNotice(matjson::Value const& notification);

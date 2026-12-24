@@ -61,7 +61,7 @@ struct Tag {
     std::string key;
     bool used = false;
     void show(CCNode* parent, int z, std::uint32_t account, const std::string& name, const std::string& doing, ccColor3B color, CCPoint at, CCPoint anchor, float scale) {
-        std::string now = name + "\n" + doing + "\n" + std::to_string(color.r * 65536 + color.g * 256 + color.b);
+        std::string now = std::to_string(account) + name + "\n" + doing + "\n" + std::to_string(color.r * 65536 + color.g * 256 + color.b);
         if (!node || key != now) {
             if (node) node->removeFromParent();
             node = nameTag(account, name, doing, color);
@@ -347,7 +347,7 @@ public:
                 if (auto t = trails.find(p.peer); t != trails.end() && t->second.last.playing() && now - t->second.updated < std::chrono::milliseconds(1500)) continue;
                 if (!view.containsPoint({p.cx, p.cy})) continue;
                 auto& ptr = m_pointers[p.peer];
-                if (!ptr.node) ptr.node = makePointer(sm->peerName(p.peer), colorFor(p.peer));
+                if (!ptr.node) ptr.node = makePointer(sm->accountOf(p.peer), sm->peerName(p.peer), colorFor(p.peer));
                 if (!ptr.node) continue;
                 pointed[p.peer] = true;
                 ptr.node->setVisible(true);
@@ -367,7 +367,7 @@ public:
     }
 
     // The tip of the arrow is at (0, 0).
-    CCNode* makePointer(const std::string& name, ccColor3B color) {
+    CCNode* makePointer(std::uint32_t account, const std::string& name, ccColor3B color) {
         auto* node = CCNode::create();
         constexpr float size = 14.f, tip = 2.f / 16.f;
         for (const char* file : {"ov_cursor.png", "ov_cursor_edge.png"}) {
@@ -378,12 +378,17 @@ public:
             node->addChild(s);
         }
         auto* label = kit::text(name, 5.8f, {16, 18, 43}, 1);
-        const CCSize box{label->getContentSize().width + 8.f, 9.f};
+        const CCSize box{label->getContentSize().width + 15.f, 10.f};
         auto* back = kit::pill(box, kit::rgba(color, 1.f), kit::rgba(color, 1.f), 0.f);
         back->setAnchorPoint({0.f, 1.f});
         back->setPosition({8.5f, -11.f});
-        label->setPosition({box.width / 2.f, box.height / 2.f});
+        label->setAnchorPoint({0.f, .5f});
+        label->setPosition({11.f, box.height / 2.f});
         back->addChild(label, 3);
+        auto* face = community::accountAvatar(account, name, color, 4.f);
+        face->setAnchorPoint({.5f, .5f});
+        face->setPosition({5.2f, box.height / 2.f});
+        back->addChild(face, 3);
         node->addChild(back);
         m_collabLayer->addChild(node, 7);
         return node;

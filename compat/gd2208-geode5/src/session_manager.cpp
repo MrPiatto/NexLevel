@@ -259,6 +259,7 @@ std::uint32_t SessionManager::accountOf(sync::PeerId peer) const {
     for (auto& p : peers()) {
         if (p.id == peer) return p.accountId;
     }
+    if (auto it = m_knownAccounts.find(peer); it != m_knownAccounts.end()) return it->second;  // left the room
     return 0;
 }
 
@@ -582,13 +583,13 @@ void SessionManager::tick(float dt) {
         for (auto& p : now) {
             if (std::find(m_lastPeers.begin(), m_lastPeers.end(), p) == m_lastPeers.end() && !m_lastPeers.empty()) {
                 log::info("NexLevel: {} joined the room", p.name);
-                notify(p.name + " joined", NotificationIcon::Info);
+                playerToast(p.accountId, p.name, p.name, "joined the room", ToastKind::Info, true);
             }
         }
         for (auto& p : m_lastPeers) {
             if (std::find(now.begin(), now.end(), p) == now.end() && !now.empty()) {
                 log::info("NexLevel: {} left the room", p.name);
-                notify(p.name + " left", NotificationIcon::Info);
+                playerToast(p.accountId, p.name, p.name, "left the room", ToastKind::Info, true);
             }
         }
         m_lastPeers = now;

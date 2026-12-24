@@ -137,7 +137,7 @@ void SessionManager::extrasTick() {
         part(t.deleted, "deleted");
         part(t.edited, "edited");
         if (text.empty()) continue;
-        m_history.push_back({clock, peer, peerName(peer), text});
+        m_history.push_back({clock, peer, peerName(peer), text, accountOf(peer)});
         ++m_historyTotal;
         while (m_history.size() > kHistoryKeep) m_history.pop_front();
     }

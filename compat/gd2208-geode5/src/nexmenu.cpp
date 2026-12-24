@@ -293,8 +293,11 @@ void NexMenu::buildRoom() {
             float ry = 158.f;
             for (std::size_t i = 0; i < rooms.size() && i < 4; ++i, ry -= 24.f) {
                 const auto& r = rooms[i];
-                auto* t = addText(r.level, 7.5f, 28.f, ry + 4.f, kit::kText, 1);
-                if (t->getContentSize().width > 110.f) t->setScale(110.f / t->getContentSize().width);
+                auto* face = community::nameAvatar(r.host, kit::kViolet, 8.f);
+                face->setAnchorPoint({.5f, .5f});
+                add(face, 34.f, ry - .5f);
+                auto* t = addText(r.level, 7.5f, 46.f, ry + 4.f, kit::kText, 1);
+                if (t->getContentSize().width > 112.f) t->setScale(112.f / t->getContentSize().width);
                 // Green stripe + globe: public. Yellow stripe + lock: private (listed, the host decides who comes in).
                 const auto kind = r.privateRoom ? kit::kWarn : kit::kGood;
                 auto* stripe = CCDrawNode::create();
@@ -302,8 +305,10 @@ void NexMenu::buildRoom() {
                 stripe->drawPolygon(bar.data(), static_cast<unsigned int>(bar.size()), kit::rgba(kind, 1.f), 0.f,
                                     kit::rgba(kind, 0.f));
                 add(stripe, 19.7f, ry - 10.5f);
-                if (auto* ic = kit::icon(r.privateRoom ? "lock" : "globe", 6.5f, kind)) add(ic, 31.f, ry - 6.f);
-                addText(r.host + "  " + std::to_string(r.players) + "/" + std::to_string(r.maxPlayers), 6.3f, 37.f, ry - 6.f, kit::kMuted);
+                if (auto* ic = kit::icon(r.privateRoom ? "lock" : "globe", 6.5f, kind)) add(ic, 49.f, ry - 6.f);
+                auto* by = addText(r.host + "  " + std::to_string(r.players) + "/" + std::to_string(r.maxPlayers), 6.3f, 55.f, ry - 6.f, kit::kMuted);
+                const float byRoom = r.protocol != static_cast<int>(kProtocolVersion) ? 66.f : 110.f;
+                if (by->getContentSize().width > byRoom) by->setScale(byRoom / by->getContentSize().width);
                 const bool full = r.players >= r.maxPlayers;
                 // Rooms of another NexLevel version can't be joined: shown greyed out.
                 const bool otherVersion = r.protocol != static_cast<int>(kProtocolVersion);
@@ -376,7 +381,11 @@ void NexMenu::buildRoom() {
         addText(vis == V::Hidden ? "code only" : "listed in Rooms", 6.f, W - 104.f + chip->getContentSize().width, kContentTop - 56.f, kit::kMuted);
     } else {
         addText("CONNECTED TO", 6.5f, 30.f, kContentTop - 12.f, kit::kMuted, 1);
-        m_codeText = addText(sm->peerName(session::SessionHost::kHostPeer) + "'s room", 17.f, 30.f, kContentTop - 34.f, kit::kText, 1);
+        auto* face = community::accountAvatar(sm->accountOf(session::SessionHost::kHostPeer), sm->peerName(session::SessionHost::kHostPeer),
+                                              ui::peerColor(session::SessionHost::kHostPeer), 11.f);
+        face->setAnchorPoint({.5f, .5f});
+        add(face, 41.f, kContentTop - 34.f);
+        m_codeText = addText(sm->peerName(session::SessionHost::kHostPeer) + "'s room", 17.f, 58.f, kContentTop - 34.f, kit::kText, 1);
         m_onlineText = addText("", 7.f, 30.f, kContentTop - 56.f, kit::kMuted);
     }
 
@@ -910,7 +919,10 @@ void NexMenu::buildChatLines() {
         const auto& line = log[i];
         const bool named = i == first || log[i - 1].peer != line.peer;
         if (named) {
-            keep(addText(line.name, 6.8f, 30.f, y - 4.f, ui::peerColor(line.peer), 1));
+            auto* face = community::accountAvatar(line.account, line.name, ui::peerColor(line.peer), 4.6f);
+            face->setAnchorPoint({.5f, .5f});
+            keep(add(face, 33.f, y - 4.f));
+            keep(addText(line.name, 6.8f, 41.f, y - 4.f, ui::peerColor(line.peer), 1));
             y -= kName;
         }
         auto* text = kit::text(line.text, 7.5f, kit::kText);
@@ -958,14 +970,14 @@ void NexMenu::buildHistory() {
     for (std::size_t i = log.size(); i-- > first; y -= 16.5f) {  // newest on top
         const auto& line = log[i];
         addText(line.time, 6.3f, 30.f, y, kit::kMuted);
-        auto* dot = CCDrawNode::create();
-        kit::fillCircle(dot, {0.f, 0.f}, 2.6f, kit::rgba(ui::peerColor(line.peer), 1.f));
-        add(dot, 62.f, y);
-        auto* who = addText(line.name, 7.f, 69.f, y, ui::peerColor(line.peer), 1);
+        auto* face = community::accountAvatar(line.account, line.name, ui::peerColor(line.peer), 5.6f);
+        face->setAnchorPoint({.5f, .5f});
+        add(face, 63.f, y);
+        auto* who = addText(line.name, 7.f, 72.f, y, ui::peerColor(line.peer), 1);
         if (who->getContentSize().width > 80.f) who->setScale(80.f / who->getContentSize().width);
         const float whoW = std::min(who->getContentSize().width * who->getScale(), 80.f);
-        auto* what = addText(line.text, 7.f, 69.f + whoW + 5.f, y, kit::kText);
-        const float room = listW - 70.f - whoW;
+        auto* what = addText(line.text, 7.f, 72.f + whoW + 5.f, y, kit::kText);
+        const float room = listW - 73.f - whoW;
         if (what->getContentSize().width > room) what->setScale(room / what->getContentSize().width);
     }
     if (!host) return;

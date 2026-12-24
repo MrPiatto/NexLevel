@@ -98,7 +98,7 @@ bool SessionManager::selfSpectator() const {
 void SessionManager::setCoHost(sync::PeerId peer, bool on) {
     if (!m_host || isSpectator(peer)) return;
     m_host->setCoHost(peer, on);
-    notify(peerName(peer) + (on ? " is now a co-host" : " is no longer a co-host"), NotificationIcon::Info);
+    playerToast(accountOf(peer), peerName(peer), peerName(peer), on ? "is now a co-host" : "is no longer a co-host", ToastKind::Info, true);
 }
 
 bool SessionManager::manage(session::ManageAction action, sync::PeerId peer) {

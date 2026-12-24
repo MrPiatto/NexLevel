@@ -1,6 +1,7 @@
 // cocos2d APIs: CCDrawNode (warning triangle), CCLabelTTF. Geode: Popup, Anchor layout.
 #include "join_request.hpp"
 
+#include "community_client.hpp"
 #include "ui_kit.hpp"
 
 #include <utility>
@@ -15,8 +16,9 @@ constexpr float kW = 300.f, kH = 168.f;
 
 class JoinRequestPanel : public geode::Popup {
 public:
-    static JoinRequestPanel* create(const std::string& name, std::function<void(bool)> answer) {
+    static JoinRequestPanel* create(std::uint32_t account, const std::string& name, std::function<void(bool)> answer) {
         auto* ret = new JoinRequestPanel();
+        ret->m_account = account;
         ret->m_name = name;
         ret->m_answer = std::move(answer);
         if (ret->init()) {
@@ -28,6 +30,7 @@ public:
     }
 
 private:
+    std::uint32_t m_account = 0;
     std::string m_name;
     std::function<void(bool)> m_answer;
 
@@ -41,7 +44,12 @@ private:
 
         m_mainLayer->addChildAtPosition(kit::text("Join request", 14.f, kit::kText, 1), Anchor::Top, {0.f, -22.f});
         auto* who = kit::text(m_name, 11.f, kit::kTeal, 1);
-        m_mainLayer->addChildAtPosition(who, Anchor::Top, {0.f, -46.f});
+        if (who->getContentSize().width > 200.f) who->setScale(200.f / who->getContentSize().width);
+        const float whoW = who->getContentSize().width * who->getScale();
+        m_mainLayer->addChildAtPosition(who, Anchor::Top, {11.f, -46.f});
+        auto* face = community::accountAvatar(m_account, m_name, kit::kTeal, 9.f);
+        face->setAnchorPoint({.5f, .5f});
+        m_mainLayer->addChildAtPosition(face, Anchor::Top, {11.f - whoW / 2.f - 14.f, -45.f});
         m_mainLayer->addChildAtPosition(kit::text("wants to join your room", 8.f, kit::kMuted), Anchor::Top, {0.f, -62.f});
 
         // Warning box: a yellow triangle with "!" and the advice.
@@ -80,8 +88,8 @@ private:
 
 } // namespace
 
-void showJoinRequestPanel(const std::string& name, std::function<void(bool)> answer) {
-    if (auto* panel = JoinRequestPanel::create(name, std::move(answer))) panel->show();
+void showJoinRequestPanel(std::uint32_t account, const std::string& name, std::function<void(bool)> answer) {
+    if (auto* panel = JoinRequestPanel::create(account, name, std::move(answer))) panel->show();
     else answer(false);
 }
 

@@ -2,6 +2,7 @@
 // removed while its own click is still running).
 #include "ban_list.hpp"
 
+#include "community_client.hpp"
 #include "session_manager.hpp"
 #include "toast.hpp"
 #include "ui_kit.hpp"
@@ -49,7 +50,10 @@ private:
             auto* name = kit::text(m_bans[i].name.empty() ? std::string("(no name)") : m_bans[i].name, 8.5f, kit::kText, 1);
             name->setAnchorPoint({0.f, .5f});
             if (name->getContentSize().width > 170.f) name->setScale(170.f / name->getContentSize().width);
-            m_mainLayer->addChildAtPosition(name, Anchor::Center, {-kW / 2.f + 18.f, y});
+            m_mainLayer->addChildAtPosition(name, Anchor::Center, {-kW / 2.f + 38.f, y});
+            auto* face = community::accountAvatar(m_bans[i].accountId, m_bans[i].name, kit::kViolet, 7.5f);
+            face->setAnchorPoint({.5f, .5f});
+            m_mainLayer->addChildAtPosition(face, Anchor::Center, {-kW / 2.f + 25.f, y});
             auto* b = kit::button("Unban", {54.f, 17.f}, kit::Style::Secondary, this, menu_selector(BanListPanel::onUnban), 7.f);
             b->setTag(static_cast<int>(i));
             m_buttonMenu->addChildAtPosition(b, Anchor::Center, {kW / 2.f - 42.f, y});

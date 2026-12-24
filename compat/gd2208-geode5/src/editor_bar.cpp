@@ -2,6 +2,7 @@
 #include "quick_popup.hpp"
 #include "editor_bar.hpp"
 
+#include "community_client.hpp"
 #include "community_stats.hpp"
 #include "nexmenu.hpp"
 #include "ping_hud.hpp"
@@ -410,7 +411,8 @@ private:
         std::size_t shown = 0;
         for (const auto& p : sm->peers()) {
             if (shown++ >= 5) break;
-            auto* av = kit::avatar(p.name, ui::peerColor(p.id), 6.f);
+            auto* av = community::accountAvatar(p.accountId, p.name, ui::peerColor(p.id), 6.f);
+            av->setAnchorPoint({.5f, .5f});
             av->setPosition({ax, top - 37.f});
             m_panel->addChild(av);
             ax += 15.f;

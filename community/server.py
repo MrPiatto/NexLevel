@@ -362,8 +362,26 @@ class Community:
         if avatar.get("type") == "image":
             if r["pic_status"] == "approved" and r["pic_id"]:
                 return {"type": "image", "image_id": r["pic_id"]}
+            if r["pic_status"] == "pending" and r["pic_id"] and self.viewer() == account_id:
+                return {"type": "image", "image_id": r["pic_id"]}  # your own, while the staff checks it
             return {"type": "letter"}
         return avatar
+
+    def viewer(self) -> int:
+        """Who sent the request being answered (0: not logged in)."""
+        if getattr(self.request, "viewer", None) is None:
+            try:
+                self.request.viewer = self.who(getattr(self.request, "headers", {}))
+            except ApiError:
+                self.request.viewer = 0
+        return self.request.viewer
+
+    def account_named(self, params):
+        """The account with this exact GD name (pictures in the list of public rooms)."""
+        r = self.one("SELECT account_id FROM accounts WHERE username=? COLLATE NOCASE AND banned=0", (params.get("name") or "").strip()[:20])
+        if not r:
+            raise ApiError(404, "Nobody on NexLevel has this name")
+        return {"account_id": r["account_id"]}
 
     def name_of(self, account_id: int) -> str:
         row = self.account(account_id)
@@ -567,7 +585,7 @@ class Community:
         if not r or (r["author"] != me and not self.can(me, "hide")):
             raise ApiError(404, "Request not found")
         rows = self.q("SELECT account_id, message, created FROM applications WHERE recruit_id=? ORDER BY id", rid)
-        return {"applications": [dict(x, username=self.name_of(x["account_id"])) for x in rows]}
+        return {"applications": [dict(x, username=self.name_of(x["account_id"]), avatar=self.avatar_of(x["account_id"])) for x in rows]}
 
     def recruit_close(self, me: int, rid: int):
         r = self.one("SELECT author FROM recruit WHERE id=?", rid)
@@ -768,7 +786,7 @@ class Community:
             row = self.one(f"SELECT {self.AUTHOR[table]} AS a FROM {table} WHERE id=?", r["target"]) if table else None
             who = row["a"] if row else r["target"] if r["kind"] == "profile" else 0
             if who:
-                d["about"], d["about_name"] = who, self.name_of(who)
+                d["about"], d["about_name"], d["about_avatar"] = who, self.name_of(who), self.avatar_of(who)
             if r["kind"] == "image" and row:
                 size = self.one("SELECT substr(data, 17, 8) AS size FROM images WHERE id=?", r["target"])["size"]
                 d["w"], d["h"] = struct.unpack(">II", bytes(size))
@@ -879,7 +897,7 @@ class Community:
         out = []
         for r in self.q(f"SELECT * FROM {table} ORDER BY id DESC LIMIT 60"):
             text = (r["title"] or r["body"] or "(picture)") if kind == "post" else r["level_name"]
-            out.append({"kind": kind, "id": r["id"], "author": r["author"], "author_name": self.name_of(r["author"]), "text": text[:80],
+            out.append({"kind": kind, "id": r["id"], "author": r["author"], "author_name": self.name_of(r["author"]), "author_avatar": self.avatar_of(r["author"]), "text": text[:80],
                         "created": r["created"], "hidden": bool(r["hidden"]), "pinned": bool(r["pinned"]) if kind == "post" else False,
                         "reply": kind == "post" and r["parent"] is not None})
         return {"content": out}
@@ -1590,6 +1608,7 @@ class Community:
             ("PUT", r"/v1/me", lambda m, b, p, h: self.update_profile(need(h), b)),
             ("POST", r"/v1/me/activity", lambda m, b, p, h: self.activity(need(h), b)),
             ("GET", r"/v1/profile/(\d+)", lambda m, b, p, h: self.profile_for(int(m[1]), h)),
+            ("GET", r"/v1/account", lambda m, b, p, h: self.account_named(p)),
             ("GET", r"/v1/recruit", lambda m, b, p, h: self.recruit_list(p, h)),
             ("POST", r"/v1/recruit", lambda m, b, p, h: self.recruit_create(need(h), b)),
             ("POST", r"/v1/recruit/(\d+)/apply", lambda m, b, p, h: self.recruit_apply(need(h), int(m[1]), b)),
@@ -1663,6 +1682,7 @@ class Community:
 
     def handle(self, method: str, path: str, headers, raw_body: bytes):
         """Returns (status, json-able dict). Never raises."""
+        self.request.headers, self.request.viewer = headers, None
         self.request.shows_rules = str(headers.get("User-Agent") or "").startswith("NexLevel-mod/")  # 2.2.0+ add their version
         try:
             url = urllib.parse.urlsplit(path)

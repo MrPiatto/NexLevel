@@ -2,6 +2,7 @@
 // Geode: OverlayManager (a node drawn above every scene), queueInMainThread.
 // GD (bindings 2.2091): FMODAudioEngine::playEffect(path, speed, unknown, volume).
 #include "toast.hpp"
+#include "community_client.hpp"
 
 #include "session_manager.hpp"
 
@@ -330,6 +331,16 @@ void toastsTick() {
         stack->push(std::move(more), false);
     }
     for (std::size_t i = kept.size() - shown; i < kept.size(); ++i) stack->push(std::move(kept[i]), i + 1 == kept.size());
+}
+
+void playerToast(std::uint32_t account, const std::string& name, const std::string& title, const std::string& text, ToastKind kind, bool stale) {
+    Toast t;
+    t.title = title;
+    t.text = text;
+    t.kind = kind;
+    t.stale = stale;
+    t.face = [account, name] { return community::accountAvatar(account, name, kit::kViolet, 8.5f); };
+    toast(std::move(t));
 }
 
 } // namespace nexlevel::mod

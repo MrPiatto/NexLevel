@@ -159,6 +159,10 @@ class CommunityTest(unittest.TestCase):
         self.assertEqual(me["picture"]["status"], "pending")
         _, other = self.b.call("GET", "/v1/profile/2")
         self.assertEqual(other["avatar"], {"type": "letter"})  # not approved yet
+        self.assertEqual(self.a.call("GET", "/v1/profile/2")[1]["avatar"], {"type": "image", "image_id": iid})  # their own: at once
+        self.assertEqual(Client(self.svc).call("GET", "/v1/profile/2")[1]["avatar"], {"type": "letter"})
+        self.assertEqual(self.b.call("GET", "/v1/account?name=ktusy")[1], {"account_id": 2})
+        self.assertEqual(self.b.call("GET", "/v1/account?name=nobody")[0], 404)
         status, _ = self.b.call("GET", f"/v1/image/{iid}")
         self.assertEqual(status, 404)  # only the owner and staff see it
         status, _ = self.a.call("GET", f"/v1/image/{iid}")
@@ -321,6 +325,7 @@ class CommunityTest(unittest.TestCase):
         self.assertEqual(self.b.call("POST", f"/v1/recruit/{rid}/apply", {})[0], 409)
         _, apps = self.a.call("GET", f"/v1/recruit/{rid}/applications")
         self.assertEqual(apps["applications"][0]["username"], "spotyguys")
+        self.assertIn("avatar", apps["applications"][0])
         self.assertEqual(self.b.call("GET", f"/v1/recruit/{rid}/applications")[0], 404)  # not the author
         _, na = self.a.call("GET", "/v1/notifications")
         self.assertIn("spotyguys applied", na["notifications"][0]["text"])
