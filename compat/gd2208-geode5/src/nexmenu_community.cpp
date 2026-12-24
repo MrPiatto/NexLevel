@@ -223,11 +223,11 @@ std::map<std::int64_t, Ref<CCTexture2D>> g_roundPictures;
 
 // A texture from PNG/JPG bytes, with mipmaps (smooth when drawn small, never jagged). round: the
 // picture is cut to a circle with a soft edge, in the pixels themselves (no stencil, so no jaggies).
-CCTexture2D* makeTexture(std::vector<std::uint8_t> const& bytes, bool round) {
+CCTexture2D* makeTexture(std::vector<std::uint8_t> const& bytes, bool round, CCImage::EImageFormat format = CCImage::kFmtUnKnown) {
     if (bytes.empty()) return nullptr;
     auto* image = new CCImage();
     auto copy = bytes;
-    if (!image->initWithImageData(copy.data(), static_cast<int>(copy.size()))) {
+    if (!image->initWithImageData(copy.data(), static_cast<int>(copy.size()), format)) {
         image->release();
         return nullptr;
     }
@@ -6136,6 +6136,8 @@ CCNode* nameAvatar(std::string const& name, ccColor3B color, float radius) {
     if (name.empty() || std::string(kServerUrl).empty()) return kit::avatar(name, color, radius);
     return AccountFace::create([name] { return accountNamed(name); }, name, color, radius);
 }
+
+CCTexture2D* roundTexture(std::vector<std::uint8_t> const& bytes, CCImage::EImageFormat format) { return makeTexture(bytes, true, format); }
 
 void openPlayer(std::int64_t account) {
     if (account <= 0) return;

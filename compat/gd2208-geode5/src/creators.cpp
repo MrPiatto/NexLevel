@@ -1,13 +1,12 @@
-// Geode: ScrollLayer, LazySprite (profile pictures), web (creators.json), openLinkInBrowser.
-// cocos2d: CCClippingNode (round pictures).
+// Geode: ScrollLayer, web (creators.json, profile pictures), openLinkInBrowser.
 #include "creators.hpp"
 
+#include "community_client.hpp"
 #include "geode_compat.hpp"
 #include "toast.hpp"
 #include "ui_common.hpp"
 #include "ui_kit.hpp"
 
-#include <Geode/ui/LazySprite.hpp>
 #include <Geode/ui/ScrollLayer.hpp>
 #include <Geode/utils/web.hpp>
 
@@ -15,8 +14,13 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -69,12 +73,73 @@ std::string repoPictureUrl(const Creator& c) {
 std::string directPictureUrl(const Creator& c) { return "https://unavatar.io/tiktok/" + c.handle + "?ttl=1h&fallback=false"; }
 
 // Image format from the first bytes (the game opens PNG and JPEG; WebP may work depending on the game).
-std::optional<LazySprite::Format> sniffFormat(const std::vector<std::uint8_t>& d) {
-    if (d.size() > 8 && d[0] == 0x89 && d[1] == 'P' && d[2] == 'N' && d[3] == 'G') return LazySprite::Format::kFmtPng;
-    if (d.size() > 3 && d[0] == 0xFF && d[1] == 0xD8) return LazySprite::Format::kFmtJpg;
+std::optional<CCImage::EImageFormat> sniffFormat(const std::vector<std::uint8_t>& d) {
+    if (d.size() > 8 && d[0] == 0x89 && d[1] == 'P' && d[2] == 'N' && d[3] == 'G') return CCImage::kFmtPng;
+    if (d.size() > 3 && d[0] == 0xFF && d[1] == 0xD8) return CCImage::kFmtJpg;
     if (d.size() > 12 && d[0] == 'R' && d[1] == 'I' && d[2] == 'F' && d[3] == 'F' && d[8] == 'W' && d[9] == 'E' && d[10] == 'B' && d[11] == 'P')
-        return LazySprite::Format::kFmtWebp;
+        return CCImage::kFmtWebp;
     return std::nullopt;
+}
+
+// The pictures, kept for the whole game: from the disk at once, then refreshed once a day. When the
+// download fails it is tried again (5, 10, 20... s) while the column is on screen.
+struct Picture {
+    Ref<CCTexture2D> texture;
+    bool started = false, busy = false, fresh = false;
+    int tries = 0;
+    std::chrono::steady_clock::time_point next{};
+};
+std::map<std::string, Picture> g_pictures;  // by handle
+std::vector<arc::TaskHandle<void>> g_downloads;
+
+std::filesystem::path pictureFile(const std::string& handle) {
+    return compat::stdPath(Mod::get()->getSaveDir()) / "pictures" / ("creator_" + handle + ".img");
+}
+void download(const Creator& c, int source) {
+    auto& p = g_pictures[c.handle];
+    p.busy = true;
+    g_downloads.push_back(geode::async::spawn(
+        web::WebRequest().timeout(compat::seconds(15)).followRedirects(true).header("User-Agent", "Mozilla/5.0 (NexLevel)").get(source == 0 ? repoPictureUrl(c) : directPictureUrl(c)),
+        [c, source](web::WebResponse res) {
+            std::vector<std::uint8_t> data;
+            if (res.ok()) data.assign(res.data().begin(), res.data().end());
+            geode::queueInMainThread([c, source, data = std::move(data), code = res.code()] {
+                auto& pic = g_pictures[c.handle];
+                pic.busy = false;
+                const auto format = sniffFormat(data);
+                auto* tex = format ? community::roundTexture(data, *format) : nullptr;
+                if (tex) {
+                    pic.texture = tex;
+                    pic.fresh = true;
+                    std::error_code ec;
+                    std::filesystem::create_directories(pictureFile(c.handle).parent_path(), ec);
+                    std::ofstream(pictureFile(c.handle), std::ios::binary).write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
+                    return;
+                }
+                log::info("NexLevel: profile picture of @{} not at source {} (HTTP {})", c.handle, source, code);
+                if (source == 0) {
+                    download(c, 1);
+                    return;
+                }
+                pic.next = std::chrono::steady_clock::now() + std::chrono::seconds(5 << std::min(pic.tries++, 6));
+            });
+        }));
+}
+// The picture if it's here; otherwise (or when it's old) asks for it.
+CCTexture2D* creatorPicture(const Creator& c) {
+    auto& p = g_pictures[c.handle];
+    if (!p.started) {
+        p.started = true;
+        const auto file = pictureFile(c.handle);
+        std::ifstream in(file, std::ios::binary);
+        const std::vector<std::uint8_t> bytes{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+        if (const auto format = sniffFormat(bytes)) p.texture = community::roundTexture(bytes, *format);
+        std::error_code ec;
+        const auto written = std::filesystem::last_write_time(file, ec);
+        p.fresh = p.texture && !ec && std::filesystem::file_time_type::clock::now() - written < std::chrono::hours(24);
+    }
+    if (!p.fresh && !p.busy && std::chrono::steady_clock::now() >= p.next) download(c, 0);
+    return p.texture;
 }
 
 // A scrolling column of creators: round profile picture, name, @handle, TikTok button.
@@ -94,6 +159,7 @@ public:
         auto* content = m_scroll->m_contentLayer;
         content->removeAllChildren();
         m_rings.clear();
+        m_faces.clear();
         const CCSize view = m_scroll->getContentSize();
         constexpr float kItem = 88.f;
         const float total = std::max(view.height, kItem * static_cast<float>(g_creators.size()));
@@ -119,21 +185,7 @@ public:
             auto* fallback = kit::avatar(c.name, kit::kViolet, r);
             fallback->setPosition({cx, py});
             content->addChild(fallback, 1);
-            auto* stencil = CCDrawNode::create();
-            kit::fillCircleSharp(stencil, {0.f, 0.f}, r, kit::rgba(255, 255, 255, 1.f));
-            auto* clip = CCClippingNode::create(stencil);
-            clip->setPosition({cx, py});
-            content->addChild(clip, 1);
-            auto* pic = LazySprite::create({r * 2.f, r * 2.f}, false);
-            pic->setAutoResize(true);
-            Ref<CCNode> fb = fallback;
-            const std::string who = c.handle;
-            pic->setLoadCallback([fb, who](Result<> res) {
-                if (res.isOk()) fb->setVisible(false);
-                else log::warn("NexLevel: profile picture of @{} not loaded: {}", who, res.unwrapErr());
-            });
-            clip->addChild(pic);
-            loadPicture(pic, c, 0);
+            m_faces.push_back({c, fallback, r, nullptr});
             // Animated TikTok-coloured ring around the picture (drawn by drawFrame).
             auto* ring = CCDrawNode::create();
             ring->setPosition({cx, py});
@@ -153,32 +205,37 @@ public:
             menu->addChild(open);
         }
         m_scroll->scrollToTop();
+        updatePictures(0.f);
         updateArrow(0.f);
     }
 
 private:
     ScrollLayer* m_scroll = nullptr;
-    std::vector<arc::TaskHandle<void>> m_downloads;  // cancelled if the menu closes first
+    struct Face {
+        Creator creator;
+        CCNode* letter;  // children of the scroll content
+        float radius;
+        CCTexture2D* shown;
+    };
+    std::vector<Face> m_faces;
 
-    // Tries each picture source in turn; the letter stays if none works.
-    void loadPicture(LazySprite* pic, const Creator& c, int source) {
-        if (source > 1) return;
-        const std::string url = source == 0 ? repoPictureUrl(c) : directPictureUrl(c);
-        Ref<LazySprite> ref = pic;
-        Ref<CreatorsColumn> self = this;
-        const Creator creator = c;
-        m_downloads.push_back(geode::async::spawn(
-            web::WebRequest().timeout(compat::seconds(15)).followRedirects(true).header("User-Agent", "Mozilla/5.0 (NexLevel)").get(url),
-            [ref, self, creator, source](web::WebResponse res) {
-                const auto& data = res.data();
-                auto fmt = res.ok() ? sniffFormat(data) : std::nullopt;
-                if (!fmt) {
-                    log::info("NexLevel: profile picture of @{} not at source {} (HTTP {})", creator.handle, source, res.code());
-                    geode::queueInMainThread([ref, self, creator, source] { self->loadPicture(ref, creator, source + 1); });
-                    return;
-                }
-                ref->loadFromData(data, *fmt);
-            }));
+    // Puts each picture over its letter as soon as it is here (or when a newer one arrives).
+    void updatePictures(float) {
+        for (auto& f : m_faces) {
+            auto* tex = creatorPicture(f.creator);
+            if (!tex || tex == f.shown) continue;
+            f.shown = tex;
+            auto* content = f.letter->getParent();
+            const std::string id = "picture-" + f.creator.handle;
+            if (auto* old = content->getChildByID(id)) old->removeFromParent();
+            auto* pic = CCSprite::createWithTexture(tex);
+            const auto size = pic->getContentSize();
+            pic->setScale(f.radius * 2.f / std::max(1.f, std::min(size.width, size.height)));
+            pic->setPosition(f.letter->getPosition());
+            pic->setID(id);
+            content->addChild(pic, 1);
+            f.letter->setVisible(false);
+        }
     }
     CCMenuItemSpriteExtra* m_arrow = nullptr;
     CCDrawNode* m_frame = nullptr;
@@ -301,6 +358,7 @@ private:
         m_arrow->setPosition({size.width / 2.f, 9.f});
         this->addChild(arrowMenu, 5);
         this->schedule(schedule_selector(CreatorsColumn::updateArrow), 0.f);
+        this->schedule(schedule_selector(CreatorsColumn::updatePictures), .25f);
         m_frame = CCDrawNode::create();
         this->addChild(m_frame, 4);
         this->schedule(schedule_selector(CreatorsColumn::drawFrame), 0.f);
