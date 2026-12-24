@@ -5,6 +5,7 @@
 //    from the shared room state).
 //  - Players: nothing is saved. The room belongs to the host (see features.cpp: saving is locked for
 //    players, and the level used to open a room from the main menu is deleted afterwards).
+#include "quick_popup.hpp"
 #include "session_manager.hpp"
 #include "geode_compat.hpp"
 
@@ -157,7 +158,7 @@ class $modify(NLMenuLayer, MenuLayer) {
         std::string body = "You are <cg>hosting a NexLevel room</c>";
         if (others > 0) body += " with <cy>" + std::to_string(others) + (others == 1 ? " player" : " players") + "</c>";
         body += ".\nClosing Geometry Dash <cr>ends the room for everyone</c>.\nThe level is saved first, nothing is lost.";
-        geode::createQuickPopup("Stop hosting?", body, "Cancel", "Close GD", [](FLAlertLayer*, bool close) {
+        nexlevel::mod::ui::quickPopup("Stop hosting?", body, "Cancel", "Close GD", [](FLAlertLayer*, bool close) {
             if (!close) return;
             SessionManager::get()->shutdownForQuit();  // room into the level (GD's exit save writes it)
             if (auto* menu = MenuLayer::get()) menu->endGame();

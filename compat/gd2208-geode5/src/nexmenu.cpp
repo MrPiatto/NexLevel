@@ -1,5 +1,6 @@
 #include "nexmenu.hpp"
 
+#include "quick_popup.hpp"
 #include "community_client.hpp"
 #include "community_stats.hpp"
 #include "presence_overlay.hpp"
@@ -154,6 +155,7 @@ std::string NexMenu::structure() const {
 }
 
 void NexMenu::refresh(float) {
+    if (m_tab == Tab::Friends) pollFriends();
     if (structure() != m_structure) {
         buildTab();
         return;
@@ -220,7 +222,7 @@ void NexMenu::buildTab() {
     const TabInfo* tabs = m_fromEditor ? editorTabs : menuTabs;
     const int kTabs = m_fromEditor ? 6 : 7;
     const float tabW = m_fromEditor ? 72.f : 62.f, barW = tabW * kTabs + 8.f;
-    add(kit::buttonBackground({barW, 26.f}, kit::Style::Secondary), W / 2.f, H - 64.f);
+    add(kit::barBackground({barW, 26.f}), W / 2.f, H - 64.f);
     for (int i = 0; i < kTabs; ++i) {
         const bool sel = m_tab == tabs[i].tab;
         auto* b = kit::button(tabs[i].name, {tabW - 4.f, 20.f}, sel ? kit::Style::Primary : kit::Style::Ghost, this,
@@ -707,18 +709,17 @@ void NexMenu::onClose2(CCObject* sender) { this->onClose(sender); }
 void NexMenu::onHost(CCObject*) {
     // The host chooses what the others edit: this level itself, or a copy (original stays untouched).
     Ref<NexMenu> self = this;
-    geode::createQuickPopup(
+    ui::quickPopup(
         "Host which level?",
         "<cg>This level</c>: everyone edits the level you have open.\n"
         "<cy>A copy</c>: a new level <cy>\"name (NL)\"</c> is made and edited instead. Your original stays exactly as it is.",
-        "This level", "A copy", 340.f,
+        "This level", "A copy",
         [self](FLAlertLayer*, bool copy) {
             std::string err;
             if (SessionManager::get()->hostRoom(&err, copy)) notify("Room open - share the room code", NotificationIcon::Success);
             else notify(err, NotificationIcon::Error);
             if (self->getParent()) self->buildTab();
-        },
-        true, true);  // Esc = cancel, no room
+        });  // Esc = cancel, no room
 }
 
 void NexMenu::onJoin(CCObject*) {
@@ -759,7 +760,7 @@ void NexMenu::onCopy(CCObject*) {
 void NexMenu::onLeave(CCObject*) {
     if (SessionManager::get()->role() == Role::Host) {
         Ref<NexMenu> self = this;
-        createQuickPopup("Close room?", "Everyone in the room will be disconnected.", "Cancel", "Close", [self](FLAlertLayer*, bool close) {
+        ui::quickPopup("Close room?", "Everyone in the room will be disconnected.", "Cancel", "Close", [self](FLAlertLayer*, bool close) {
             if (!close) return;
             SessionManager::get()->leave();
             self->buildTab();
@@ -844,8 +845,9 @@ void NexMenu::buildChatLines() {
             tw = 380.f;
         }
         const bool mention = line.text.find('@') != std::string::npos;
-        keep(add(kit::card({tw + 14.f, kBubble}, 7.f, kit::rgba(mention ? kit::kViolet : ccColor3B{40, 44, 84}, mention ? .35f : .9f),
-                           kit::rgba(kit::kViolet, mention ? .9f : .35f), .6f),
+        const auto self = sm->selfId();
+        keep(add(mention ? kit::card({tw + 14.f, kBubble}, 7.f, kit::rgba(kit::kViolet, .35f), kit::rgba(kit::kViolet, .9f), .6f)
+                         : kit::bubble({tw + 14.f, kBubble}, self && line.peer == *self),
                  28.f + (tw + 14.f) / 2.f, y - kBubble / 2.f));
         text->setAnchorPoint({0.f, .5f});
         keep(add(text, 35.f, y - kBubble / 2.f));
@@ -959,7 +961,7 @@ void NexMenu::onReportBug(CCObject*) {
                              "\n\n**What happened?**\n\n\n**How can we make it happen again?**\n1. \n\n"
                              "**If the game crashed:** attach the newest file from the Geode `logs` folder.\n";
     const std::string url = "https://github.com/MrPiatto/NexLevel/issues/new?title=" + urlEncode("[Bug] ") + "&body=" + urlEncode(body);
-    geode::createQuickPopup("Report a bug", "This opens <cy>GitHub</c> in your browser with a bug report ready to fill in (you need a GitHub account).",
+    ui::quickPopup("Report a bug", "This opens <cy>GitHub</c> in your browser with a bug report ready to fill in (you need a GitHub account).",
                             "Cancel", "Open", [url](FLAlertLayer*, bool open) {
                                 if (open) geode::utils::web::openLinkInBrowser(url);
                             });
@@ -969,7 +971,7 @@ void NexMenu::onOpenRestore(CCObject* sender) {
     const auto i = static_cast<std::size_t>(static_cast<CCNode*>(sender)->getTag());
     if (i >= m_restorePoints.size()) return;
     const auto point = m_restorePoints[i];
-    geode::createQuickPopup("Open restore point?",
+    ui::quickPopup("Open restore point?",
                             "The room as it was at <cy>" + point.label + "</c> becomes a <cg>new level</c> in My Levels. The room itself is not changed.",
                             "Cancel", "Open", [point](FLAlertLayer*, bool open) {
                                 if (!open) return;
@@ -1105,7 +1107,7 @@ void NexMenu::onManage(CCObject* sender) {
     auto refresh = [self] { if (self->getParent()) self->buildTab(); };
     // Kick / ban, shared by host and co-hosts.
     auto kickBan = [peer, name, refresh] {
-        geode::createQuickPopup(("Kick or ban " + name + "?").c_str(),
+        ui::quickPopup(("Kick or ban " + name + "?"),
             "<cy>Kick</c>: they can join again.\n<cr>Ban</c>: never in this room again.", "Kick", "Ban",
             [peer, refresh](FLAlertLayer*, bool ban) {
                 auto* sm = SessionManager::get();
@@ -1113,8 +1115,7 @@ void NexMenu::onManage(CCObject* sender) {
                     notify(ban ? "Player banned" : "Player removed", NotificationIcon::Info);
                 }
                 refresh();
-            },
-            true, true);
+            });
     };
     auto toggleViewOnly = [peer, refresh] {
         auto* sm = SessionManager::get();
@@ -1125,23 +1126,22 @@ void NexMenu::onManage(CCObject* sender) {
     const bool viewOnly = sm->isViewOnly(peer);
     const bool spectator = sm->isSpectator(peer);
     if (!host) {  // co-host: editing on/off, kick, ban
-        geode::createQuickPopup(("Manage " + name).c_str(),
+        ui::quickPopup(("Manage " + name),
             std::string(viewOnly ? "<cy>Allow editing</c>: let them build again." : "<cy>View only</c>: they can watch but not edit.") +
                 "\n<cr>Kick / Ban</c>: remove them from the room.",
-            viewOnly ? "Allow editing" : "View only", "Kick / Ban", 360.f,
+            viewOnly ? "Allow editing" : "View only", "Kick / Ban",
             [toggleViewOnly, kickBan](FLAlertLayer*, bool remove) {
                 if (remove) kickBan();
                 else toggleViewOnly();
-            },
-            true, true);
+            });
         return;
     }
     const bool coHost = sm->isCoHost(peer);
-    geode::createQuickPopup(("Manage " + name).c_str(),
+    ui::quickPopup(("Manage " + name),
         kCollabFeatures ? std::string("<cy>Permissions</c>: editing on/off, co-host.\n<cr>Remove...</c>: undo their work, kick or ban.")
                         : std::string(viewOnly ? "<cy>Allow editing</c>: let them build again." : "<cy>View only</c>: they can watch but not edit.") +
                               "\n<cr>Remove...</c>: undo their work, kick or ban.",
-        kCollabFeatures ? "Permissions" : (viewOnly ? "Allow editing" : "View only"), "Remove...", 360.f,
+        kCollabFeatures ? "Permissions" : (viewOnly ? "Allow editing" : "View only"), "Remove...",
         [peer, name, viewOnly, coHost, spectator, refresh, toggleViewOnly, kickBan](FLAlertLayer*, bool remove) {
             if (!remove) {
                 if (!kCollabFeatures) {  // GD 2.2081 build: no co-hosts, just editing on/off
@@ -1152,10 +1152,10 @@ void NexMenu::onManage(CCObject* sender) {
                     notify(name + " is a spectator - they only watch", NotificationIcon::Info);
                     return;
                 }
-                geode::createQuickPopup(("Permissions: " + name).c_str(),
+                ui::quickPopup(("Permissions: " + name),
                     std::string(viewOnly ? "<cy>Allow editing</c>: let them build again." : "<cy>View only</c>: they can watch but not edit.") +
                         (coHost ? "\n<co>Remove co-host</c>: back to a normal player." : "\n<co>Make co-host</c>: they can turn editing off, kick and ban players."),
-                    viewOnly ? "Allow editing" : "View only", coHost ? "Remove co-host" : "Make co-host", 360.f,
+                    viewOnly ? "Allow editing" : "View only", coHost ? "Remove co-host" : "Make co-host",
                     [peer, coHost, refresh, toggleViewOnly](FLAlertLayer*, bool co) {
                         if (co) {
                             SessionManager::get()->setCoHost(peer, !coHost);
@@ -1163,13 +1163,12 @@ void NexMenu::onManage(CCObject* sender) {
                         } else {
                             toggleViewOnly();
                         }
-                    },
-                    true, true);
+                    });
                 return;
             }
-            geode::createQuickPopup(("Remove " + name).c_str(),
+            ui::quickPopup(("Remove " + name),
                 "<co>Undo work</c>: delete every object they placed, for everyone.\n<cr>Kick / Ban</c>: remove them from the room.",
-                "Undo work", "Kick / Ban", 360.f,
+                "Undo work", "Kick / Ban",
                 [peer, name, refresh, kickBan](FLAlertLayer*, bool kb) {
                     if (kb) {
                         kickBan();
@@ -1178,10 +1177,8 @@ void NexMenu::onManage(CCObject* sender) {
                     const auto n = SessionManager::get()->undoPlayer(peer);
                     notify("Removed " + std::to_string(n) + " objects placed by " + name, NotificationIcon::Success);
                     refresh();
-                },
-                true, true);
-        },
-        true, true);
+                });
+        });
 }
 
 void NexMenu::onKick(CCObject* sender) {

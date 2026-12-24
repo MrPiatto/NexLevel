@@ -13,8 +13,8 @@ namespace nexlevel::mod::kit {
 // Palette (matches the reference: deep navy, glass cards, teal -> violet accents).
 inline const cocos2d::ccColor3B kText{235, 238, 255};
 inline const cocos2d::ccColor3B kMuted{150, 156, 190};
-inline const cocos2d::ccColor3B kTeal{20, 200, 180};
-inline const cocos2d::ccColor3B kViolet{140, 90, 255};
+inline const cocos2d::ccColor3B kTeal{61, 217, 208};
+inline const cocos2d::ccColor3B kViolet{165, 95, 255};
 inline const cocos2d::ccColor3B kDanger{255, 80, 110};
 inline const cocos2d::ccColor3B kGood{90, 230, 150};
 inline const cocos2d::ccColor3B kWarn{255, 200, 80};
@@ -44,13 +44,19 @@ cocos2d::CCLabelTTF* text(const std::string& s, float size, cocos2d::ccColor3B c
 // Same, wrapped to `width` (lines break at spaces).
 cocos2d::CCLabelTTF* wrappedText(const std::string& s, float size, float width, cocos2d::ccColor3B color = kText);
 
-enum class Style { Primary, Secondary, Danger, Ghost };
+enum class Style { Primary, Secondary, Danger, Ghost, Good };  // Good: teal (Play, Join)
 // A button: rounded, gradient for Primary. Tag/userObject are free for the caller.
 // iconName: one of resources/icon_*.png without prefix/extension ("chat", "players"...), shown before the text.
 CCMenuItemSpriteExtra* button(const std::string& caption, cocos2d::CCSize size, Style style, cocos2d::CCObject* target,
                               cocos2d::SEL_MenuHandler sel, float fontSize = 9.f, const char* iconName = nullptr);
 // Just the background of a button of that style (e.g. behind the menu's tab bar).
 cocos2d::CCNode* buttonBackground(cocos2d::CCSize size, Style style);
+// Chat bubble: violet for the player's own messages.
+cocos2d::CCNode* bubble(cocos2d::CCSize size, bool mine);
+// The dark bar behind a row of tabs.
+cocos2d::CCNode* barBackground(cocos2d::CCSize size);
+// Any picture of resources/, `width` points wide (nullptr if missing).
+cocos2d::CCSprite* picture(const char* file, float width);
 // White icon from resources/icon_<name>.png, tinted, `size` points wide (nullptr if missing).
 cocos2d::CCSprite* icon(const std::string& name, float size, cocos2d::ccColor3B color);
 // Background of a notification card (textured, violet outline and glow).
@@ -73,7 +79,7 @@ private:
     bool init(bool on);
     void place(bool animate);
     cocos2d::CCDrawNode* m_draw = nullptr;  // drawn fallback if the textures are missing
-    cocos2d::CCNode* m_trackOn = nullptr;   // slanted tracks (logo style): violet when on, dark when off
+    cocos2d::CCNode* m_trackOn = nullptr;   // round tracks: teal when on, dark when off
     cocos2d::CCNode* m_trackOff = nullptr;
     cocos2d::CCSprite* m_knob = nullptr;
     bool m_on = false;

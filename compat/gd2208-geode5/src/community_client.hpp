@@ -29,6 +29,8 @@ std::uint32_t accountId();        // 0 when not logged in
 std::string username();
 bool isDev();                     // the developer star (given by the server, never by the mod)
 
+bool isStaff();                   // the owner, or someone the owner made staff (the server checks every action)
+
 // Silent: call it whenever the main menu shows. Does nothing if already logged in with the same
 // GD account; logs in again if the account changed or the session ran out.
 void autoLogin();
@@ -55,7 +57,9 @@ void countPlacedObject();
 struct Inbox {
     std::vector<matjson::Value> invites;  // {id, account_id, username, avatar, code, level}
     std::vector<matjson::Value> unread;   // {account_id, username, avatar, n, last}
+    std::vector<matjson::Value> teams;    // teams with new messages: {id, name, unread, last, last_id}
     int friendRequests = 0;
+    int teamInvites = 0;
 };
 Inbox const& inbox();
 int unreadMessages();
@@ -63,7 +67,7 @@ void refreshInbox();
 void dismissInvite(std::int64_t id);
 // Joins a friend's room from the main menu (false + a message when not possible right now).
 bool joinFriendRoom(std::string const& code);
-// The private chat with this account is open (0: none): its messages don't make toasts.
+// The private chat with this account is open (a team: -its ID, 0: none): its messages don't make toasts.
 void setOpenChat(std::int64_t account);
 
 // Requests to the server, with the session when there is one. On 401 the session is dropped and

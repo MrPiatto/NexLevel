@@ -29,7 +29,7 @@ by **Forg3 Studios**
 - **🤝 Recruit:** find decorators, layout builders and playtesters for your level, or apply to someone else's.
 - **💬 Forum:** help, feedback, showoff and off-topic.
 - **🏆 Showcase:** post your levels and like the others'.
-- **👥 Friends:** find people, bring your GD friends, chat in private and invite them to your room without a code.
+- **👥 Friends:** find people, bring your GD friends, chat in private, make teams and invite them to your room without a code.
 - **🪪 Profiles** linked to your GD account (automatic login with Argon, no password), with skills, "looking for" and stats.
 - **🖼️ Real level pictures**, taken in the editor.
 - **🔔 Notifications** for matching requests, replies, applications and server notices.

@@ -1,6 +1,7 @@
 // Geode APIs: utils::web::WebRequest, geode::async::spawn, Mod saved values, matjson.
 // Argon (GlobedGD/argon): argon::getGameAccountData (main thread), argon::startAuth, argon::clearToken.
 // GD: GJAccountManager (m_accountID, m_username), GameManager::m_playerUserID.
+#include "quick_popup.hpp"
 #include "community_client.hpp"
 #include "geode_compat.hpp"
 #include "session_manager.hpp"
@@ -149,6 +150,7 @@ void refreshMe() {
 std::uint32_t accountId() { return g_state == State::LoggedIn ? g_account : 0; }
 std::string username() { return g_username; }
 bool isDev() { return g_state == State::LoggedIn && g_dev; }
+bool isStaff() { return isDev() || (g_state == State::LoggedIn && !me()["staff"]["role"].asString().unwrapOr("").empty()); }
 
 std::string stateText() {
     switch (g_state) {
@@ -330,6 +332,7 @@ Inbox const& inbox() { return g_inbox; }
 int unreadMessages() {
     int n = 0;
     for (auto const& u : g_inbox.unread) n += static_cast<int>(u["n"].asInt().unwrapOr(0));
+    for (auto const& t : g_inbox.teams) n += static_cast<int>(t["unread"].asInt().unwrapOr(0));
     return n;
 }
 void setOpenChat(std::int64_t account) { g_openChat = account; }
@@ -362,7 +365,7 @@ void announceInvite(matjson::Value const& inv) {
         toast(name + " invited you", (level.empty() ? std::string("To their room") : level) + " - join from NexLevel > Friends", ToastKind::Info);
         return;
     }
-    geode::createQuickPopup((name + " invites you").c_str(),
+    ui::quickPopup((name + " invites you"),
                             "Build together" + (level.empty() ? std::string(".") : " on <cy>" + level + "</c>.") + " Join their room now?", "Later",
                             "Join", [id, code](FLAlertLayer*, bool join) {
                                 if (!join) return;
@@ -378,6 +381,8 @@ void refreshInbox() {
         Inbox box;
         if (auto list = body["invites"].asArray(); list.isOk()) box.invites = list.unwrap();
         if (auto list = body["unread"].asArray(); list.isOk()) box.unread = list.unwrap();
+        if (auto list = body["teams"].asArray(); list.isOk()) box.teams = list.unwrap();
+        box.teamInvites = static_cast<int>(body["team_invites"].asInt().unwrapOr(0));
         box.friendRequests = static_cast<int>(body["friend_requests"].asInt().unwrapOr(0));
         const bool first = g_inboxFirst;
         g_inboxFirst = false;
@@ -398,9 +403,24 @@ void refreshInbox() {
                 seen = last;
             }
         }
+        for (auto const& t : box.teams) {
+            const auto id = -t["id"].asInt().unwrapOr(0);  // teams share the map with accounts, as negative numbers
+            const auto last = t["last_id"].asInt().unwrapOr(0);
+            auto& seen = g_seenMessage[id];
+            if (last > seen) {
+                if (id != g_openChat && !first) toast(t["name"].asString().unwrapOr("Team"), t["last"].asString().unwrapOr("New message"), ToastKind::Chat);
+                seen = last;
+            }
+        }
         if (first && !box.unread.empty()) toast("Private messages", std::to_string(box.unread.size()) + " chat(s) with new messages", ToastKind::Chat);
         g_inbox = std::move(box);
-        ++g_version;
+        // Redraw only when something changed (a redraw would take the cursor out of a text box).
+        static std::string shown;
+        std::string now = body.dump(matjson::NO_INDENTATION);
+        if (now != shown) {
+            shown = std::move(now);
+            ++g_version;
+        }
     });
 }
 

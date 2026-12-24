@@ -5,7 +5,12 @@
   - **Showcase:** post your levels (ID, difficulty, credits, "Made with NexLevel"), like the others', open them in GD.
   - **Friends:** find people by name, bring your GD friends, see who is online, in the editor or in a room, and join them.
   - **Private chats** between friends, with a report button.
+  - **Teams:** a group chat for the people you build a level with. Set each member's role and bring everyone to your room with one button.
   - **Profile:** linked to your GD account, with a picture (your GD icon, a letter or an image), a frame, a bio, what you're looking for, what you're good at and your stats (rooms hosted, objects placed, collabs). It also shows on your GD profile page.
+- **New look for the whole mod:** new buttons, cards, switches and pictures, and yes/no questions in NexLevel's own style.
+- **Showcase:** a Play button opens the level's page, and likes are real buttons.
+- **Profile pages:** tap a name or a picture to see someone's stats, skills and work.
+- Pictures appear as soon as they are downloaded, and are tried again when the connection fails.
 - **Invite friends to your room without a code:** they get a notification with a Join button. Codes still work as before.
 - **New in-editor menu:** clearer Room, Players, Chat, History and Network tabs, room visibility (public, private, hidden) and a quick menu with Host room.
 - **Closing a room now takes everyone out of the level**, so nobody keeps editing a copy that is no longer shared.

@@ -1,4 +1,5 @@
 // Collaboration extras: room chat, view-only players and the "GD closed during a room" report prompt.
+#include "quick_popup.hpp"
 #include "session_manager.hpp"
 #include "geode_compat.hpp"
 #include "toast.hpp"
@@ -434,18 +435,17 @@ class $modify(NLCrashPromptMenuLayer, MenuLayer) {
         if (!std::filesystem::exists(marker, ec)) return true;
         std::filesystem::remove(marker, ec);
         geode::queueInMainThread([] {
-            geode::createQuickPopup(
+            nexlevel::mod::ui::quickPopup(
                 "NexLevel",
                 "Geometry Dash <cr>closed unexpectedly</c> during a NexLevel room last time.\n"
                 "Help fix it: send the newest file from the <cy>logs</c> folder with a short description.",
-                "Open logs", "Report", 360.f,
+                "Open logs", "Report",
                 [](FLAlertLayer*, bool report) {
                     if (report) {
                         web::openLinkInBrowser("https://github.com/MrPiatto/NexLevel/issues/new");
                     }
                     utils::file::openFolder(dirs::getGeodeLogDir());
-                },
-                true, true);
+                });
         });
         return true;
     }

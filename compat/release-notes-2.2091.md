@@ -2,6 +2,8 @@
 
 - **Community tabs** in the main-menu NexLevel menu: **Recruit** (find decorators, layout builders, playtesters), **Forum**, **Showcase** (your levels, likes), **Friends** and **Profile**.
 - **Friends and private chats:** find people, bring your GD friends, see who is online and join their room.
+- **Teams:** a group chat for the people you build with, and one button to bring them all to your room.
+- **New look for the whole mod**, profile pages with stats, and a Play button in Showcase.
 - **Invite friends without a code:** they get a Join button. Codes still work.
 - **New in-editor menu**, and closing a room now takes everyone out of the level.
 - **Automatic login** with your GD account, checked with Argon. Nothing to sign up for.

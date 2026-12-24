@@ -131,13 +131,17 @@ protected:
     void onOpenAuthor(cocos2d::CCObject* sender);  // someone's profile from Recruit / Showcase
     // Friends tab: search people, GD friends, requests, invites, chats
     void buildFriends();
+    void pollFriends();
     void onPeopleSearch(cocos2d::CCObject*);
     void onImportGdFriends(cocos2d::CCObject*);
     void onFriendProfile(cocos2d::CCObject* sender);
     void onFriendButton(cocos2d::CCObject* sender);  // tag: entry * 10 + action
+    void onFriendsView(cocos2d::CCObject* sender);   // friends, requests, teams
+    void onNewTeam(cocos2d::CCObject*);
     void onInviteFriends(cocos2d::CCObject*);         // a room's friends invite list
+    int m_friendsView = 0;
     std::string m_peopleQuery;
-    geode::TextInput* m_peopleInput = nullptr;  // "?" of a tab: what it is for
+    geode::TextInput* m_peopleInput = nullptr;
     void maybeShowCommunityIntro();                    // the tour, the first time
     int m_communityPage = 0;
     int m_recruitRole = 0;     // 0 all, 1 decorator, 2 layout, 3 playtester

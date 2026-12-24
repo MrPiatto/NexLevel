@@ -1,4 +1,5 @@
 // cocos2d APIs: CCMenu, CCMoveTo/CCEaseOut actions, CCDrawNode, CCLabelBMFont. GD: CCMenuItemSpriteExtra.
+#include "quick_popup.hpp"
 #include "editor_bar.hpp"
 
 #include "community_stats.hpp"
@@ -494,11 +495,11 @@ private:
     // Host straight from here: this level or a copy (same choice as in the menu).
     void onHost(CCObject*) {
         close(true);
-        geode::createQuickPopup(
+        ui::quickPopup(
             "Host which level?",
             "<cg>This level</c>: everyone edits the level you have open.\n"
             "<cy>A copy</c>: a new level <cy>\"name (NL)\"</c> is made and edited instead. Your original stays exactly as it is.",
-            "This level", "A copy", 340.f,
+            "This level", "A copy",
             [](FLAlertLayer*, bool copy) {
                 std::string err;
                 if (SessionManager::get()->hostRoom(&err, copy)) {
@@ -506,8 +507,7 @@ private:
                 } else {
                     toast("Couldn't open the room", err, ToastKind::Error);
                 }
-            },
-            true, true);  // Esc = cancel, no room
+            });  // Esc = cancel, no room
     }
     void onCopyCode(CCObject*) {
         if (auto code = SessionManager::get()->roomCode()) {
@@ -551,7 +551,7 @@ private:
     void onLeave(CCObject*) {
         close(true);
         const bool host = SessionManager::get()->role() == Role::Host;
-        geode::createQuickPopup(host ? "Close the room?" : "Leave the room?",
+        ui::quickPopup(host ? "Close the room?" : "Leave the room?",
                                 host ? "Everyone in the room will be disconnected. Your level is saved." : "You can join again with the room code.",
                                 "Cancel", host ? "Close" : "Leave", [](FLAlertLayer*, bool yes) {
                                     if (yes) SessionManager::get()->leave();

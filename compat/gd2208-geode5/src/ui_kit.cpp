@@ -182,6 +182,8 @@ struct Skin {
     float r0, margin, w, h;
 };
 constexpr Skin kPanelSkin{"panel.png", 16.f, 10.f, 60.f, 60.f};
+constexpr Skin kGoldPanelSkin{"panel_gold.png", 16.f, 10.f, 60.f, 60.f};
+constexpr Skin kGoldCardSkin{"card_gold.png", 10.f, 0.f, 28.f, 28.f};
 constexpr Skin kCardSkin{"card.png", 10.f, 0.f, 28.f, 28.f};
 constexpr Skin kFieldSkin{"field.png", 8.f, 0.f, 24.f, 24.f};
 constexpr Skin kToastSkin{"toast.png", 8.f, 6.f, 36.f, 36.f};
@@ -209,6 +211,18 @@ NineSlice* skinned(const Skin& skin, const char* file, CCSize size, float radius
 
 bool navyish(ccColor4F c) { return c.b >= c.r && c.b >= c.g && c.r < .3f && c.g < .3f; }
 bool tealish(ccColor4F c) { return c.g > .55f && c.r < .35f; }
+bool goldish(ccColor4F c) { return c.r > .8f && c.g > .6f && c.b < .5f && c.a > .5f; }
+
+const char* buttonFile(Style style) {
+    switch (style) {
+        case Style::Primary: return "btn_primary.png";
+        case Style::Secondary: return "btn_secondary.png";
+        case Style::Danger: return "btn_danger.png";
+        case Style::Good: return "btn_good.png";
+        case Style::Ghost: break;
+    }
+    return "btn_ghost.png";
+}
 
 } // namespace
 
@@ -228,6 +242,12 @@ CCSprite* icon(const std::string& name, float size, ccColor3B color) {
     }
     if (s->getContentSize().width > 0.f) s->setScale(size / s->getContentSize().width);
     s->setColor(color);
+    return s;
+}
+
+CCSprite* picture(const char* file, float width) {
+    auto* s = CCSprite::create(spriteName(file).c_str());
+    if (s && s->getContentSize().width > 0.f) s->setScale(width / s->getContentSize().width);
     return s;
 }
 
@@ -261,8 +281,10 @@ CCNode* card(CCSize size, float radius, ccColor4F fill, ccColor4F border, float 
     // Dark navy surfaces use the textures; anything coloured (chips, tints) stays drawn.
     if (fill.a >= .3f && navyish(fill)) {
         const Skin* skin = &kCardSkin;
-        if (size.width >= 280.f && size.height >= 140.f && radius >= 12.f) skin = &kPanelSkin;
-        else if (tealish(border)) skin = &kFieldSkin;
+        if (size.width >= 280.f && size.height >= 140.f && radius >= 12.f && fill.b < .2f) skin = goldish(border) ? &kGoldPanelSkin : &kPanelSkin;
+        else if (fill.b < .16f && size.height >= 80.f) skin = radius >= 12.f ? &kPanelSkin : &kToastSkin;  // smaller dark panels
+        else if (tealish(border) || fill.b < .13f) skin = &kFieldSkin;  // text boxes
+        else if (goldish(border)) skin = &kGoldCardSkin;
         if (auto* bg = skinned(*skin, skin->file, size, radius)) {
             auto* node = sized(size);
             if (skin == &kCardSkin && fill.a < .8f) bg->setOpacity(static_cast<GLubyte>(std::clamp(fill.a / .88f, 0.f, 1.f) * 255.f));
@@ -308,16 +330,19 @@ CCMenuItemSpriteExtra* button(const std::string& caption, CCSize size, Style sty
     CCNode* bg = nullptr;
     ccColor3B textColor = kText;
     // Textured pill first; the drawn one below only if the texture is missing.
-    const char* pillFile = style == Style::Primary ? "btn_primary.png" : style == Style::Secondary ? "btn_secondary.png"
-                         : style == Style::Danger ? "btn_danger.png" : "btn_ghost.png";
-    if (auto* skin = skinned(kPillSkin, pillFile, size, size.height / 2.f)) {
+    if (auto* skin = skinned(kPillSkin, buttonFile(style), size, size.height / 2.f)) {
         bg = sized(size);
         bg->addChild(skin, -1);
-        if (style == Style::Ghost) textColor = kMuted;
+        if (style == Style::Ghost) textColor = {185, 190, 225};
+        if (style == Style::Good) textColor = {6, 42, 42};
     } else switch (style) {
         case Style::Primary: bg = gradientPill(size, size.height / 2.f, kTeal, kViolet); break;
         case Style::Secondary: bg = card(size, size.height / 2.f, rgba(40, 46, 80, .9f), rgba(kViolet, .55f), .8f); break;
         case Style::Danger: bg = gradientPill(size, size.height / 2.f, {255, 70, 110}, {190, 50, 150}); break;
+        case Style::Good:
+            bg = gradientPill(size, size.height / 2.f, {23, 185, 169}, kTeal);
+            textColor = {6, 42, 42};
+            break;
         case Style::Ghost:
             bg = card(size, size.height / 2.f, rgba(0, 0, 0, 0.f), rgba(kMuted, .45f), .7f);
             textColor = kMuted;
@@ -349,11 +374,24 @@ CCMenuItemSpriteExtra* button(const std::string& caption, CCSize size, Style sty
 }
 
 CCNode* buttonBackground(CCSize size, Style style) {
-    const char* file = style == Style::Primary ? "btn_primary.png" : style == Style::Secondary ? "btn_secondary.png"
-                     : style == Style::Danger ? "btn_danger.png" : "btn_ghost.png";
     auto* node = sized(size);
-    if (auto* skin = skinned(kPillSkin, file, size, size.height / 2.f)) node->addChild(skin, -1);
+    if (auto* skin = skinned(kPillSkin, buttonFile(style), size, size.height / 2.f)) node->addChild(skin, -1);
     else return card(size, size.height / 2.f, rgba(30, 34, 64, .9f), rgba(kViolet, .25f), .6f);
+    return node;
+}
+
+CCNode* bubble(CCSize size, bool mine) {
+    constexpr Skin kBubbleSkin{nullptr, 10.f, 0.f, 28.f, 28.f};
+    auto* node = sized(size);
+    if (auto* skin = skinned(kBubbleSkin, mine ? "bubble_mine.png" : "bubble.png", size, 6.f)) node->addChild(skin, -1);
+    else return card(size, 6.f, mine ? rgba(kViolet, 1.f) : rgba(46, 50, 92, 1.f), rgba(kViolet, .4f), .5f);
+    return node;
+}
+
+CCNode* barBackground(CCSize size) {
+    auto* node = sized(size);
+    if (auto* skin = skinned(kPillSkin, "btn_bar.png", size, size.height / 2.f)) node->addChild(skin, -1);
+    else return buttonBackground(size, Style::Secondary);
     return node;
 }
 
@@ -408,15 +446,23 @@ CCNode* chip(const std::string& caption, ccColor3B color, float fontSize) {
 }
 
 CCNode* avatar(const std::string& name, ccColor3B color, float radius) {
+    // A circle in the player's colour, clearer towards the bottom right.
     auto* node = sized({radius * 2.f, radius * 2.f});
     auto* draw = CCDrawNode::create();
-    fillCircle(draw, {radius, radius}, radius, rgba(color, .25f));
-    fillCircle(draw, {radius, radius}, radius - 1.2f, rgba(18, 20, 40, 1.f));
-    fillCircle(draw, {radius, radius}, radius - 2.2f, rgba(color, .35f));
+    auto mix = [](ccColor3B c, ccColor3B with, float t) {
+        return ccColor3B{static_cast<GLubyte>(c.r + (with.r - c.r) * t), static_cast<GLubyte>(c.g + (with.g - c.g) * t),
+                         static_cast<GLubyte>(c.b + (with.b - c.b) * t)};
+    };
+    fillCircle(draw, {radius, radius}, radius, rgba(mix(color, {20, 14, 60}, .45f), 1.f));
     node->addChild(draw);
+    if (auto* fade = picture("avatar_fade.png", radius * 2.f)) {
+        fade->setColor(mix(color, {255, 255, 255}, .12f));
+        fade->setPosition({radius, radius});
+        node->addChild(fade);
+    }
     std::string initial = name.empty() ? "?" : name.substr(0, 1);
     for (auto& ch : initial) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
-    auto* l = text(initial, radius * 1.05f, kText, 1);
+    auto* l = text(initial, radius * .95f, kText, 1);
     l->setPosition({radius, radius});
     node->addChild(l);
     return node;
@@ -438,16 +484,15 @@ bool Toggle::init(bool on) {
     setAnchorPoint({.5f, .5f});
     m_draw = CCDrawNode::create();
     addChild(m_draw);
-    // Textured switch: two slanted tracks (shown one at a time) and a white slanted knob that slides.
-    m_trackOn = buttonBackground({30.f, 15.f}, Style::Primary);
-    m_trackOff = buttonBackground({30.f, 15.f}, Style::Secondary);
-    m_knob = CCSprite::create(spriteName("toggle_knob.png").c_str());
-    if (m_knob && m_knob->getContentSize().width > 0.f) {
+    // Two round tracks (shown one at a time) and a white knob that slides.
+    m_knob = picture("circle.png", 11.4f);
+    if (m_knob) {
+        m_trackOn = pill({30.f, 15.f}, rgba(kTeal, 1.f), rgba(0, 0, 0, 0.f), 0.f);
+        m_trackOff = pill({30.f, 15.f}, rgba(50, 54, 90, 1.f), rgba(0, 0, 0, 0.f), 0.f);
         m_trackOn->setPosition({15.f, 7.5f});
         m_trackOff->setPosition({15.f, 7.5f});
         addChild(m_trackOff, 0);
         addChild(m_trackOn, 0);
-        m_knob->setScale(13.f / m_knob->getContentSize().width);
         addChild(m_knob, 1);
         m_on = on;
         place(false);
@@ -460,7 +505,7 @@ bool Toggle::init(bool on) {
 void Toggle::place(bool animate) {
     m_trackOn->setVisible(m_on);
     m_trackOff->setVisible(!m_on);
-    const CCPoint target{m_on ? 21.f : 9.f, 7.5f};
+    const CCPoint target{m_on ? 22.5f : 7.5f, 7.5f};
     m_knob->stopAllActions();
     if (animate) m_knob->runAction(CCEaseOut::create(CCMoveTo::create(.12f, target), 2.f));
     else m_knob->setPosition(target);
