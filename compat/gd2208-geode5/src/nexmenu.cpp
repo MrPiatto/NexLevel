@@ -144,6 +144,9 @@ std::string NexMenu::structure() const {
     for (auto& p : sm->peers()) s += "|" + std::to_string(p.id) + p.name + (p.viewOnly ? "v" : "");
     if (m_tab == Tab::History) s += "|h" + std::to_string(sm->historyCount());
     if (m_tab == Tab::Players) s += "|" + std::to_string(sm->presences().size()) + "|f" + std::to_string(sm->following().value_or(0));
+    if (m_tab == Tab::Players) {
+        for (auto& p : sm->peers()) s += sm->isTesting(p.id) ? "t" : ".";
+    }
     s += "|n" + std::to_string(community::inbox().notifications);  // the bell
     if (!m_fromEditor) {
         s += "|pr" + std::to_string(sm->publicRooms().size()) + (sm->publicRoomsLoading() ? "l" : "");
@@ -431,83 +434,6 @@ void NexMenu::buildRoom() {
 }
 
 // ---------------------------------------------------------------- Players
-void NexMenu::buildPlayers() {
-    auto* sm = SessionManager::get();
-    auto peers = sm->peers();
-    if (peers.empty()) {
-        buildEmptyRoomState("players", "Players", "Everyone in your room, their ping, Follow and the host tools.");
-        return;
-    }
-    const auto self = sm->selfId();
-    const bool host = sm->role() == Role::Host;
-    std::map<sync::PeerId, std::size_t> placed;  // objects in the level per player (credits)
-    if (const auto* room = sm->view()) {
-        for (const auto& [id, _] : room->objects()) {
-            if (!sync::isLevelSettings(id)) ++placed[id.peer()];
-        }
-    }
-    constexpr std::size_t maxRows = 5;
-    for (std::size_t i = 0; i < peers.size() && i < maxRows; ++i) {
-        const auto& p = peers[i];
-        const float y = kContentTop - 17.f - static_cast<float>(i) * 35.f;
-        add(kit::card({428.f, 32.f}, 10.f, kit::rgba(30, 34, 66, .85f), kit::rgba(kit::kViolet, .28f), .6f), W / 2.f, y);
-        add(kit::avatar(p.name, ui::peerColor(p.id), 11.f), 36.f, y);
-        const bool isSelf = self && p.id == *self;
-        auto* name = addText(p.name, 9.f, 54.f, y + 6.f, kit::kText, 1);
-        if (name->getContentSize().width > 130.f) name->setScale(130.f / name->getContentSize().width);
-        // role chip + what they're doing
-        const bool isHost = p.id == session::SessionHost::kHostPeer;
-        const char* role = isHost ? "Host" : p.role == session::PeerRole::CoHost ? "Co-host" : p.role == session::PeerRole::Spectator ? "Spectator"
-                                 : p.viewOnly ? "View only" : "Player";
-        const ccColor3B roleColor = isHost ? kit::kViolet : p.role == session::PeerRole::CoHost ? kit::kTeal
-                                    : p.role == session::PeerRole::Spectator ? kit::kWarn : p.viewOnly ? kit::kWarn : kit::kMuted;
-        auto* chip = kit::chip(role, roleColor, 5.5f);
-        add(chip, 54.f + chip->getContentSize().width / 2.f, y - 7.f);
-        std::string doing = isSelf ? "you" : p.role == session::PeerRole::Spectator ? "watching" : "editing";
-        if (auto it = placed.find(p.id); it != placed.end()) doing += "  -  " + std::to_string(it->second) + " objects";
-        addText(doing, 6.f, 58.f + chip->getContentSize().width, y - 7.f, kit::kMuted);
-
-        if (isSelf) {
-            addText("-", 8.f, 238.f, y, kit::kMuted, 0, {.5f, .5f});
-        } else if (isHost) {
-            addText("host", 7.f, 238.f, y, kit::kMuted, 0, {.5f, .5f});
-        } else {
-            auto* label = addText("...", 8.f, 238.f, y, kit::kMuted, 1, {.5f, .5f});
-            m_pingRows.push_back({p.id, label, nullptr});
-        }
-        if (isSelf) continue;
-        if (m_fromEditor) {
-            bool here = false;
-            for (auto& pr : sm->presences()) here = here || pr.peer == p.id;
-            if (here) {
-                const bool following = sm->following() == p.id;
-                auto* fl = kit::button(following ? "Stop" : "Follow", {54.f, 18.f}, following ? kit::Style::Primary : kit::Style::Secondary, this,
-                                       menu_selector(NexMenu::onFollow), 7.5f);
-                fl->setTag(p.id);
-                addButton(fl, 292.f, y);
-            }
-        }
-        if (p.accountId != 0) {
-            auto* b = kit::button("Profile", {54.f, 18.f}, kit::Style::Secondary, this, menu_selector(NexMenu::onProfile), 7.5f);
-            b->setTag(static_cast<int>(p.accountId));
-            addButton(b, 352.f, y);
-        }
-        // Host: everyone; co-host: players who are not the host or another co-host.
-        const bool canManage = host ? !isHost : sm->selfCoHost() && !isHost && p.role != session::PeerRole::CoHost;
-        if (canManage) {
-            auto* b = kit::button("Manage", {54.f, 18.f}, kit::Style::Danger, this, menu_selector(NexMenu::onManage), 7.5f);
-            b->setTag(p.id);
-            addButton(b, 412.f, y);
-        }
-    }
-    if (peers.size() > maxRows) addText("+" + std::to_string(peers.size() - maxRows) + " more", 7.f, W / 2.f, 14.f, kit::kMuted, 0, {.5f, .5f});
-    addButton(kit::button("Copy credits", {78.f, 16.f}, kit::Style::Ghost, this, menu_selector(NexMenu::onCopyCredits), 6.5f), 60.f, 14.f);
-    if (host) {
-        addText("Bans: " + std::to_string(sm->savedBans().size()), 6.5f, W - 128.f, 14.f, kit::kMuted, 0, {1.f, .5f});
-        addButton(kit::button("Bans", {60.f, 16.f}, kit::Style::Secondary, this, menu_selector(NexMenu::onBans), 7.f), W - 82.f, 14.f);
-    }
-}
-
 // ---------------------------------------------------------------- Network
 void NexMenu::buildNetwork() {
     const auto glass = kit::rgba(30, 34, 66, .85f);
@@ -1333,7 +1259,7 @@ void NexMenu::onKick(CCObject* sender) {
 void NexMenu::onProfile(CCObject* sender) {
     const int account = static_cast<CCNode*>(sender)->getTag();
     if (account <= 0) return;
-    ProfilePage::create(account, account == GJAccountManager::sharedState()->m_accountID)->show();
+    community::openPlayer(account);  // NexLevel profile, or GD's page for players without one
 }
 
 void NexMenu::onToggleIp(CCObject*) {

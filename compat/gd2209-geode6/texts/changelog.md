@@ -14,6 +14,8 @@
 - **The bell**, in the NexLevel menu: all your notifications by day, with filters, Accept and Decline, and what you want to be told about.
 - **Don't disturb while playing:** nothing pops up while you play a level or test yours. You see what you missed when you're done (can be turned off).
 - **Your own keys:** open NexLevel (**F6**), Look here where your mouse is (**F7**) and the room chat (**T**). Change them in NexLevel > Settings > Hotkeys. If you had changed the chat key, set it again.
+- **Recruit:** a new page with bigger pictures, who posted it and when, roles with icons, a scrolling list and "Applied" on the ones you already answered. New role: **Verifier** (also as a skill in your profile).
+- **Players tab:** everyone's profile picture, and their NexLevel profile with a tap.
 - **Showcase:** a Play button opens the level's page, and likes are real buttons.
 - **Profile pages:** tap a name or a picture to see someone's stats, skills and work.
 - **Dates and pictures in private chats**, and pictures in the forum. The staff checks every picture before others see it.

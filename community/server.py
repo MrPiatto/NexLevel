@@ -32,13 +32,13 @@ RAW = "__raw__"  # handler result key: (bytes, content type) sent as is
 MAX_IMAGE = 400 * 1024
 SESSION_TTL = 30 * DAY
 RECRUIT_TTL = 14 * DAY
-ROLES = ("decorator", "layout", "playtester")
-LOOKING_FOR = ("building", "deco", "layout", "playtesting", "nothing")
-SKILLS = ("layout", "deco", "effects", "gameplay", "playtesting")
+ROLES = ("decorator", "layout", "playtester", "verifier")
+LOOKING_FOR = ("building", "deco", "layout", "playtesting", "verifying", "nothing")
+SKILLS = ("layout", "deco", "effects", "gameplay", "playtesting", "verifying")
 CATEGORIES = ("help", "feedback", "showoff", "offtopic")
 FREE_FRAMES = ("none", "violet", "neon")
 # Which skill or "looking for" a recruit role is for (notifications).
-ROLE_MATCH = {"decorator": ("deco",), "layout": ("layout",), "playtester": ("playtesting",)}
+ROLE_MATCH = {"decorator": ("deco",), "layout": ("layout",), "playtester": ("playtesting",), "verifier": ("verifying",)}
 # The community rules, shown by the mod (Rules button, and once before the first post). Change the text
 # here; raise RULES_VERSION when everyone has to read and accept them again.
 RULES_VERSION = 1
@@ -498,8 +498,12 @@ class Community:
         return {"ok": True}
 
     # -- recruit
-    def recruit_list(self, params):
+    def recruit_list(self, params, headers=None):
         role = params.get("role")
+        try:  # which ones the viewer applied to (when logged in)
+            applied = {a["recruit_id"] for a in self.q("SELECT recruit_id FROM applications WHERE account_id=?", self.who(headers or {}))}
+        except ApiError:
+            applied = set()
         rows = self.q("SELECT * FROM recruit WHERE closed=0 AND hidden=0 AND created>? ORDER BY id DESC LIMIT 50",
                       now() - RECRUIT_TTL)
         out = []
@@ -512,7 +516,7 @@ class Community:
                         "author_badges": self.badges(r["author"]), "author_avatar": self.avatar_of(r["author"]), "level_name": r["level_name"], "level_id": r["level_id"],
                         "info": r["info"], "roles": roles, "description": r["description"], "created": r["created"],
                         "image_id": r["image_id"],
-                        "applied": n})
+                        "applied": n, "me_applied": r["id"] in applied})
         return {"requests": out}
 
     def recruit_create(self, me: int, body):
@@ -1533,7 +1537,7 @@ class Community:
             ("PUT", r"/v1/me", lambda m, b, p, h: self.update_profile(need(h), b)),
             ("POST", r"/v1/me/activity", lambda m, b, p, h: self.activity(need(h), b)),
             ("GET", r"/v1/profile/(\d+)", lambda m, b, p, h: self.profile_for(int(m[1]), h)),
-            ("GET", r"/v1/recruit", lambda m, b, p, h: self.recruit_list(p)),
+            ("GET", r"/v1/recruit", lambda m, b, p, h: self.recruit_list(p, h)),
             ("POST", r"/v1/recruit", lambda m, b, p, h: self.recruit_create(need(h), b)),
             ("POST", r"/v1/recruit/(\d+)/apply", lambda m, b, p, h: self.recruit_apply(need(h), int(m[1]), b)),
             ("GET", r"/v1/recruit/(\d+)/applications", lambda m, b, p, h: self.recruit_applications(need(h), int(m[1]))),

@@ -3,6 +3,7 @@
 // GD (bindings 2.2091): GJBaseGameLayer::m_objectLayer, SimplePlayer::create / updatePlayerFrame / setColor.
 #include "presence_overlay.hpp"
 
+#include "community_client.hpp"
 #include "session_manager.hpp"
 #include "ui_common.hpp"
 #include "ui_kit.hpp"
@@ -30,16 +31,16 @@ CCSprite* part(const char* file, ccColor3B color = {255, 255, 255}) {
     return s;
 }
 
-// A dark label with a coloured edge: the player's letter, their name and what they are doing.
+// A dark label with a coloured edge: the player's picture, their name and what they are doing.
 // Its size is in screen points; the caller scales it by 1/zoom so it stays readable.
-CCNode* nameTag(const std::string& name, const std::string& doing, ccColor3B color) {
+CCNode* nameTag(std::uint32_t account, const std::string& name, const std::string& doing, ccColor3B color) {
     constexpr float h = 12.f;
     auto* label = kit::text(name, 6.3f, kit::kText, 1);
     auto* extra = doing.empty() ? nullptr : kit::text(doing, 6.f, color, 1);
     const float nameW = label->getContentSize().width;
     const float w = 13.5f + nameW + (extra ? 3.f + extra->getContentSize().width : 0.f) + 5.f;
     auto* node = kit::pill({w, h}, kit::rgba(16, 18, 38, .97f), kit::rgba(color, 1.f), .8f);
-    auto* face = kit::avatar(name, color, 4.3f);
+    auto* face = community::accountAvatar(account, name, color, 4.3f);
     face->setAnchorPoint({.5f, .5f});
     face->setPosition({6.4f, h / 2.f});
     node->addChild(face, 3);
@@ -59,11 +60,11 @@ struct Tag {
     CCNode* node = nullptr;
     std::string key;
     bool used = false;
-    void show(CCNode* parent, int z, const std::string& name, const std::string& doing, ccColor3B color, CCPoint at, CCPoint anchor, float scale) {
+    void show(CCNode* parent, int z, std::uint32_t account, const std::string& name, const std::string& doing, ccColor3B color, CCPoint at, CCPoint anchor, float scale) {
         std::string now = name + "\n" + doing + "\n" + std::to_string(color.r * 65536 + color.g * 256 + color.b);
         if (!node || key != now) {
             if (node) node->removeFromParent();
-            node = nameTag(name, doing, color);
+            node = nameTag(account, name, doing, color);
             parent->addChild(node, z);
             key = std::move(now);
         }
@@ -270,7 +271,7 @@ public:
             }
             if (!box || !view.intersectsRect(*box)) continue;
             const CCRect r = frameGroup(*box, c, px);
-            m_editTags[peer].show(m_collabLayer, 5, sm->peerName(peer), "editing " + std::to_string(ids.size()), c, {r.getMinX(), r.getMaxY() + 2.f * px}, {0.f, 0.f},
+            m_editTags[peer].show(m_collabLayer, 5, sm->accountOf(peer), sm->peerName(peer), "editing " + std::to_string(ids.size()), c, {r.getMinX(), r.getMaxY() + 2.f * px}, {0.f, 0.f},
                                   px);
         }
         for (auto it = m_editTags.begin(); it != m_editTags.end();) {
@@ -329,7 +330,7 @@ public:
                 badge->setPosition({r.getMaxX(), r.getMaxY()});
                 if (red) {
                     told = true;
-                    m_lockTag.show(m_collabLayer, 6, sm->peerName(owner), "locked this", c, {r.getMidX(), r.getMinY() - 3.f * px}, {.5f, 1.f}, px);
+                    m_lockTag.show(m_collabLayer, 6, sm->accountOf(owner), sm->peerName(owner), "locked this", c, {r.getMidX(), r.getMinY() - 3.f * px}, {.5f, 1.f}, px);
                 }
             }
         }
@@ -388,7 +389,7 @@ public:
         return node;
     }
 
-    // "Look here": a pin with the player's letter, a beam of light and rings on the ground. While
+    // "Look here": a pin with the player's picture, a beam of light and rings on the ground. While
     // the spot is off the screen, a bubble at the edge points to it.
     void redrawMarkers(float myZoom) {
         auto* sm = SessionManager::get();
@@ -404,7 +405,7 @@ public:
             if (age >= 8.f) continue;
             auto& pin = m_pins[key];
             const auto c = colorFor(mk.peer);
-            if (!pin.node && !makePin(pin, sm->peerName(mk.peer), c)) {
+            if (!pin.node && !makePin(pin, sm->accountOf(mk.peer), sm->peerName(mk.peer), c)) {
                 m_pins.erase(key);
                 continue;
             }
@@ -452,7 +453,7 @@ public:
             it = m_pins.erase(it);
         }
     }
-    bool makePin(Pin& pin, const std::string& name, ccColor3B color) {
+    bool makePin(Pin& pin, std::uint32_t account, const std::string& name, ccColor3B color) {
         auto *fill = part("ov_pin.png", color), *edge = part("ov_pin_edge.png");
         pin.beam = part("ov_beam.png", color);
         for (auto*& r : pin.ring) r = part("ov_ring.png", color);
@@ -469,7 +470,7 @@ public:
             s->setScale(w / std::max(1.f, s->getContentSize().width));
             pin.node->addChild(s);
         }
-        auto* face = kit::avatar(name, color, 9.f);
+        auto* face = community::accountAvatar(account, name, color, 9.f);
         face->setAnchorPoint({.5f, .5f});
         face->setPosition({0.f, 26.4f * k});
         pin.node->addChild(face, 2);
@@ -486,7 +487,7 @@ public:
         const CCSize size{say->getContentSize().width + 39.f, 20.f};
         pin.bubble = kit::pill(size, kit::rgba(16, 18, 38, .97f), kit::rgba(color, 1.f), 1.f);
         pin.bubble->setAnchorPoint({.5f, .5f});
-        auto* who = kit::avatar(name, color, 7.6f);
+        auto* who = community::accountAvatar(account, name, color, 7.6f);
         who->setAnchorPoint({.5f, .5f});
         who->setPosition({10.f, 10.f});
         pin.bubble->addChild(who, 3);
@@ -515,7 +516,7 @@ public:
             if (!v.draw) {
                 v.draw = CCDrawNode::create();
                 m_trailLayer->addChild(v.draw, 0);
-                v.name = nameTag(sm->peerName(peer), "testing", c);
+                v.name = nameTag(sm->accountOf(peer), sm->peerName(peer), "testing", c);
                 v.name->setAnchorPoint({.5f, 0.f});
                 m_trailLayer->addChild(v.name, 2);
             }
@@ -638,7 +639,7 @@ public:
                 }
             }
             if (v.corners.make(m_frameLayer, 1)) v.corners.place(r, c, std::min(22.f * px, hh * .7f));
-            v.tag.show(m_frameLayer, 2, sm->peerName(p.peer), "view", c, {r.getMinX() + 9.f * px, r.getMaxY()}, {0.f, .5f}, px);
+            v.tag.show(m_frameLayer, 2, sm->accountOf(p.peer), sm->peerName(p.peer), "view", c, {r.getMinX() + 9.f * px, r.getMaxY()}, {0.f, .5f}, px);
         }
         // Players who left.
         for (auto it = m_views.begin(); it != m_views.end();) {

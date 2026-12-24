@@ -249,6 +249,19 @@ std::vector<session::PeerInfo> SessionManager::peers() const {
     return {};
 }
 
+bool SessionManager::isTesting(sync::PeerId peer) const {
+    const auto& trails = playTrails();
+    auto it = trails.find(peer);
+    return it != trails.end() && it->second.last.playing() && std::chrono::steady_clock::now() - it->second.updated < std::chrono::milliseconds(1500);
+}
+
+std::uint32_t SessionManager::accountOf(sync::PeerId peer) const {
+    for (auto& p : peers()) {
+        if (p.id == peer) return p.accountId;
+    }
+    return 0;
+}
+
 std::optional<sync::PeerId> SessionManager::selfId() const {
     if (m_host) return session::SessionHost::kHostPeer;
     if (m_client) return m_client->peerId();

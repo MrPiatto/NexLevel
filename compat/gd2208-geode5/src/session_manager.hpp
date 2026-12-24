@@ -75,6 +75,8 @@ public:
     // Playtest spectating.
     void setLocalPlayerState(const session::PlayerState& state);
     const std::map<sync::PeerId, session::PlayTrail>& playTrails() const;
+    bool isTesting(sync::PeerId peer) const;             // playing the level in the editor right now
+    std::uint32_t accountOf(sync::PeerId peer) const;    // GD account id, 0 = none
 
     // Ping and connection details (Collab menu, Info screen, editor ping label).
     std::optional<int> pingOf(sync::PeerId peer) const;  // ms to the host; nullopt = not measured yet

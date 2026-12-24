@@ -254,11 +254,20 @@ class CommunityTest(unittest.TestCase):
         self.a.call("POST", "/v1/recruit", {"level_name": "Other", "roles": ["decorator"], "description": "x"})
         self.assertEqual(self.b.call("GET", "/v1/notifications")[1]["unread"], 1)
 
+    def test_verifier(self):
+        self.assertEqual(self.b.call("PUT", "/v1/me", {"skills": {"verifying": 4}})[0], 200)
+        self.assertEqual(self.a.call("POST", "/v1/recruit", {"level_name": "Hard one", "roles": ["verifier"], "description": "d"})[0], 200)
+        self.assertEqual(len(self.b.call("GET", "/v1/recruit?role=verifier")[1]["requests"]), 1)
+        self.assertIn("verifier", self.b.call("GET", "/v1/notifications")[1]["notifications"][0]["text"])
+
     def test_recruit_apply_flow(self):
         _, r = self.a.call("POST", "/v1/recruit", {"level_name": "Sky", "roles": ["layout", "playtester"], "description": "d"})
         rid = r["id"]
         self.assertEqual(self.a.call("POST", f"/v1/recruit/{rid}/apply", {})[0], 400)  # own request
+        self.assertFalse(self.b.call("GET", "/v1/recruit")[1]["requests"][0]["me_applied"])
         self.assertEqual(self.b.call("POST", f"/v1/recruit/{rid}/apply", {"message": "me!"})[0], 200)
+        self.assertTrue(self.b.call("GET", "/v1/recruit")[1]["requests"][0]["me_applied"])
+        self.assertFalse(self.a.call("GET", "/v1/recruit")[1]["requests"][0]["me_applied"])
         self.assertEqual(self.b.call("POST", f"/v1/recruit/{rid}/apply", {})[0], 409)
         _, apps = self.a.call("GET", f"/v1/recruit/{rid}/applications")
         self.assertEqual(apps["applications"][0]["username"], "spotyguys")

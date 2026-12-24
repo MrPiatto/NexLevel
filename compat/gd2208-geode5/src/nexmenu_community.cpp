@@ -14,6 +14,8 @@
 #include "toast.hpp"
 #include "ui_common.hpp"
 
+#include <nexlevel/core/sync/level_settings.hpp>
+
 #include <Geode/ui/ScrollLayer.hpp>
 #include <Geode/utils/base64.hpp>
 #include <Geode/utils/file.hpp>
@@ -160,6 +162,7 @@ ccColor3B roleColor(const std::string& role) {
     if (role == "decorator" || role == "deco") return kPink;
     if (role == "layout") return kit::kTeal;
     if (role == "playtester" || role == "playtesting") return kGold;
+    if (role == "verifier" || role == "verifying") return kit::kGood;
     if (role == "effects") return kit::kViolet;
     if (role == "gameplay") return {255, 150, 70};
     return kit::kViolet;
@@ -168,7 +171,24 @@ std::string roleName(const std::string& role) {
     if (role == "decorator") return "Decorator";
     if (role == "layout") return "Layout builder";
     if (role == "playtester") return "Playtester";
+    if (role == "verifier") return "Verifier";
     return role;
+}
+// A role with its icon, on a dark shade of its colour.
+CCNode* roleChip(const std::string& role) {
+    const auto c = roleColor(role);
+    auto dark = [](int v, int back) { return static_cast<int>(back + (v - back) * .17f); };
+    auto* label = kit::text(roleName(role), 5.8f, c, 1);
+    const CCSize size{label->getContentSize().width + 17.f, 10.5f};
+    auto* node = kit::pill(size, kit::rgba(dark(c.r, 30), dark(c.g, 34), dark(c.b, 66), 1.f), kit::rgba(c, 1.f), .7f);
+    if (auto* ic = kit::icon(role == "decorator" ? "star" : role == "layout" ? "room" : role == "verifier" ? "check" : "play", 6.f, c)) {
+        ic->setPosition({7.5f, size.height / 2.f});
+        node->addChild(ic, 3);
+    }
+    label->setAnchorPoint({0.f, .5f});
+    label->setPosition({12.f, size.height / 2.f});
+    node->addChild(label, 3);
+    return node;
 }
 ccColor3B categoryColor(const std::string& c) {
     if (c == "help") return kit::kTeal;
@@ -182,16 +202,6 @@ std::string categoryName(const std::string& c) {
     if (c == "showoff") return "Showoff";
     if (c == "offtopic") return "Off-topic";
     return c;
-}
-// Thumbnail colours for a level (no screenshot): picked from its name.
-std::pair<ccColor3B, ccColor3B> thumbColors(const std::string& name) {
-    static const std::pair<ccColor3B, ccColor3B> sets[] = {
-        {{130, 20, 40}, {230, 60, 80}},  {{80, 30, 150}, {170, 70, 230}}, {{20, 90, 170}, {50, 170, 230}},
-        {{15, 110, 90}, {40, 200, 160}}, {{140, 30, 80}, {240, 80, 130}}, {{150, 90, 10}, {240, 170, 50}},
-    };
-    std::size_t h = 0;
-    for (char c : name) h = h * 31 + static_cast<unsigned char>(c);
-    return sets[h % 6];
 }
 std::set<std::int64_t> g_privatePictures;  // chats, pictures waiting for the staff: never written to disk
 // Level pictures from the server, kept for the session (downloaded once each).
@@ -431,8 +441,8 @@ private:
     }
 };
 
-// Picture of a level: the real one when there is one (taken in its editor), otherwise colours.
-CCNode* thumbnail(const std::string& name, CCSize size, std::int64_t pictureId = 0) {
+// Picture of a level: the real one when there is one (taken in its editor).
+CCNode* thumbnail(const std::string& name, CCSize size, std::int64_t pictureId = 0, bool loading = false) {
     if (pictureId > 0) {
         auto real = [pictureId, size]() -> CCNode* {
             auto* tex = boxPicture(pictureId, size, 6.f);
@@ -451,24 +461,28 @@ CCNode* thumbnail(const std::string& name, CCSize size, std::int64_t pictureId =
             return node;
         };
         if (auto* node = real()) return node;
-        return LivePicture::create(size, thumbnail(name, size), real);
+        return LivePicture::create(size, thumbnail(name, size, 0, true), real);
     }
-    auto [a, b] = thumbColors(name);
-    auto* node = kit::gradientPill(size, 6.f, a, b, 235);
-    // a few "blocks" along the bottom, like a level
-    auto* draw = CCDrawNode::create();
-    const float s = std::max(4.f, size.height / 6.f);
-    std::size_t h = name.size() * 7 + 3;
-    const auto none = ccColor4F{0, 0, 0, 0};
-    for (float x = 2.f; x + s < size.width - 2.f; x += s + 1.f) {
-        h = h * 1103515245 + 12345;
-        const int rows = 1 + static_cast<int>((h >> 16) % 3);
-        for (int r = 0; r < rows; ++r) {
-            CCPoint q[4] = {{x, 2.f + r * (s + 1.f)}, {x + s, 2.f + r * (s + 1.f)}, {x + s, 2.f + r * (s + 1.f) + s}, {x, 2.f + r * (s + 1.f) + s}};
-            draw->drawPolygon(q, 4, kit::rgba(255, 255, 255, .13f), 0.f, none);
-        }
+    // No picture (or not here yet): a dark box, with a crossed camera when there is none.
+    auto* node = kit::card(size, 6.f, kit::rgba(12, 14, 30, 1.f), kit::rgba(kit::kTeal, .4f), .7f);
+    const bool label = size.height >= 40.f;
+    const CCPoint mid{size.width / 2.f, size.height / 2.f};
+    const ccColor3B grey{125, 132, 184};
+    if (loading) {
+        auto* wait = kit::text("Loading...", 5.6f, grey);
+        wait->setPosition(mid);
+        node->addChild(wait, 3);
+        return node;
     }
-    node->addChild(draw);
+    if (auto* camera = kit::icon("nopic", std::min(18.f, size.height * .42f), grey)) {
+        camera->setPosition({mid.x, mid.y + (label ? 4.f : 0.f)});
+        node->addChild(camera, 3);
+    }
+    if (label) {
+        auto* text = kit::text("No picture", 5.2f, grey);
+        text->setPosition({mid.x, mid.y - 11.f});
+        node->addChild(text, 3);
+    }
     return node;
 }
 // The developer's gold star (a smooth icon, upright and centred).
@@ -1127,7 +1141,7 @@ void openChat(std::int64_t account, std::string const& name, matjson::Value cons
 void loadFriends();
 
 const std::pair<const char*, const char*> kSkillNames[] = {
-    {"layout", "Layout"}, {"deco", "Deco"}, {"effects", "Effects"}, {"gameplay", "Gameplay"}, {"playtesting", "Playtesting"}};
+    {"layout", "Layout"}, {"deco", "Deco"}, {"effects", "Effects"}, {"gameplay", "Gameplay"}, {"playtesting", "Playtesting"}, {"verifying", "Verifying"}};
 struct StatInfo {
     const char* key;
     const char* name;
@@ -1611,7 +1625,7 @@ private:
         box({130.f, 134.f}, {78.f, 79.f});
         label("LOOKING FOR", 5.6f, {22.f, 136.f}, kit::kMuted, 1);
         static const std::map<std::string, std::string> looking{
-            {"building", "Building"}, {"deco", "Deco"}, {"layout", "Layout"}, {"playtesting", "Playtesting"}, {"nothing", "Nothing now"}};
+            {"building", "Building"}, {"deco", "Deco"}, {"layout", "Layout"}, {"playtesting", "Playtesting"}, {"verifying", "Verifying"}, {"nothing", "Nothing now"}};
         const auto lf = str(p, "looking_for");
         auto it = looking.find(lf);
         auto* lchip = kit::chip(it != looking.end() ? it->second : "Nothing now", lf == "nothing" || lf.empty() ? kGreyChip : kit::kViolet, 6.f);
@@ -1623,7 +1637,7 @@ private:
             if (v <= 0) continue;
             label(nice, 6.8f, {22.f, y});
             put(skillPills(v, roleColor(key)), {76.f, y});
-            y -= 13.f;
+            y -= 12.f;
         }
         if (y > 93.f) label("No skills added yet", 6.5f, {22.f, y}, kit::kMuted);
         if (const auto since = num(p, "since"); since > 0) label("On NexLevel since " + monthOf(since), 5.8f, {22.f, 22.f}, kit::kMuted);
@@ -2092,10 +2106,10 @@ private:
     std::vector<CCMenuItemSpriteExtra*> m_squares;  // the skill squares (hover)
     bool m_busy = false;
 
-    static constexpr const char* kSkills[] = {"layout", "deco", "effects", "gameplay", "playtesting"};
-    static constexpr const char* kSkillNames[] = {"Layout", "Deco", "Effects / triggers", "Gameplay sync", "Playtesting"};
-    static constexpr const char* kLooking[] = {"building", "deco", "layout", "playtesting", "nothing"};
-    static constexpr const char* kLookingNames[] = {"Building", "Deco", "Layout", "Playtesting", "Nothing now"};
+    static constexpr const char* kSkills[] = {"layout", "deco", "effects", "gameplay", "playtesting", "verifying"};
+    static constexpr const char* kSkillNames[] = {"Layout", "Deco", "Effects / triggers", "Gameplay sync", "Playtesting", "Verifying"};
+    static constexpr const char* kLooking[] = {"building", "deco", "layout", "playtesting", "verifying", "nothing"};
+    static constexpr const char* kLookingNames[] = {"Building", "Deco", "Layout", "Playtesting", "Verifying", "Nothing now"};
     static constexpr const char* kFrames[] = {"none", "violet", "neon", "gold", "inferno", "galaxy"};
     static constexpr const char* kFrameNames[] = {"None", "Violet", "Neon", "Gold", "Inferno", "Galaxy"};
     static constexpr const char* kNotify[] = {"requests", "replies", "applications"};
@@ -2167,8 +2181,8 @@ private:
         m_dyn.clear();
         // looking for
         float x = 16.f;
-        for (int i = 0; i < 5; ++i) {
-            auto* b = chipButton(kLookingNames[i], i == 4 ? kGreyChip : roleColor(kLooking[i] == std::string("building") ? "effects" : kLooking[i]),
+        for (int i = 0; i < 6; ++i) {
+            auto* b = chipButton(kLookingNames[i], i == 5 ? kGreyChip : roleColor(kLooking[i] == std::string("building") ? "effects" : kLooking[i]),
                                  m_looking == kLooking[i], this, menu_selector(EditProfilePopup::onLooking), i, 7.f);
             const float w = b->getContentSize().width;
             button(b, {x + w / 2.f, kH - 90.f});
@@ -2176,8 +2190,8 @@ private:
         }
         // skills: tap a square to set the level (tap the same one again to go one down); they grow under the mouse
         m_squares.clear();
-        for (int i = 0; i < 5; ++i) {
-            const float y = kH - 128.f - static_cast<float>(i) * 15.f;
+        for (int i = 0; i < 6; ++i) {
+            const float y = kH - 126.f - static_cast<float>(i) * 13.f;
             label(kSkillNames[i], 7.f, kit::kText, {16.f, y}, true, 0);
             const int level = m_skills[kSkills[i]];
             const auto c = roleColor(kSkills[i]);
@@ -2245,11 +2259,11 @@ private:
         queueInMainThread([self] { self->rebuild(); });
     }
     void onLooking(CCObject* s) {
-        m_looking = kLooking[std::clamp(static_cast<CCNode*>(s)->getTag(), 0, 4)];
+        m_looking = kLooking[std::clamp(static_cast<CCNode*>(s)->getTag(), 0, 5)];
         later();
     }
     void onSkill(CCObject* s) {
-        const int tag = std::clamp(static_cast<CCNode*>(s)->getTag(), 0, 24);
+        const int tag = std::clamp(static_cast<CCNode*>(s)->getTag(), 0, 29);
         auto& v = m_skills[kSkills[tag / 5]];
         const int wanted = tag % 5 + 1;
         v = v == wanted ? wanted - 1 : wanted;  // same square again: one less (tap the first twice for 0)
@@ -2452,12 +2466,12 @@ struct IntroPage {
 const std::vector<IntroPage>& introPages() {
     static const std::vector<IntroPage> pages = {
         {"nex", kit::kViolet, "Welcome to the NexLevel community", "Find people to build with, get help, show your levels.",
-         {"Recruit: find decorators, layout builders and playtesters - or join someone's level.",
+         {"Recruit: find decorators, layout builders, playtesters and verifiers - or join someone's level.",
           "Forum: ask, help, give feedback, show off.",
           "Showcase: post your levels and like the others'.",
           "Profile: your GD account is your NexLevel account. Nothing to sign up for."}},
         {"players", kPink, "Recruit", "Build a level together with the right people.",
-         {"Need a decorator, a layout builder or playtesters? Post a request with what you need.",
+         {"Need a decorator, a layout builder, playtesters or a verifier? Post a request with what you need.",
           "Apply to someone else's request: they get a notification and can contact you.",
           "Set what you're good at in your profile: you're told when a request matches you.",
           "Requests close by themselves after 14 days."}},
@@ -4148,8 +4162,8 @@ private:
 };
 
 std::string recruitPath(int role) {
-    static const char* roles[] = {"", "decorator", "layout", "playtester"};
-    return role > 0 && role < 4 ? std::string("/v1/recruit?role=") + roles[role] : std::string("/v1/recruit");
+    static const char* roles[] = {"", "decorator", "layout", "playtester", "verifier"};
+    return role > 0 && role < 5 ? std::string("/v1/recruit?role=") + roles[role] : std::string("/v1/recruit");
 }
 std::string forumPath(int cat, const std::string& q) {
     static const char* cats[] = {"", "help", "feedback", "showoff", "offtopic"};
@@ -4691,22 +4705,19 @@ void NexMenu::addPager(std::size_t total, std::size_t perPage) {
 // ---------------------------------------------------------------- Recruit
 
 void NexMenu::buildRecruit() {
-    const std::string path = recruitPath(m_recruitRole);
-    load(g_recruit, path, "requests");
+    load(g_recruit, recruitPath(m_recruitRole), "requests");
 
-    addText("Looking for", 7.5f, 18.f, kTop - 10.f, kit::kMuted);
-    static const char* names[] = {"All", "Decorators", "Layout builders", "Playtesters"};
-    static const char* keys[] = {"", "decorator", "layout", "playtester"};
-    float x = 70.f;
-    for (int i = 0; i < 4; ++i) {
+    static const char* names[] = {"All", "Decorators", "Layout builders", "Playtesters", "Verifiers"};
+    static const char* keys[] = {"", "decorator", "layout", "playtester", "verifier"};
+    float x = 16.f;
+    for (int i = 0; i < 5; ++i) {
         auto* b = chipButton(names[i], i == 0 ? kit::kViolet : roleColor(keys[i]), m_recruitRole == i, this, menu_selector(NexMenu::onCommunityFilter), i);
         const float w = b->getContentSize().width;
         addButton(b, x + w / 2.f, kTop - 10.f);
-        x += w + 5.f;
+        x += w + 4.f;
     }
-    addButton(helpButton(this, menu_selector(NexMenu::onCommunityHelp), 1), 330.f, kTop - 10.f);
-    addButton(kit::button("+ New request", {92.f, 20.f}, kit::Style::Primary, this, menu_selector(NexMenu::onNewRequest), 8.f), W - 64.f, kTop - 10.f);
-    addText("Requests close by themselves after 14 days", 6.f, 18.f, 12.f, kit::kMuted);
+    addButton(helpButton(this, menu_selector(NexMenu::onCommunityHelp), 1), x + 9.f, kTop - 10.f);
+    addButton(kit::button("+ New request", {84.f, 18.f}, kit::Style::Primary, this, menu_selector(NexMenu::onNewRequest), 7.8f), W - 58.f, kTop - 10.f);
 
     auto stateAt = [this](const std::string& s) {
         addText(s, 9.f, W / 2.f, 110.f, kit::kMuted, 0, {.5f, .5f});
@@ -4718,40 +4729,144 @@ void NexMenu::buildRecruit() {
     if (!g_recruit.error.empty()) return stateAt(g_recruit.error);
     if (g_recruit.items.empty()) return stateAt("No open requests - post the first one!");
 
-    constexpr std::size_t kPer = 3;
-    addPager(g_recruit.items.size(), kPer);
-    const std::size_t first = static_cast<std::size_t>(m_communityPage) * kPer;
-    for (std::size_t i = first; i < g_recruit.items.size() && i < first + kPer; ++i) {
+    static float offsets[5] = {};
+    auto* list = add(ScrollList::create({W - 26.f, 176.f}, &offsets[std::clamp(m_recruitRole, 0, 4)]), 14.f, 8.f);
+    const float w = list->rowWidth();
+    constexpr float h = 60.f, tx = 100.f, side = 84.f;  // text's left edge, width of the column on the right
+    const float room = w - tx - side - 8.f;
+    for (std::size_t i = 0; i < g_recruit.items.size(); ++i) {
         auto const& r = g_recruit.items[i];
-        const float y = 158.f - static_cast<float>(i - first) * 52.f;
-        add(kit::card({W - 32.f, 48.f}, 9.f, kit::rgba(30, 34, 66, .85f), kit::rgba(kit::kViolet, .3f), .6f), W / 2.f, y);
-        add(thumbnail(str(r, "level_name"), {66.f, 38.f}, num(r, "image_id")), 56.f, y);
-        auto* title = addText(shorten(str(r, "level_name"), 40), 9.5f, 96.f, y + 14.f, kit::kText, 1);
-        if (title->getContentSize().width > 230.f) title->setScale(230.f / title->getContentSize().width);
-        auto* by = add(nameRow("by " + str(r, "author_name"), isDevAccount(r["author_badges"]), 6.5f, kit::kMuted, 110.f, false), 96.f, y + 3.f);
-        addButton(hitArea({by->getContentSize().width + 6.f, 12.f}, this, menu_selector(NexMenu::onOpenAuthor), static_cast<int>(i)),
-                  96.f + by->getContentSize().width / 2.f, y + 3.f);
-        if (auto info = str(r, "info"); !info.empty()) {
-            auto* l = addText("-  " + shorten(info, 60), 6.5f, 100.f + by->getContentSize().width, y + 3.f, kit::kMuted);
-            if (l->getContentSize().width > 160.f) l->setScale(160.f / l->getContentSize().width);
+        const int tag = static_cast<int>(i);
+        auto row = list->row(h, 4.f);
+        row.put(kit::card({w, h}, 9.f, kit::rgba(30, 34, 66, 1.f), kit::rgba(kit::kViolet, .3f), .6f), w / 2.f, h / 2.f);
+        row.put(thumbnail(str(r, "level_name"), {84.f, 48.f}, num(r, "image_id")), 49.f, h / 2.f);
+
+        // name, and what it is on a dark label
+        const auto info = str(r, "info");
+        auto* title = row.text(shorten(str(r, "level_name"), 40), 9.3f, tx, 49.5f, kit::kText, 1, info.empty() ? room : room * .55f);
+        if (!info.empty()) {
+            const float left = tx + title->getContentSize().width * title->getScale() + 5.f;
+            auto* t = kit::text(shorten(info, 60), 5.8f, {185, 190, 221});
+            const float space = tx + room - left - 9.f;
+            if (t->getContentSize().width > space) t->setScale(space / t->getContentSize().width);
+            const CCSize size{t->getContentSize().width * t->getScale() + 9.f, 9.5f};
+            auto* back = kit::pill(size, kit::rgba(15, 18, 48, 1.f), kit::rgba(15, 18, 48, 1.f), 0.f);
+            t->setPosition({size.width / 2.f, size.height / 2.f});
+            back->addChild(t, 3);
+            row.put(back, left + size.width / 2.f, 49.5f);
         }
-        float cx = 96.f;
+        // who
+        auto* face = playerAvatar(str(r, "author_name"), r["author_avatar"], 5.2f);
+        face->setAnchorPoint({.5f, .5f});
+        row.put(face, tx + 5.2f, 37.f);
+        auto* who = nameRow(str(r, "author_name"), isDevAccount(r["author_badges"]), 6.6f, kit::kText, 110.f, false);
+        row.put(who, tx + 13.f, 37.f);
+        row.text(ago(num(r, "created")), 6.2f, tx + 17.f + who->getContentSize().width, 37.f, kit::kMuted);
+        row.button(hitArea({who->getContentSize().width + 16.f, 12.f}, this, menu_selector(NexMenu::onOpenAuthor), tag), tx + who->getContentSize().width / 2.f + 7.f, 37.f);
+
+        row.text(shorten(str(r, "description"), 110), 6.4f, tx, 25.5f, {213, 217, 242}, 0, room);
+        float cx = tx;
         for (auto const& role : strings(r["roles"])) {
-            auto* c = kit::chip(roleName(role), roleColor(role), 6.f);
-            const float w = c->getContentSize().width;
-            add(c, cx + w / 2.f, y - 7.f);
-            cx += w + 4.f;
+            auto* c = roleChip(role);
+            const float cw = c->getContentSize().width;
+            row.put(c, cx + cw / 2.f, 12.5f);
+            cx += cw + 3.f;
         }
-        auto* desc = addText(shorten(str(r, "description"), 110), 6.5f, 96.f, y - 17.f, kit::kText);
-        if (desc->getContentSize().width > 250.f) desc->setScale(250.f / desc->getContentSize().width);
-        const auto applied = num(r, "applied");
-        addText(std::to_string(applied) + " applied", 6.5f, W - 62.f, y + 12.f, kit::kMuted, 0, {.5f, .5f});
+
+        // how many applied, and the button
+        const float bx = w - side / 2.f - 4.f;
+        auto* count = kit::text(std::to_string(num(r, "applied")) + " applied", 6.2f, kit::kMuted);
+        const float cw = count->getContentSize().width;
+        row.put(count, bx + 5.f, 41.f);
+        if (auto* ic = kit::icon("players", 7.f, kit::kMuted)) row.put(ic, bx - cw / 2.f - 1.5f, 41.f);
         const bool mine = community::accountId() != 0 && num(r, "author") == static_cast<std::int64_t>(community::accountId());
-        auto* b = mine ? kit::button("Applicants", {72.f, 20.f}, kit::Style::Secondary, this, menu_selector(NexMenu::onRecruitManage), 8.f)
-                       : kit::button("Apply", {72.f, 20.f}, kit::Style::Primary, this, menu_selector(NexMenu::onRecruitApply), 8.5f);
-        b->setTag(static_cast<int>(i));
-        addButton(b, W - 62.f, y - 6.f);
+        if (!mine && flag(r, "me_applied")) {
+            auto* done = kit::text("Applied", 7.6f, kit::kGood, 1);
+            row.put(done, bx + 5.f, 23.f);
+            if (auto* ic = kit::icon("check", 8.f, kit::kGood)) row.put(ic, bx - done->getContentSize().width / 2.f - 2.f, 23.f);
+            continue;
+        }
+        auto* b = mine ? kit::button("Applicants", {74.f, 18.f}, kit::Style::Secondary, this, menu_selector(NexMenu::onRecruitManage), 7.4f, "players")
+                       : kit::button("Apply", {64.f, 18.f}, kit::Style::Primary, this, menu_selector(NexMenu::onRecruitApply), 8.2f);
+        b->setTag(tag);
+        row.button(b, bx, 23.f);
     }
+    list->finish();
+}
+
+// ---------------------------------------------------------------- Players tab (in a room)
+void NexMenu::buildPlayers() {
+    auto* sm = SessionManager::get();
+    auto peers = sm->peers();
+    if (peers.empty()) {
+        buildEmptyRoomState("players", "Players", "Everyone in your room, their ping, Follow and the host tools.");
+        return;
+    }
+    const auto self = sm->selfId();
+    const bool host = sm->role() == Role::Host;
+    std::map<sync::PeerId, std::size_t> placed;  // objects in the level per player (credits)
+    if (const auto* room = sm->view()) {
+        for (const auto& [id, _] : room->objects()) {
+            if (!sync::isLevelSettings(id)) ++placed[id.peer()];
+        }
+    }
+    static float offset = 0.f;
+    auto* list = add(ScrollList::create({W - 26.f, 178.f}, &offset), 14.f, 28.f);
+    const float w = list->rowWidth();
+    constexpr float h = 33.f;
+    for (const auto& p : peers) {
+        auto row = list->row(h, 3.f);
+        row.put(kit::card({w, h}, 10.f, kit::rgba(30, 34, 66, .85f), kit::rgba(kit::kViolet, .28f), .6f), w / 2.f, h / 2.f);
+        const auto color = ui::peerColor(p.id);
+        auto* face = community::accountAvatar(p.accountId, p.name, color, 11.5f);
+        face->setAnchorPoint({.5f, .5f});
+        row.put(face, 21.f, h / 2.f);
+        if (p.accountId != 0) {  // the picture opens the profile
+            auto* tap = hitArea({26.f, 26.f}, this, menu_selector(NexMenu::onProfile), static_cast<int>(p.accountId));
+            row.button(tap, 21.f, h / 2.f);
+        }
+        const bool isSelf = self && p.id == *self;
+        const bool isHost = p.id == session::SessionHost::kHostPeer;
+        const bool spectator = p.role == session::PeerRole::Spectator, coHost = p.role == session::PeerRole::CoHost;
+        auto* name = row.text(p.name, 8.6f, 39.f, h / 2.f + 5.5f, kit::kText, 1, 96.f);
+        auto* chip = kit::chip(isHost ? "Host" : coHost ? "Co-host" : spectator ? "Spectator" : p.viewOnly ? "View only" : "Player",
+                               isHost ? kit::kViolet : coHost ? kit::kTeal : spectator || p.viewOnly ? kit::kWarn : kit::kMuted, 5.2f);
+        row.put(chip, 44.f + name->getContentSize().width * name->getScale() + chip->getContentSize().width / 2.f, h / 2.f + 5.5f);
+        std::string doing = isSelf ? "you" : spectator ? "Watching" : sm->isTesting(p.id) ? "Testing the level" : "Editing";
+        if (auto it = placed.find(p.id); it != placed.end()) doing += " - " + std::to_string(it->second) + (it->second == 1 ? " object" : " objects");
+        row.text(doing, 6.2f, 39.f, h / 2.f - 7.f, kit::kMuted, 0, 130.f);
+        if (isSelf) continue;
+
+        // from the right: Manage, Profile, Follow, ping
+        float right = w - 8.f;
+        auto button = [&](const char* caption, float bw, kit::Style style, SEL_MenuHandler sel, int tag, const char* icon = nullptr) {
+            auto* b = kit::button(caption, {bw, 17.f}, style, this, sel, 7.f, icon);
+            b->setTag(tag);
+            row.button(b, right - bw / 2.f, h / 2.f);
+            right -= bw + 5.f;
+        };
+        // Host: everyone; co-host: players who are not the host or another co-host.
+        if (host ? !isHost : sm->selfCoHost() && !isHost && !coHost) button("Manage", 48.f, kit::Style::Secondary, menu_selector(NexMenu::onManage), p.id);
+        if (p.accountId != 0) button("Profile", 46.f, kit::Style::Secondary, menu_selector(NexMenu::onProfile), static_cast<int>(p.accountId));
+        if (m_fromEditor) {
+            bool here = false;
+            for (auto& pr : sm->presences()) here = here || pr.peer == p.id;
+            const bool following = sm->following() == p.id;
+            if (here) button(following ? "Stop" : "Follow", 56.f, following ? kit::Style::Primary : kit::Style::Secondary, menu_selector(NexMenu::onFollow), p.id, "eye");
+        }
+        auto* ping = row.text(isHost ? "host" : "...", 7.4f, right - 17.f, h / 2.f, kit::kMuted, 1, 0.f, {.5f, .5f});
+        if (!isHost) m_pingRows.push_back({p.id, ping, nullptr});
+    }
+    list->finish();
+    addButton(kit::button("Copy credits", {74.f, 16.f}, kit::Style::Secondary, this, menu_selector(NexMenu::onCopyCredits), 6.8f), 53.f, 15.f);
+    addText("Tap a picture to open the profile", 6.3f, W / 2.f - 20.f, 15.f, kit::kMuted, 0, {.5f, .5f});
+    float right = W - 16.f;
+    if (host) {
+        addButton(kit::button("Bans (" + std::to_string(sm->savedBans().size()) + ")", {54.f, 16.f}, kit::Style::Secondary, this, menu_selector(NexMenu::onBans), 6.8f),
+                  right - 27.f, 15.f);
+        right -= 59.f;
+    }
+    addButton(kit::button("Invite friends", {82.f, 16.f}, kit::Style::Primary, this, menu_selector(NexMenu::onInviteFriends), 6.8f, "players"), right - 41.f, 15.f);
 }
 
 // ---------------------------------------------------------------- Forum
@@ -4927,7 +5042,7 @@ void NexMenu::buildProfile() {
     add(row, 89.f - row->getContentSize().width / 2.f, 140.f);
     addText("GD account verified", 6.f, 89.f, 129.f, kit::kMuted, 0, {.5f, .5f});
     static const std::map<std::string, std::string> lookingNames{
-        {"building", "Building"}, {"deco", "Deco"}, {"layout", "Layout"}, {"playtesting", "Playtesting"}, {"nothing", "Nothing now"}};
+        {"building", "Building"}, {"deco", "Deco"}, {"layout", "Layout"}, {"playtesting", "Playtesting"}, {"verifying", "Verifying"}, {"nothing", "Nothing now"}};
     addText("LOOKING FOR", 5.8f, 28.f, 114.f, kit::kMuted, 1);
     const auto looking = str(me, "looking_for");
     auto it = lookingNames.find(looking);
@@ -4936,7 +5051,7 @@ void NexMenu::buildProfile() {
     addText("GOOD AT", 5.8f, 28.f, 86.f, kit::kMuted, 1);
     // the three best skills
     static const std::pair<const char*, const char*> skillNames[] = {
-        {"layout", "Layout"}, {"deco", "Deco"}, {"effects", "Effects"}, {"gameplay", "Gameplay"}, {"playtesting", "Playtesting"}};
+        {"layout", "Layout"}, {"deco", "Deco"}, {"effects", "Effects"}, {"gameplay", "Gameplay"}, {"playtesting", "Playtesting"}, {"verifying", "Verifying"}};
     std::vector<std::pair<int, std::string>> skills;
     for (auto [key, label] : skillNames) {
         if (const int v = static_cast<int>(me["skills"][key].asInt().unwrapOr(0)); v > 0) skills.push_back({v, key});
@@ -5362,7 +5477,7 @@ void NexMenu::onNewRequest(CCObject*) {
         "New request", "The level's picture comes from your editor (open it there once)",
         {{"Level name", "Neon Abyss", 40}, {"Level ID (optional)", "128403551", 10, true}, {"Info", "Extreme Demon - 42% done", 80},
          {"What you need", "Need someone for the drop at 60-85%. Glow + neon style.", 300}},
-        {{"decorator", "Decorator", kPink}, {"layout", "Layout builder", kit::kTeal}, {"playtester", "Playtester", kGold}}, true, "Looking for",
+        {{"decorator", "Decorator", kPink}, {"layout", "Layout builder", kit::kTeal}, {"playtester", "Playtester", kGold}, {"verifier", "Verifier", kit::kGood}}, true, "Looking for",
         "Post", [](FormPopup* form, auto const& v, auto const& chosen) {
             std::vector<matjson::Value> roles;
             for (auto const& r : chosen) roles.emplace_back(r);
@@ -5542,6 +5657,47 @@ void placeOnMenuButton(Ref<MenuLayer> menu, int account) {
     sprite->addChild(pic);
 }
 } // namespace
+
+namespace community {
+
+CCNode* accountAvatar(std::int64_t account, std::string const& name, ccColor3B color, float radius) {
+    const int id = static_cast<int>(account);
+    auto known = [id, name, color, radius]() -> CCNode* {
+        auto it = g_gdProfiles.find(id);
+        if (it == g_gdProfiles.end() || it->second.isNull()) return nullptr;
+        return playerAvatar(name, it->second["avatar"], radius, color);
+    };
+    if (id <= 0 || std::string(kServerUrl).empty()) return kit::avatar(name, color, radius);
+    if (auto* node = known()) return node;
+    // asked at most once a minute for each player (someone may make a profile meanwhile)
+    static std::map<int, std::int64_t> asked;
+    const auto now = static_cast<std::int64_t>(std::time(nullptr));
+    if (auto& last = asked[id]; now - last > 60) {
+        last = now;
+        get("/v1/profile/" + std::to_string(id), [id](int status, matjson::Value const& body) {
+            if (status == 200) g_gdProfiles[id] = body;
+            else if (status == 404) g_gdProfiles[id] = matjson::Value();
+        });
+    }
+    return LivePicture::create({radius * 2.f, radius * 2.f}, kit::avatar(name, color, radius), known);
+}
+
+void openPlayer(std::int64_t account) {
+    if (account <= 0) return;
+    const int id = static_cast<int>(account);
+    get("/v1/profile/" + std::to_string(id), [id](int status, matjson::Value const& body) {
+        auto* scene = CCDirector::sharedDirector()->getRunningScene();
+        if (!scene || typeinfo_cast<CCTransitionScene*>(scene)) return;
+        if (status == 200) {
+            g_gdProfiles[id] = body;
+            showProfile(id);
+        } else if (auto* page = ProfilePage::create(id, id == GJAccountManager::sharedState()->m_accountID)) {
+            page->show();
+        }
+    });
+}
+
+} // namespace community
 
 void decorateMenuProfileButton(MenuLayer* menu) {
     const int account = GJAccountManager::sharedState()->m_accountID;
