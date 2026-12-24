@@ -2667,7 +2667,7 @@ private:
         put(l, at);
         return l;
     }
-    static CCMenuItemSpriteExtra* small(const std::string& s, float w, kit::Style st, CCObject* target, SEL_MenuHandler sel, int tag) {
+    static CCMenuItemSpriteExtra* smallButton(const std::string& s, float w, kit::Style st, CCObject* target, SEL_MenuHandler sel, int tag) {
         auto* b = kit::button(s, {w, 13.f}, st, target, sel, 6.f);
         b->setTag(tag);
         return b;
@@ -2857,7 +2857,7 @@ private:
         text("Joined " + ago(num(u, "created")) + " - " + std::to_string(num(u, "posts")) + " posts - " + std::to_string(num(u, "reports")) + " reports - " +
                  std::to_string(num(u, "warnings_count")) + " warnings",
              5.6f, {219.f, 209.f}, kit::kMuted, 0, {0.f, .5f}, 160.f);
-        put(small("View profile", 54.f, kit::Style::Secondary, this, menu_selector(StaffPopup::onViewProfile), 0), {413.f, 209.f}, true);
+        put(smallButton("View profile", 54.f, kit::Style::Secondary, this, menu_selector(StaffPopup::onViewProfile), 0), {413.f, 209.f}, true);
         float y = 190.f;
         if (!flag(u, "can_act")) {
             text(m_selected == static_cast<std::int64_t>(community::accountId()) ? "This is you." : "Their role is the same as yours or higher: you can't act on them.", 7.f,
@@ -2875,7 +2875,7 @@ private:
                 bx = 188.f;
                 y -= 16.f;
             }
-            put(small(s, w, st, this, menu_selector(StaffPopup::onAct), a), {bx + w / 2.f, y}, true);
+            put(smallButton(s, w, st, this, menu_selector(StaffPopup::onAct), a), {bx + w / 2.f, y}, true);
             bx += w + 4.f;
         };
         if (can("mute")) {
@@ -2917,7 +2917,7 @@ private:
             put(field({206.f, 16.f}), {291.f, y});
             m_input2 = lineInput(196.f, "Write a note...", 300, str(u, "note"), [self] { self->act(SaveNote); });
             put(m_input2, {291.f, y});
-            put(small("Save", 38.f, kit::Style::Primary, this, menu_selector(StaffPopup::onAct), SaveNote), {418.f, y}, true);
+            put(smallButton("Save", 38.f, kit::Style::Primary, this, menu_selector(StaffPopup::onAct), SaveNote), {418.f, y}, true);
             y -= 17.f;
         }
         for (auto const& w : listOf(u, "warnings")) {
@@ -2951,8 +2951,8 @@ private:
             r.put(kit::card({cw, 98.f}, 8.f, kit::rgba(30, 34, 66, 1.f), kit::rgba(kit::kViolet, .3f), .6f), cx, 49.f);
             r.put(playerAvatar(str(p, "username"), matjson::makeObject({{"type", "image"}, {"image_id", num(p, "pic_id")}}), 25.f, kPink), cx, 66.f);
             r.text(str(p, "username"), 6.6f, cx, 32.f, kit::kText, 1, cw - 8.f, {.5f, .5f});
-            r.button(small("Approve", 44.f, kit::Style::Good, this, menu_selector(StaffPopup::onApprove), tag), cx - 24.f, 14.f);
-            r.button(small("Reject", 44.f, kit::Style::Danger, this, menu_selector(StaffPopup::onReject), tag), cx + 24.f, 14.f);
+            r.button(smallButton("Approve", 44.f, kit::Style::Good, this, menu_selector(StaffPopup::onApprove), tag), cx - 24.f, 14.f);
+            r.button(smallButton("Reject", 44.f, kit::Style::Danger, this, menu_selector(StaffPopup::onReject), tag), cx + 24.f, 14.f);
         }
         list->finish();
     }
@@ -2980,8 +2980,8 @@ private:
                 continue;
             }
             const float bw = (cw - 14.f) / 2.f;
-            r.button(small("Approve", bw, kit::Style::Good, this, menu_selector(StaffPopup::onApproveSent), tag), cx - bw / 2.f - 2.f, 12.f);
-            r.button(small("Reject", bw, kit::Style::Danger, this, menu_selector(StaffPopup::onRejectSent), tag), cx + bw / 2.f + 2.f, 12.f);
+            r.button(smallButton("Approve", bw, kit::Style::Good, this, menu_selector(StaffPopup::onApproveSent), tag), cx - bw / 2.f - 2.f, 12.f);
+            r.button(smallButton("Reject", bw, kit::Style::Danger, this, menu_selector(StaffPopup::onRejectSent), tag), cx + bw / 2.f + 2.f, 12.f);
         }
         list->finish();
     }
@@ -3019,7 +3019,7 @@ private:
             r.text(str(r0, "reason").empty() ? "(no reason given)" : str(r0, "reason"), 6.f, 8.f, 8.5f, kit::kMuted, 0, bx - 10.f);
             float x = w - 6.f;
             auto button = [&](const char* s, float bw, kit::Style st, SEL_MenuHandler sel) {
-                r.button(small(s, bw, st, this, sel, tag), x - bw / 2.f, 15.f);
+                r.button(smallButton(s, bw, st, this, sel, tag), x - bw / 2.f, 15.f);
                 x -= bw + 4.f;
             };
             button("Dismiss", 42.f, kit::Style::Secondary, menu_selector(StaffPopup::onDismiss));
@@ -3057,7 +3057,7 @@ private:
                    hidden ? kPink : kit::kMuted, 0, w - 160.f);
             float bx = w - 6.f;
             auto button = [&](const char* s, float bw, kit::Style st, SEL_MenuHandler sel) {
-                r.button(small(s, bw, st, this, sel, tag), bx - bw / 2.f, 11.5f);
+                r.button(smallButton(s, bw, st, this, sel, tag), bx - bw / 2.f, 11.5f);
                 bx -= bw + 4.f;
             };
             button(hidden ? "Show" : "Hide", 36.f, hidden ? kit::Style::Primary : kit::Style::Danger, menu_selector(StaffPopup::onToggleHidden));
@@ -3106,7 +3106,7 @@ private:
         put(playerAvatar(str(*sel, "username"), (*sel)["avatar"], 11.f), {231.f, 218.f});
         text(str(*sel, "username"), 8.8f, {247.f, 222.f}, kit::kText, 1, {0.f, .5f}, edit ? 110.f : 180.f);
         text(num(*sel, "since") > 0 ? "Staff since " + monthOf(num(*sel, "since")) : "Owner of NexLevel", 5.6f, {247.f, 211.f}, kit::kMuted);
-        if (edit) put(small("Remove from staff", 70.f, kit::Style::Danger, this, menu_selector(StaffPopup::onRemoveStaff), 0), {403.f, 218.f}, true);
+        if (edit) put(smallButton("Remove from staff", 70.f, kit::Style::Danger, this, menu_selector(StaffPopup::onRemoveStaff), 0), {403.f, 218.f}, true);
         static const char* roles[] = {"helper", "moderator", "admin"};
         static const char* roleNames[] = {"Helper", "Moderator", "Admin"};
         float x = 218.f;
