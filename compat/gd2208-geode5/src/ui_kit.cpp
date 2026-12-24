@@ -357,26 +357,42 @@ CCNode* buttonBackground(CCSize size, Style style) {
     return node;
 }
 
+// One smooth pill: the left half of circle.png, its middle column stretched, the right half. Every
+// piece is the same picture with the same colour, so no seam shows (a drawn rectangle between two
+// circle sprites came out in another shade, with the outline broken where they met).
+static bool addPillShape(CCNode* parent, CCPoint origin, CCSize size, ccColor4F c, int z) {
+    auto* tex = circleTexture();
+    if (!tex || size.width <= 0.f || size.height <= 0.f) return false;
+    const CCSize ts = tex->getContentSize();
+    if (ts.width <= 4.f || ts.height <= 0.f) return false;
+    const float d = std::min(size.height, size.width), half = d / 2.f;
+    auto piece = [&](CCRect rect, float x, float w) {
+        if (w <= 0.f) return;
+        auto* sp = CCSprite::createWithTexture(tex, rect);
+        if (!sp) return;
+        sp->setAnchorPoint({0.f, 0.f});
+        sp->setPosition({origin.x + x, origin.y});
+        sp->setScaleX(w / rect.size.width);
+        sp->setScaleY(size.height / rect.size.height);
+        sp->setColor({static_cast<GLubyte>(c.r * 255.f), static_cast<GLubyte>(c.g * 255.f), static_cast<GLubyte>(c.b * 255.f)});
+        sp->setOpacity(static_cast<GLubyte>(std::clamp(c.a, 0.f, 1.f) * 255.f));
+        parent->addChild(sp, z);
+    };
+    const float mid = ts.width / 2.f;
+    piece(CCRect(0.f, 0.f, mid, ts.height), 0.f, half);
+    piece(CCRect(mid - .5f, 0.f, 1.f, ts.height), half, size.width - d);
+    piece(CCRect(mid, 0.f, mid, ts.height), size.width - half, half);
+    return true;
+}
+
 CCNode* pill(CCSize size, ccColor4F fill, ccColor4F border, float borderWidth) {
     auto* node = sized(size);
-    auto* draw = CCDrawNode::create();
-    auto shape = [&](float inset, ccColor4F c) {
-        const float h = size.height - inset * 2.f, r = h / 2.f;
-        const float x0 = inset + r, x1 = size.width - inset - r;
-        if (x1 > x0) {
-            CCPoint rect[4] = {{x0, inset}, {x1, inset}, {x1, size.height - inset}, {x0, size.height - inset}};
-            draw->drawPolygon(rect, 4, c, 0.f, ccColor4F{0, 0, 0, 0});
-        }
-        fillCircle(draw, {x0, size.height / 2.f}, r, c, false);
-        fillCircle(draw, {std::max(x0, x1), size.height / 2.f}, r, c, false);
-    };
-    // the border is the same pill a bit bigger, under the fill (circles below the rectangles)
-    if (borderWidth > 0.f && border.a > 0.f) shape(0.f, border);
-    node->addChild(draw);
-    auto* top = CCDrawNode::create();  // fill on its own node, so it is drawn over the border's circles
-    std::swap(draw, top);
-    shape(borderWidth > 0.f && border.a > 0.f ? borderWidth : 0.f, fill);
-    node->addChild(draw);
+    const bool outlined = borderWidth > 0.f && border.a > 0.f;
+    const float in = outlined ? borderWidth : 0.f;
+    const CCSize inner{size.width - in * 2.f, size.height - in * 2.f};
+    // the outline is the same pill a bit bigger, under the fill
+    if (outlined && !addPillShape(node, {0.f, 0.f}, size, border, 0)) return card(size, size.height / 2.f, fill, border, borderWidth);
+    if (!addPillShape(node, {in, in}, inner, fill, 1) && !outlined) return card(size, size.height / 2.f, fill, border, borderWidth);
     return node;
 }
 

@@ -39,12 +39,18 @@ CATEGORIES = ("help", "feedback", "showoff", "offtopic")
 FREE_FRAMES = ("none", "violet", "neon")
 # Which skill or "looking for" a recruit role is for (notifications).
 ROLE_MATCH = {"decorator": ("deco",), "layout": ("layout",), "playtester": ("playtesting",)}
+# Staff: what each role can do unless the owner changes it. The owners are the accounts in NEXLEVEL_ADMINS.
+PERMS = ("reports", "hide", "pictures", "mute", "ban", "pin", "notice", "log")
+STAFF_ROLES = {"helper": ("reports", "pictures", "log"), "moderator": ("reports", "hide", "pictures", "mute", "log"), "admin": PERMS}
+STAFF_RANK = {"helper": 1, "moderator": 2, "admin": 3, "owner": 9}
+TEAM_MAX, TEAMS_PER_ACCOUNT = 20, 10
 # Actions per account and window (seconds): anti-spam.
 LIMITS = {
     "post": (5, 600), "reply": (20, 600), "recruit": (3, DAY), "apply": (20, DAY),
+    "team": (10, DAY), "team_invite": (60, DAY), "team_message": (60, 600),
     "showcase": (5, DAY), "report": (20, DAY), "friend": (60, DAY), "message": (60, 600), "invite": (40, 3600), "search": (120, 3600), "image": (30, DAY), "room": (30, DAY), "objects": (120, 3600), "like": (120, 3600), "profile": (30, 3600), "auth": (10, 600),
 }
-MAX = {"dm": 500, "code": 24, "notice": 140, "title": 80, "body": 2000, "about": 300, "level_name": 40, "info": 80, "credits": 120, "message": 300, "reason": 300}
+MAX = {"team_name": 30, "team_role": 20, "note": 300, "dm": 500, "code": 24, "notice": 140, "title": 80, "body": 2000, "about": 300, "level_name": 40, "info": 80, "credits": 120, "message": 300, "reason": 300}
 
 SCHEMA = """
 PRAGMA journal_mode=WAL;
@@ -91,6 +97,19 @@ CREATE TABLE IF NOT EXISTS invites (id INTEGER PRIMARY KEY, from_id INTEGER NOT 
     level TEXT NOT NULL, created INTEGER NOT NULL, dismissed INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS notices (
     id INTEGER PRIMARY KEY, text TEXT NOT NULL, created INTEGER NOT NULL, expires INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS staff (account_id INTEGER PRIMARY KEY, role TEXT NOT NULL, perms TEXT NOT NULL,
+    added_by INTEGER NOT NULL, since INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS staff_log (id INTEGER PRIMARY KEY, staff INTEGER NOT NULL, action TEXT NOT NULL, target INTEGER,
+    detail TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS warnings (id INTEGER PRIMARY KEY, account_id INTEGER NOT NULL, staff INTEGER NOT NULL,
+    reason TEXT NOT NULL, created INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS teams (id INTEGER PRIMARY KEY, name TEXT NOT NULL, owner INTEGER NOT NULL, created INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS team_members (team_id INTEGER NOT NULL, account_id INTEGER NOT NULL, role TEXT NOT NULL DEFAULT '',
+    joined INTEGER NOT NULL DEFAULT 0, invited_by INTEGER, last_read INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (team_id, account_id));
+CREATE TABLE IF NOT EXISTS team_messages (id INTEGER PRIMARY KEY, team_id INTEGER NOT NULL, from_id INTEGER NOT NULL,
+    body TEXT NOT NULL, created INTEGER NOT NULL, hidden INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS idx_team_messages ON team_messages(team_id, id);
+CREATE INDEX IF NOT EXISTS idx_team_members ON team_members(account_id);
 CREATE INDEX IF NOT EXISTS idx_posts_parent ON posts(parent, id);
 CREATE INDEX IF NOT EXISTS idx_notif_account ON notifications(account_id, id);
 """
@@ -203,7 +222,10 @@ class Community:
                     "ALTER TABLE accounts ADD COLUMN pic_status TEXT NOT NULL DEFAULT ''",
                     "ALTER TABLE accounts ADD COLUMN pic_blocked INTEGER NOT NULL DEFAULT 0",
                     "ALTER TABLE images ADD COLUMN kind TEXT NOT NULL DEFAULT 'level'",
-                    "ALTER TABLE posts ADD COLUMN reply_to INTEGER"):
+                    "ALTER TABLE posts ADD COLUMN reply_to INTEGER",
+                    "ALTER TABLE accounts ADD COLUMN banned_until INTEGER NOT NULL DEFAULT 0",  # 0: for good
+                    "ALTER TABLE accounts ADD COLUMN muted_until INTEGER NOT NULL DEFAULT 0",
+                    "ALTER TABLE accounts ADD COLUMN staff_note TEXT NOT NULL DEFAULT ''"):
             try:
                 self.db.execute(sql)
             except sqlite3.OperationalError:
@@ -245,10 +267,61 @@ class Community:
             raise ApiError(400, "Your text contains words that aren't allowed")
 
     def account(self, account_id: int):
-        return self.one("SELECT * FROM accounts WHERE account_id=?", account_id)
+        acc = self.one("SELECT * FROM accounts WHERE account_id=?", account_id)
+        if acc and acc["banned"] and 0 < acc["banned_until"] <= now():  # a ban with an end: over
+            self.unban(account_id)
+            acc = self.one("SELECT * FROM accounts WHERE account_id=?", account_id)
+        return acc
 
     def badges(self, account_id: int):
-        return ["dev"] if account_id in self.admins else []
+        if account_id in self.admins:
+            return ["dev"]
+        return ["staff"] if self.staff_role(account_id) else []
+
+    # -- staff roles
+    def staff_role(self, account_id: int) -> str:
+        if account_id in self.admins:
+            return "owner"
+        r = self.one("SELECT role FROM staff WHERE account_id=?", account_id)
+        return r["role"] if r else ""
+
+    def staff_perms(self, account_id: int):
+        if account_id in self.admins:
+            return list(PERMS)
+        r = self.one("SELECT perms FROM staff WHERE account_id=?", account_id)
+        return [x for x in json.loads(r["perms"]) if x in PERMS] if r else []
+
+    def rank(self, account_id: int) -> int:
+        return STAFF_RANK.get(self.staff_role(account_id), 0)
+
+    def can(self, me: int, perm: str) -> bool:
+        return perm in self.staff_perms(me)
+
+    def need(self, me: int, perm: str):
+        if not self.can(me, perm):
+            raise ApiError(403, "You don't have this staff permission" if self.staff_role(me) else "Staff only")
+
+    def above(self, me: int, target: int):
+        """Nobody acts on someone with the same or a higher role."""
+        if target in self.admins:
+            raise ApiError(400, "Nobody can do this to the owner")
+        if target != me and self.rank(target) >= self.rank(me):
+            raise ApiError(403, "They have the same or a higher role than you")
+
+    def log(self, me: int, action: str, target=None, detail: str = ""):
+        self.run("INSERT INTO staff_log(staff, action, target, detail, created) VALUES (?,?,?,?,?)", me, action, target, detail[:200], now())
+
+    def can_write(self, me: int):
+        until = self.account(me)["muted_until"]
+        if until > now():
+            minutes = max(1, (until - now() + 59) // 60)
+            left = f"{minutes} min" if minutes < 120 else f"{minutes // 60} h" if minutes < 2880 else f"{minutes // 1440} days"
+            raise ApiError(403, f"The staff muted you. You can write again in {left}")
+
+    def unban(self, target: int):
+        self.run("UPDATE accounts SET banned=0, banned_until=0 WHERE account_id=?", target)
+        for table in ("posts", "recruit", "showcase"):  # what the ban hid (2) comes back, not what staff hid (1)
+            self.run(f"UPDATE {table} SET hidden=0 WHERE author=? AND hidden=2", target)
 
     def avatar_of(self, account_id: int):
         """What others see: the letter, the GD icon, or the uploaded picture once staff approved it."""
@@ -321,6 +394,21 @@ class Community:
         return row["account_id"]
 
     # -- profiles
+    def profile_for(self, account_id: int, headers):
+        """Someone's profile as this viewer sees it: friends also see if they're online."""
+        p = self.profile(account_id)
+        try:
+            viewer = self.who(headers)
+        except ApiError:
+            return p
+        p["self"] = viewer == account_id
+        p["friend"] = self.are_friends(viewer, account_id)
+        p["requested"] = bool(self.one("SELECT 1 FROM friend_requests WHERE from_id=? AND to_id=?", viewer, account_id))
+        if p["friend"] or p["self"]:
+            on = self.online(account_id)
+            p["status"], p["level"] = (on["status"], on["level"]) if on else ("offline", "")
+        return p
+
     def profile(self, account_id: int):
         acc = self.account(account_id)
         if not acc or acc["banned"]:
@@ -331,7 +419,11 @@ class Community:
             "account_id": account_id, "username": acc["username"], "badges": self.badges(account_id),
             "about": acc["about"], "looking_for": acc["looking_for"], "skills": json.loads(acc["skills"]),
             "frame": acc["frame"], "avatar": self.avatar_of(account_id),
-            "stats": {"rooms_hosted": acc["rooms_hosted"], "objects_placed": acc["objects_placed"], "collabs": acc["collabs"]},
+            "stats": {"rooms_hosted": acc["rooms_hosted"], "objects_placed": acc["objects_placed"], "collabs": acc["collabs"],
+                      "likes": self.one("""SELECT (SELECT COUNT(*) FROM likes l JOIN showcase s ON s.id=l.showcase_id WHERE s.author=? AND s.hidden=0)
+                                           + (SELECT COUNT(*) FROM post_likes l JOIN posts p ON p.id=l.post_id WHERE p.author=? AND p.hidden=0) AS n""",
+                                        account_id, account_id)["n"]},
+            "since": acc["created"],
             "works": [dict(w) for w in works],
         }
 
@@ -339,6 +431,8 @@ class Community:
         self.limit(me, "profile")
         acc = self.account(me)
         about = clean_text(body.get("about", acc["about"]), "about", required=False)
+        if about != acc["about"]:
+            self.can_write(me)
         self.check_words(about)
         looking = body.get("looking_for", acc["looking_for"])
         if looking not in LOOKING_FOR:
@@ -395,6 +489,7 @@ class Community:
         return {"requests": out}
 
     def recruit_create(self, me: int, body):
+        self.can_write(me)
         self.limit(me, "recruit")
         level_name = clean_text(body.get("level_name"), "level_name")
         info = clean_text(body.get("info"), "info", required=False)
@@ -420,6 +515,7 @@ class Community:
         return {"id": rid}
 
     def recruit_apply(self, me: int, rid: int, body):
+        self.can_write(me)
         self.limit(me, "apply")
         r = self.one("SELECT * FROM recruit WHERE id=? AND closed=0 AND hidden=0 AND created>?", rid, now() - RECRUIT_TTL)
         if not r:
@@ -437,14 +533,14 @@ class Community:
 
     def recruit_applications(self, me: int, rid: int):
         r = self.one("SELECT author FROM recruit WHERE id=?", rid)
-        if not r or (r["author"] != me and me not in self.admins):
+        if not r or (r["author"] != me and not self.can(me, "hide")):
             raise ApiError(404, "Request not found")
         rows = self.q("SELECT account_id, message, created FROM applications WHERE recruit_id=? ORDER BY id", rid)
         return {"applications": [dict(x, username=self.name_of(x["account_id"])) for x in rows]}
 
     def recruit_close(self, me: int, rid: int):
         r = self.one("SELECT author FROM recruit WHERE id=?", rid)
-        if not r or (r["author"] != me and me not in self.admins):
+        if not r or (r["author"] != me and not self.can(me, "hide")):
             raise ApiError(404, "Request not found")
         self.run("UPDATE recruit SET closed=1 WHERE id=?", rid)
         return {"ok": True}
@@ -460,6 +556,7 @@ class Community:
                                author_avatar=self.avatar_of(r["author"])) for r in rows]}
 
     def showcase_create(self, me: int, body):
+        self.can_write(me)
         self.limit(me, "showcase")
         level_name = clean_text(body.get("level_name"), "level_name")
         credits = clean_text(body.get("credits", ""), "credits", required=False)
@@ -535,6 +632,7 @@ class Community:
         return {"likes": self.one("SELECT COUNT(*) AS n FROM post_likes WHERE post_id=?", pid)["n"]}
 
     def forum_post(self, me: int, body):
+        self.can_write(me)
         self.limit(me, "post")
         cat = body.get("category")
         if cat not in CATEGORIES:
@@ -545,6 +643,7 @@ class Community:
         return {"id": self.run("INSERT INTO posts(author, category, title, body, created) VALUES (?,?,?,?,?)", me, cat, title, text, now())}
 
     def forum_reply(self, me: int, pid: int, body):
+        self.can_write(me)
         self.limit(me, "reply")
         root = self.one("SELECT * FROM posts WHERE id=? AND parent IS NULL AND hidden=0", pid)
         if not root:
@@ -569,7 +668,7 @@ class Community:
     def report(self, me: int, body):
         self.limit(me, "report")
         kind = body.get("kind")
-        if kind not in ("post", "recruit", "showcase", "profile", "image", "message"):
+        if kind not in ("post", "recruit", "showcase", "profile", "image", "message", "team_message"):
             raise ApiError(400, "Bad report")
         try:
             target = int(body.get("target"))
@@ -579,6 +678,11 @@ class Community:
         if kind == "message":  # only the receiver reports it; the staff sees what was written
             msg = self.one("SELECT from_id, body FROM messages WHERE id=? AND to_id=?", target, me)
             if not msg:
+                raise ApiError(404, "Message not found")
+            reason = (f'{self.name_of(msg["from_id"])}: "{msg["body"]}" ' + reason)[:MAX["reason"]]
+        if kind == "team_message":
+            msg = self.one("SELECT team_id, from_id, body FROM team_messages WHERE id=? AND from_id!=?", target, me)
+            if not msg or not self.member(msg["team_id"], me):
                 raise ApiError(404, "Message not found")
             reason = (f'{self.name_of(msg["from_id"])}: "{msg["body"]}" ' + reason)[:MAX["reason"]]
         self.run("INSERT INTO reports(reporter, kind, target, reason, created) VALUES (?,?,?,?,?)", me, kind, target, reason, now())
@@ -594,42 +698,189 @@ class Community:
         self.run("UPDATE notifications SET read=1 WHERE account_id=?", me)
         return {"ok": True}
 
-    # -- admin (the developer's account and the ones in NEXLEVEL_ADMINS)
-    def admin_only(self, me: int):
-        if me not in self.admins:
-            raise ApiError(403, "Admins only")
+    # -- staff actions (the owner's account in NEXLEVEL_ADMINS, and who they added)
+    AUTHOR = {"posts": "author", "recruit": "author", "showcase": "author", "images": "author", "messages": "from_id", "team_messages": "from_id"}
+    TABLES = {"post": "posts", "recruit": "recruit", "showcase": "showcase", "image": "images", "message": "messages", "team_message": "team_messages"}
 
     def admin_reports(self, me: int):
-        self.admin_only(me)
-        return {"reports": [dict(r) for r in self.q("SELECT * FROM reports WHERE resolved=0 ORDER BY id DESC LIMIT 100")]}
+        self.need(me, "reports")
+        out = []
+        for r in self.q("SELECT * FROM reports WHERE resolved=0 ORDER BY id DESC LIMIT 100"):
+            d = dict(r, reporter_name=self.name_of(r["reporter"]), about=0, about_name="")
+            table = self.TABLES.get(r["kind"])
+            row = self.one(f"SELECT {self.AUTHOR[table]} AS a FROM {table} WHERE id=?", r["target"]) if table else None
+            who = row["a"] if row else r["target"] if r["kind"] == "profile" else 0
+            if who:
+                d["about"], d["about_name"] = who, self.name_of(who)
+            out.append(d)
+        return {"reports": out}
 
     def admin_hide(self, me: int, body):
-        self.admin_only(me)
-        table = {"post": "posts", "recruit": "recruit", "showcase": "showcase", "image": "images", "message": "messages"}.get(body.get("kind"))
+        self.need(me, "hide")
+        kind = body.get("kind")
+        table = self.TABLES.get(kind)
         if not table:
             raise ApiError(400, "Bad kind")
         target = int(body.get("target"))
-        self.run(f"UPDATE {table} SET hidden=1 WHERE id=?", target)
-        self.run("UPDATE reports SET resolved=1 WHERE kind=? AND target=?", body["kind"], target)
+        row = self.one(f"SELECT {self.AUTHOR[table]} AS a FROM {table} WHERE id=?", target)
+        if not row:
+            raise ApiError(404, "Not found")
+        if row["a"] != me:
+            self.above(me, row["a"])
+        hidden = 1 if body.get("hidden", True) else 0
+        self.run(f"UPDATE {table} SET hidden=? WHERE id=?", hidden, target)
+        if hidden:
+            self.run("UPDATE reports SET resolved=1 WHERE kind=? AND target=?", kind, target)
+        self.log(me, "hide" if hidden else "show", row["a"], f"{kind} #{target}")
         return {"ok": True}
 
     def admin_pin(self, me: int, body):
-        self.admin_only(me)
-        self.run("UPDATE posts SET pinned=? WHERE id=? AND parent IS NULL", 1 if body.get("pinned", True) else 0, int(body.get("target")))
+        self.need(me, "pin")
+        pinned = 1 if body.get("pinned", True) else 0
+        self.run("UPDATE posts SET pinned=? WHERE id=? AND parent IS NULL", pinned, int(body.get("target")))
+        self.log(me, "pin" if pinned else "unpin", None, f"post #{int(body.get('target'))}")
         return {"ok": True}
 
     def admin_ban(self, me: int, body):
-        self.admin_only(me)
+        """hours: 0 or missing = for good (also hides what they posted; an unban brings it back)."""
+        self.need(me, "ban")
         target = int(body.get("account_id"))
-        if target in self.admins:
-            raise ApiError(400, "Admins can't be banned")
-        banned = 1 if body.get("banned", True) else 0
-        self.run("UPDATE accounts SET banned=? WHERE account_id=?", banned, target)
-        if banned:
-            self.run("DELETE FROM sessions WHERE account_id=?", target)
+        self.above(me, target)
+        if not self.account(target):
+            raise ApiError(404, "No such account")
+        if not body.get("banned", True):
+            self.unban(target)
+            self.log(me, "unban", target)
+            return {"ok": True}
+        if target == me:
+            raise ApiError(400, "That's you")
+        hours = max(0, min(int(body.get("hours", 0) or 0), 24 * 365))
+        self.run("UPDATE accounts SET banned=1, banned_until=? WHERE account_id=?", now() + hours * 3600 if hours else 0, target)
+        self.run("DELETE FROM sessions WHERE account_id=?", target)
+        self.presence.pop(target, None)
+        if not hours:
             for table in ("posts", "recruit", "showcase"):
-                self.run(f"UPDATE {table} SET hidden=1 WHERE author=?", target)
+                self.run(f"UPDATE {table} SET hidden=2 WHERE author=? AND hidden=0", target)
+        self.log(me, "ban", target, f"{hours} h" if hours else "for good")
         return {"ok": True}
+
+    def admin_user(self, me: int, target: int):
+        """Everything the staff needs about one player."""
+        self.staff_only(me)
+        acc = self.account(target)
+        if not acc:
+            raise ApiError(404, "No such account")
+        warns = self.q("SELECT * FROM warnings WHERE account_id=? ORDER BY id DESC LIMIT 10", target)
+        return dict(self.staff_card(acc), about=acc["about"], note=acc["staff_note"],
+                    can_act=target not in self.admins and target != me and self.rank(target) < self.rank(me),
+                    warnings=[{"reason": w["reason"], "by": self.name_of(w["staff"]), "created": w["created"]} for w in warns])
+
+    def admin_user_action(self, me: int, target: int, body):
+        action = body.get("action")
+        perm = {"warn": "mute", "mute": "mute", "unmute": "mute", "note": "mute", "clear_bio": "hide", "hide_posts": "hide",
+                "logout": "ban"}.get(action)
+        if not perm:
+            raise ApiError(400, "Bad action")
+        self.need(me, perm)
+        self.above(me, target)
+        if not self.account(target):
+            raise ApiError(404, "No such account")
+        detail = ""
+        if action == "warn":
+            detail = clean_text(body.get("reason"), "reason")
+            self.run("INSERT INTO warnings(account_id, staff, reason, created) VALUES (?,?,?,?)", target, me, detail, now())
+            self.notify(target, "warning", f"Warning from the NexLevel staff: {detail}")
+        elif action == "mute":
+            hours = max(1, min(int(body.get("hours", 1)), 24 * 30))
+            detail = f"{hours} h"
+            self.run("UPDATE accounts SET muted_until=? WHERE account_id=?", now() + hours * 3600, target)
+            self.notify(target, "warning", f"The staff muted you for {hours} hours" if hours > 1 else "The staff muted you for 1 hour")
+        elif action == "unmute":
+            self.run("UPDATE accounts SET muted_until=0 WHERE account_id=?", target)
+        elif action == "note":
+            self.run("UPDATE accounts SET staff_note=? WHERE account_id=?", clean_text(body.get("text", ""), "note", required=False), target)
+        elif action == "clear_bio":
+            self.run("UPDATE accounts SET about='' WHERE account_id=?", target)
+        elif action == "hide_posts":
+            for table in ("posts", "recruit", "showcase"):
+                self.run(f"UPDATE {table} SET hidden=1 WHERE author=? AND hidden=0", target)
+        elif action == "logout":
+            self.run("DELETE FROM sessions WHERE account_id=?", target)
+        self.log(me, action, target, detail)
+        return self.admin_user(me, target)
+
+    def admin_content(self, me: int, params):
+        """Newest posts, requests and works, hidden ones included."""
+        self.need(me, "hide")
+        kind = params.get("kind", "post")
+        table = {"post": "posts", "recruit": "recruit", "showcase": "showcase"}.get(kind)
+        if not table:
+            raise ApiError(400, "Bad kind")
+        out = []
+        for r in self.q(f"SELECT * FROM {table} ORDER BY id DESC LIMIT 60"):
+            text = (r["title"] or r["body"]) if kind == "post" else r["level_name"]
+            out.append({"kind": kind, "id": r["id"], "author": r["author"], "author_name": self.name_of(r["author"]), "text": text[:80],
+                        "created": r["created"], "hidden": bool(r["hidden"]), "pinned": bool(r["pinned"]) if kind == "post" else False,
+                        "reply": kind == "post" and r["parent"] is not None})
+        return {"content": out}
+
+    def admin_log(self, me: int):
+        self.need(me, "log")
+        return {"log": [{"id": r["id"], "staff": self.name_of(r["staff"]), "action": r["action"], "target": r["target"],
+                         "target_name": self.name_of(r["target"]) if r["target"] else "", "detail": r["detail"], "created": r["created"]}
+                        for r in self.q("SELECT * FROM staff_log ORDER BY id DESC LIMIT 100")]}
+
+    def staff_only(self, me: int):
+        if not self.staff_role(me):
+            raise ApiError(403, "Staff only")
+
+    def staff_list(self, me: int):
+        self.staff_only(me)
+        out = [dict(self.card(a), role="owner", perms=list(PERMS), since=0) for a in sorted(self.admins) if self.account(a)]
+        for r in self.q("SELECT * FROM staff ORDER BY since"):
+            if r["account_id"] not in self.admins:
+                out.append(dict(self.card(r["account_id"]), role=r["role"], perms=self.staff_perms(r["account_id"]), since=r["since"]))
+        out.sort(key=lambda s: -STAFF_RANK[s["role"]])
+        return {"staff": out, "me": {"role": self.staff_role(me), "perms": self.staff_perms(me)}, "roles": STAFF_ROLES}
+
+    def owner_only(self, me: int):
+        if me not in self.admins:
+            raise ApiError(403, "Only the owner changes the staff")
+
+    def staff_set(self, me: int, body):
+        """Add someone or change their role: account_id or the exact username, role, perms (optional)."""
+        self.owner_only(me)
+        if body.get("account_id") is not None:
+            acc = self.account(int(body["account_id"]))
+        else:
+            acc = self.one("SELECT * FROM accounts WHERE username=? COLLATE NOCASE", str(body.get("username") or "").strip())
+        if not acc:
+            raise ApiError(404, "They need to open NexLevel once first")
+        target = acc["account_id"]
+        if target in self.admins:
+            raise ApiError(400, "That's the owner")
+        if acc["banned"]:
+            raise ApiError(400, "This player is banned")
+        role = body.get("role", "helper")
+        if role not in STAFF_ROLES:
+            raise ApiError(400, "Pick a role: " + ", ".join(STAFF_ROLES))
+        perms = body.get("perms", list(STAFF_ROLES[role]))
+        if not isinstance(perms, list) or any(x not in PERMS for x in perms):
+            raise ApiError(400, "Bad permissions")
+        is_new = not self.staff_role(target)
+        self.run("""INSERT INTO staff(account_id, role, perms, added_by, since) VALUES (?,?,?,?,?)
+                    ON CONFLICT(account_id) DO UPDATE SET role=excluded.role, perms=excluded.perms""",
+                 target, role, json.dumps(sorted(set(perms))), me, now())
+        if is_new:
+            self.notify(target, "staff", f"You are now NexLevel staff ({role})")
+        self.log(me, "staff added" if is_new else "staff changed", target, f"{role}: {', '.join(perms)}")
+        return self.staff_list(me)
+
+    def staff_remove(self, me: int, target: int):
+        self.owner_only(me)
+        self.run("DELETE FROM staff WHERE account_id=?", target)
+        self.log(me, "staff removed", target)
+        return self.staff_list(me)
 
     # -- level pictures (taken by the mod in the editor): small PNGs
     def image_upload(self, me: int, body):
@@ -655,7 +906,7 @@ class Community:
                 viewer = self.who(headers)
             except ApiError:
                 raise ApiError(404, "Not found")
-            if viewer != r["author"] and viewer not in self.admins:
+            if viewer != r["author"] and not self.can(viewer, "pictures"):
                 raise ApiError(404, "Not found")
         return {RAW: (bytes(r["data"]), "image/png")}
 
@@ -681,11 +932,12 @@ class Community:
 
     def me(self, me: int):
         acc = self.account(me)
-        return dict(self.profile(me), picture={"image_id": acc["pic_id"], "status": acc["pic_status"], "blocked": bool(acc["pic_blocked"])})
+        return dict(self.profile(me), picture={"image_id": acc["pic_id"], "status": acc["pic_status"], "blocked": bool(acc["pic_blocked"])},
+                    staff={"role": self.staff_role(me), "perms": self.staff_perms(me)})
 
     # -- staff
     def admin_stats(self, me: int):
-        self.admin_only(me)
+        self.staff_only(me)
         count = lambda sql: self.one(sql)["n"]
         return {"accounts": count("SELECT COUNT(*) AS n FROM accounts"),
                 "banned": count("SELECT COUNT(*) AS n FROM accounts WHERE banned=1"),
@@ -693,10 +945,12 @@ class Community:
                 "requests": count("SELECT COUNT(*) AS n FROM recruit WHERE hidden=0 AND closed=0"),
                 "works": count("SELECT COUNT(*) AS n FROM showcase WHERE hidden=0"),
                 "reports": count("SELECT COUNT(*) AS n FROM reports WHERE resolved=0"),
-                "pictures": count("SELECT COUNT(*) AS n FROM accounts WHERE pic_status='pending'")}
+                "pictures": count("SELECT COUNT(*) AS n FROM accounts WHERE pic_status='pending'"),
+                "online": sum(1 for a in list(self.presence) if self.online(a)),
+                "me": {"role": self.staff_role(me), "perms": self.staff_perms(me)}}
 
     def admin_users(self, me: int, params):
-        self.admin_only(me)
+        self.staff_only(me)
         q = (params.get("q") or "").strip()[:30]
         offset = max(0, int(params.get("offset", 0) or 0))
         sql, args = "SELECT * FROM accounts", []
@@ -706,26 +960,40 @@ class Community:
         rows = self.q(sql + " ORDER BY created DESC LIMIT 20 OFFSET ?", *args, offset)
         out = []
         for a in rows:
-            aid = a["account_id"]
-            out.append({"account_id": aid, "username": a["username"], "created": a["created"], "banned": bool(a["banned"]),
-                        "admin": aid in self.admins, "pic_status": a["pic_status"], "pic_id": a["pic_id"],
-                        "pic_blocked": bool(a["pic_blocked"]), "avatar": self.avatar_of(aid),
-                        "posts": self.one("SELECT COUNT(*) AS n FROM posts WHERE author=?", aid)["n"],
-                        "reports": self.one("SELECT COUNT(*) AS n FROM reports WHERE kind='profile' AND target=? AND resolved=0", aid)["n"]})
+            out.append(self.staff_card(a))
         return {"users": out}
 
+    def staff_card(self, a):
+        aid = a["account_id"]
+        count = lambda sql: self.one(sql, aid)["n"]
+        return {"account_id": aid, "username": a["username"], "created": a["created"], "banned": bool(a["banned"]),
+                "banned_until": a["banned_until"], "muted_until": a["muted_until"] if a["muted_until"] > now() else 0,
+                "admin": aid in self.admins, "role": self.staff_role(aid), "online": bool(self.online(aid)),
+                "pic_status": a["pic_status"], "pic_id": a["pic_id"], "pic_blocked": bool(a["pic_blocked"]), "avatar": self.avatar_of(aid),
+                "posts": count("SELECT COUNT(*) AS n FROM posts WHERE author=?"),
+                "warnings_count": count("SELECT COUNT(*) AS n FROM warnings WHERE account_id=?"),
+                "reports": count("""SELECT COUNT(*) AS n FROM reports r WHERE resolved=0 AND ?1 = CASE kind
+                    WHEN 'profile' THEN target WHEN 'post' THEN (SELECT author FROM posts WHERE id=target)
+                    WHEN 'recruit' THEN (SELECT author FROM recruit WHERE id=target)
+                    WHEN 'showcase' THEN (SELECT author FROM showcase WHERE id=target)
+                    WHEN 'image' THEN (SELECT author FROM images WHERE id=target)
+                    WHEN 'message' THEN (SELECT from_id FROM messages WHERE id=target)
+                    WHEN 'team_message' THEN (SELECT from_id FROM team_messages WHERE id=target) END""")}
+
     def admin_pictures(self, me: int):
-        self.admin_only(me)
+        self.need(me, "pictures")
         rows = self.q("SELECT account_id, username, pic_id FROM accounts WHERE pic_status='pending' AND pic_id IS NOT NULL ORDER BY pic_id LIMIT 40")
         return {"pictures": [dict(r) for r in rows]}
 
     def admin_picture(self, me: int, body):
-        self.admin_only(me)
+        self.need(me, "pictures")
         target = int(body.get("account_id"))
         action = body.get("action")
         acc = self.account(target)
         if not acc:
             raise ApiError(404, "No such account")
+        if target != me:
+            self.above(me, target)
         if action == "approve":
             if not acc["pic_id"]:
                 raise ApiError(400, "No picture")
@@ -742,11 +1010,13 @@ class Community:
             self.run("UPDATE accounts SET pic_blocked=0 WHERE account_id=?", target)
         else:
             raise ApiError(400, "Bad action")
+        self.log(me, f"picture {action}", target)
         return {"ok": True}
 
     def admin_resolve(self, me: int, body):
-        self.admin_only(me)
+        self.need(me, "reports")
         self.run("UPDATE reports SET resolved=1 WHERE id=?", int(body.get("report_id")))
+        self.log(me, "report dismissed", None, f"#{int(body.get('report_id'))}")
         return {"ok": True}
 
     def own_image(self, me: int, image_id):
@@ -878,12 +1148,14 @@ class Community:
     def inbox(self, me: int):
         rows = self.q("SELECT * FROM invites WHERE to_id=? AND dismissed=0 AND created>? ORDER BY id DESC LIMIT 10", me, now() - 15 * 60)
         invites = [dict(self.card(r["from_id"]), id=r["id"], code=r["code"], level=r["level"], created=r["created"]) for r in rows
-                   if self.are_friends(me, r["from_id"])]
+                   if self.are_friends(me, r["from_id"]) or self.teammates(me, r["from_id"])]
         unread = [dict(self.card(r["from_id"]), n=r["n"], last=r["last"]) for r in
                   self.q("""SELECT from_id, COUNT(*) AS n, MAX(id) AS last FROM messages WHERE to_id=? AND read=0 AND hidden=0
                             GROUP BY from_id""", me)]
         requests = self.one("SELECT COUNT(*) AS n FROM friend_requests WHERE to_id=?", me)["n"]
-        return {"invites": invites, "unread": unread, "friend_requests": requests}
+        return {"invites": invites, "unread": unread, "friend_requests": requests,
+                "teams": [t for t in self.teams(me)["teams"] if t["unread"]],
+                "team_invites": self.one("SELECT COUNT(*) AS n FROM team_members WHERE account_id=? AND joined=0", me)["n"]}
 
     def conversation(self, me: int, other: int, params):
         if not self.are_friends(me, other):
@@ -895,6 +1167,7 @@ class Community:
         return {"messages": [{"id": r["id"], "from": r["from_id"], "body": r["body"], "created": r["created"]} for r in reversed(rows)]}
 
     def message_send(self, me: int, other: int, body):
+        self.can_write(me)
         self.limit(me, "message")
         if not self.are_friends(me, other):
             raise ApiError(403, "Private messages are between friends")
@@ -915,13 +1188,150 @@ class Community:
             out.append(c)
         return {"conversations": out}
 
+    # -- teams: a group chat for the people who build a level together
+    def member(self, tid: int, account_id: int):
+        return self.one("SELECT * FROM team_members WHERE team_id=? AND account_id=? AND joined>0", tid, account_id)
+
+    def my_team(self, me: int, tid: int, owner: bool = False):
+        t = self.one("SELECT * FROM teams WHERE id=?", tid)
+        if not t or not self.member(tid, me):
+            raise ApiError(404, "Team not found")
+        if owner and t["owner"] != me:
+            raise ApiError(403, "Only the team's owner can do this")
+        return t
+
+    def teammates(self, x: int, y: int) -> bool:
+        return bool(self.one("""SELECT 1 FROM team_members a JOIN team_members b ON a.team_id=b.team_id
+                                WHERE a.account_id=? AND b.account_id=? AND a.joined>0 AND b.joined>0""", x, y))
+
+    def teams(self, me: int):
+        teams, invites = [], []
+        for r in self.q("""SELECT t.*, m.joined, m.invited_by, m.last_read FROM teams t JOIN team_members m ON m.team_id=t.id
+                           WHERE m.account_id=? ORDER BY t.id DESC""", me):
+            t = {"id": r["id"], "name": r["name"], "owner": r["owner"],
+                 "members": self.one("SELECT COUNT(*) AS n FROM team_members WHERE team_id=? AND joined>0", r["id"])["n"]}
+            if not r["joined"]:
+                invites.append(dict(t, by=self.name_of(r["invited_by"])))
+                continue
+            last = self.one("SELECT id, from_id, body, created FROM team_messages WHERE team_id=? AND hidden=0 ORDER BY id DESC LIMIT 1", r["id"])
+            t["last"] = f"{self.name_of(last['from_id'])}: {last['body'][:60]}" if last else ""
+            t["last_id"], t["last_at"] = (last["id"], last["created"]) if last else (0, r["created"])
+            t["unread"] = self.one("SELECT COUNT(*) AS n FROM team_messages WHERE team_id=? AND hidden=0 AND id>? AND from_id!=?",
+                                   r["id"], r["last_read"], me)["n"]
+            teams.append(t)
+        teams.sort(key=lambda t: -t["last_at"])
+        return {"teams": teams, "invites": invites}
+
+    def team_create(self, me: int, body):
+        self.can_write(me)
+        self.limit(me, "team")
+        name = clean_text(body.get("name"), "team_name")
+        self.check_words(name)
+        if self.one("SELECT COUNT(*) AS n FROM team_members WHERE account_id=? AND joined>0", me)["n"] >= TEAMS_PER_ACCOUNT:
+            raise ApiError(400, f"You can be in {TEAMS_PER_ACCOUNT} teams at most")
+        tid = self.run("INSERT INTO teams(name, owner, created) VALUES (?,?,?)", name, me, now())
+        self.run("INSERT INTO team_members(team_id, account_id, role, joined) VALUES (?,?,'',?)", tid, me, now())
+        return self.team(me, tid)
+
+    def team(self, me: int, tid: int):
+        t = self.my_team(me, tid)
+        members = []
+        for m in self.q("SELECT * FROM team_members WHERE team_id=? ORDER BY joined=0, joined, account_id", tid):
+            on = self.online(m["account_id"]) if m["joined"] else None
+            members.append(dict(self.card(m["account_id"]), role=m["role"], owner=m["account_id"] == t["owner"], pending=not m["joined"],
+                                status=on["status"] if on else "offline"))
+        return {"id": tid, "name": t["name"], "owner": t["owner"], "members": members}
+
+    def team_edit(self, me: int, tid: int, body):
+        self.my_team(me, tid, owner=True)
+        self.can_write(me)
+        if "name" in body:
+            name = clean_text(body.get("name"), "team_name")
+            self.check_words(name)
+            self.run("UPDATE teams SET name=? WHERE id=?", name, tid)
+        if "account_id" in body:
+            role = clean_text(body.get("role", ""), "team_role", required=False)
+            self.check_words(role)
+            self.run("UPDATE team_members SET role=? WHERE team_id=? AND account_id=?", role, tid, int(body["account_id"]))
+        return self.team(me, tid)
+
+    def team_invite(self, me: int, tid: int, body):
+        t = self.my_team(me, tid, owner=True)
+        self.can_write(me)
+        self.limit(me, "team_invite")
+        to = int(body.get("account_id"))
+        applied = self.one("SELECT 1 FROM applications a JOIN recruit r ON r.id=a.recruit_id WHERE r.author=? AND a.account_id=?", me, to)
+        if to == me or not (self.are_friends(me, to) or applied):
+            raise ApiError(403, "You can add friends, or players who applied to your requests")
+        if self.one("SELECT 1 FROM team_members WHERE team_id=? AND account_id=?", tid, to):
+            raise ApiError(409, "Already in the team or invited")
+        if self.one("SELECT COUNT(*) AS n FROM team_members WHERE team_id=?", tid)["n"] >= TEAM_MAX:
+            raise ApiError(400, f"A team has {TEAM_MAX} members at most")
+        role = clean_text(body.get("role", ""), "team_role", required=False)
+        self.check_words(role)
+        self.run("INSERT INTO team_members(team_id, account_id, role, invited_by) VALUES (?,?,?,?)", tid, to, role, me)
+        self.notify(to, "team", f"{self.name_of(me)} invites you to the team {t['name']}", tid)
+        return self.team(me, tid)
+
+    def team_join(self, me: int, tid: int):
+        if not self.one("SELECT 1 FROM team_members WHERE team_id=? AND account_id=? AND joined=0", tid, me):
+            raise ApiError(404, "This invite isn't there anymore")
+        if self.one("SELECT COUNT(*) AS n FROM team_members WHERE account_id=? AND joined>0", me)["n"] >= TEAMS_PER_ACCOUNT:
+            raise ApiError(400, f"You can be in {TEAMS_PER_ACCOUNT} teams at most")
+        self.run("UPDATE team_members SET joined=? WHERE team_id=? AND account_id=?", now(), tid, me)
+        return self.team(me, tid)
+
+    def team_leave(self, me: int, tid: int, target: int):
+        """Leave, decline an invite, or (owner) remove someone. The oldest member takes over from an owner who leaves."""
+        if target != me:
+            self.my_team(me, tid, owner=True)
+        self.run("DELETE FROM team_members WHERE team_id=? AND account_id=?", tid, target)
+        t = self.one("SELECT owner FROM teams WHERE id=?", tid)
+        if t and t["owner"] == target:
+            heir = self.one("SELECT account_id FROM team_members WHERE team_id=? AND joined>0 ORDER BY joined, account_id LIMIT 1", tid)
+            if heir:
+                self.run("UPDATE teams SET owner=? WHERE id=?", heir["account_id"], tid)
+            else:
+                for sql in ("DELETE FROM team_members WHERE team_id=?", "DELETE FROM team_messages WHERE team_id=?", "DELETE FROM teams WHERE id=?"):
+                    self.run(sql, tid)
+        return {"ok": True}
+
+    def team_messages(self, me: int, tid: int, params):
+        self.my_team(me, tid)
+        after = int(params.get("after", 0) or 0)
+        rows = self.q("SELECT * FROM team_messages WHERE team_id=? AND hidden=0 AND id>? ORDER BY id DESC LIMIT 60", tid, after)
+        if rows:
+            self.run("UPDATE team_members SET last_read=MAX(last_read, ?) WHERE team_id=? AND account_id=?", rows[0]["id"], tid, me)
+        return {"messages": [{"id": r["id"], "from": r["from_id"], "name": self.name_of(r["from_id"]), "avatar": self.avatar_of(r["from_id"]),
+                              "body": r["body"], "created": r["created"]} for r in reversed(rows)]}
+
+    def team_send(self, me: int, tid: int, body):
+        self.my_team(me, tid)
+        self.can_write(me)
+        self.limit(me, "team_message")
+        text = clean_text(body.get("body"), "dm")
+        self.check_words(text)
+        return {"id": self.run("INSERT INTO team_messages(team_id, from_id, body, created) VALUES (?,?,?,?)", tid, me, text, now()), "created": now()}
+
+    def team_room(self, me: int, tid: int, body):
+        """Invite the whole team to the room I'm in (no code to pass around)."""
+        self.my_team(me, tid)
+        self.limit(me, "invite")
+        code = clean_text(body.get("code"), "code")
+        level = clean_text(body.get("level", ""), "level_name", required=False)
+        others = self.q("SELECT account_id FROM team_members WHERE team_id=? AND joined>0 AND account_id!=?", tid, me)
+        for o in others:
+            self.run("UPDATE invites SET dismissed=1 WHERE from_id=? AND to_id=?", me, o["account_id"])
+            self.run("INSERT INTO invites(from_id, to_id, code, level, created) VALUES (?,?,?,?,?)", me, o["account_id"], code, level, now())
+        return {"invited": len(others)}
+
     # -- system notices (e.g. "server restart in 10 minutes"): shown to everyone running the mod
     def notice(self):
         r = self.one("SELECT id, text, created, expires FROM notices WHERE expires>? ORDER BY id DESC LIMIT 1", now())
         return {"notice": dict(r) if r else None}
 
     def notice_set(self, me: int, body):
-        self.admin_only(me)
+        self.need(me, "notice")
         text = clean_text(body.get("text"), "notice")
         try:
             minutes = int(body.get("minutes", 30))
@@ -929,10 +1339,11 @@ class Community:
             raise ApiError(400, "Bad duration")
         minutes = max(1, min(minutes, 7 * 24 * 60))
         nid = self.run("INSERT INTO notices(text, created, expires) VALUES (?,?,?)", text, now(), now() + minutes * 60)
+        self.log(me, "notice", None, text)
         return {"id": nid}
 
     def notice_clear(self, me: int):
-        self.admin_only(me)
+        self.need(me, "notice")
         self.run("UPDATE notices SET expires=? WHERE expires>?", now(), now())
         return {"ok": True}
 
@@ -945,7 +1356,7 @@ class Community:
             ("POST", r"/v1/me/picture", lambda m, b, p, h: self.picture_upload(need(h), b)),
             ("PUT", r"/v1/me", lambda m, b, p, h: self.update_profile(need(h), b)),
             ("POST", r"/v1/me/activity", lambda m, b, p, h: self.activity(need(h), b)),
-            ("GET", r"/v1/profile/(\d+)", lambda m, b, p, h: self.profile(int(m[1]))),
+            ("GET", r"/v1/profile/(\d+)", lambda m, b, p, h: self.profile_for(int(m[1]), h)),
             ("GET", r"/v1/recruit", lambda m, b, p, h: self.recruit_list(p)),
             ("POST", r"/v1/recruit", lambda m, b, p, h: self.recruit_create(need(h), b)),
             ("POST", r"/v1/recruit/(\d+)/apply", lambda m, b, p, h: self.recruit_apply(need(h), int(m[1]), b)),
@@ -987,6 +1398,23 @@ class Community:
             ("GET", r"/v1/messages", lambda m, b, p, h: self.conversations(need(h))),
             ("GET", r"/v1/messages/(\d+)", lambda m, b, p, h: self.conversation(need(h), int(m[1]), p)),
             ("POST", r"/v1/messages/(\d+)", lambda m, b, p, h: self.message_send(need(h), int(m[1]), b)),
+            ("GET", r"/v1/admin/user/(\d+)", lambda m, b, p, h: self.admin_user(need(h), int(m[1]))),
+            ("POST", r"/v1/admin/user/(\d+)", lambda m, b, p, h: self.admin_user_action(need(h), int(m[1]), b)),
+            ("GET", r"/v1/admin/content", lambda m, b, p, h: self.admin_content(need(h), p)),
+            ("GET", r"/v1/admin/log", lambda m, b, p, h: self.admin_log(need(h))),
+            ("GET", r"/v1/admin/staff", lambda m, b, p, h: self.staff_list(need(h))),
+            ("POST", r"/v1/admin/staff", lambda m, b, p, h: self.staff_set(need(h), b)),
+            ("DELETE", r"/v1/admin/staff/(\d+)", lambda m, b, p, h: self.staff_remove(need(h), int(m[1]))),
+            ("GET", r"/v1/teams", lambda m, b, p, h: self.teams(need(h))),
+            ("POST", r"/v1/teams", lambda m, b, p, h: self.team_create(need(h), b)),
+            ("GET", r"/v1/teams/(\d+)", lambda m, b, p, h: self.team(need(h), int(m[1]))),
+            ("PUT", r"/v1/teams/(\d+)", lambda m, b, p, h: self.team_edit(need(h), int(m[1]), b)),
+            ("POST", r"/v1/teams/(\d+)/invite", lambda m, b, p, h: self.team_invite(need(h), int(m[1]), b)),
+            ("POST", r"/v1/teams/(\d+)/join", lambda m, b, p, h: self.team_join(need(h), int(m[1]))),
+            ("DELETE", r"/v1/teams/(\d+)/members/(\d+)", lambda m, b, p, h: self.team_leave(need(h), int(m[1]), int(m[2]))),
+            ("GET", r"/v1/teams/(\d+)/messages", lambda m, b, p, h: self.team_messages(need(h), int(m[1]), p)),
+            ("POST", r"/v1/teams/(\d+)/messages", lambda m, b, p, h: self.team_send(need(h), int(m[1]), b)),
+            ("POST", r"/v1/teams/(\d+)/room", lambda m, b, p, h: self.team_room(need(h), int(m[1]), b)),
             ("GET", r"/v1/notice", lambda m, b, p, h: self.notice()),
             ("POST", r"/v1/admin/notice", lambda m, b, p, h: self.notice_set(need(h), b)),
             ("DELETE", r"/v1/admin/notice", lambda m, b, p, h: self.notice_clear(need(h))),

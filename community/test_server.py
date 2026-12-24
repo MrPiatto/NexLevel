@@ -209,7 +209,7 @@ class CommunityTest(unittest.TestCase):
         status, _ = self.a.call("POST", "/v1/me/activity", {"kind": "nope"})
         self.assertEqual(status, 400)
         _, me = self.a.call("GET", "/v1/me")
-        self.assertEqual(me["stats"], {"rooms_hosted": 1, "objects_placed": 5000, "collabs": 1})
+        self.assertEqual(me["stats"], {"rooms_hosted": 1, "objects_placed": 5000, "collabs": 1, "likes": 0})
 
     def test_dev_badge(self):
         _, me = self.dev.call("GET", "/v1/me")
@@ -313,6 +313,95 @@ class CommunityTest(unittest.TestCase):
         self.dev.call("POST", "/v1/admin/hide", {"kind": "post", "target": p["id"]})
         self.assertEqual(self.a.call("GET", "/v1/forum")[1]["posts"], [])
         self.assertEqual(self.dev.call("GET", "/v1/admin/reports")[1]["reports"], [])
+
+    def test_staff_roles(self):
+        add = lambda who, **b: who.call("POST", "/v1/admin/staff", b)
+        self.assertEqual(add(self.a, account_id=3, role="admin")[0], 403)
+        self.assertEqual(add(self.dev, username="nobody")[0], 404)
+        self.assertEqual(add(self.dev, account_id=1)[0], 400)
+        self.assertEqual(add(self.dev, username="ktusy", role="moderator")[0], 200)
+        self.assertEqual(self.a.call("GET", "/v1/me")[1]["staff"]["role"], "moderator")
+        self.assertEqual(self.a.call("GET", "/v1/profile/2")[1]["badges"], ["staff"])
+        # permissions: a moderator mutes but doesn't ban, and never adds staff
+        self.assertEqual(self.a.call("POST", "/v1/admin/user/3", {"action": "mute", "hours": 24})[0], 200)
+        status, d = self.b.call("POST", "/v1/forum", {"category": "help", "title": "x", "body": "y"})
+        self.assertEqual(status, 403)
+        self.assertIn("muted", d["error"])
+        self.assertEqual(self.b.call("PUT", "/v1/me", {"frame": "neon"})[0], 200)  # the rest still works
+        self.a.call("POST", "/v1/admin/user/3", {"action": "unmute"})
+        _, p = self.b.call("POST", "/v1/forum", {"category": "help", "title": "x", "body": "y"})
+        self.assertIn("id", p)
+        self.assertEqual(self.a.call("POST", "/v1/admin/ban", {"account_id": 3})[0], 403)
+        self.assertEqual(add(self.a, account_id=3)[0], 403)
+        # nobody touches the owner or an equal
+        self.assertEqual(self.a.call("POST", "/v1/admin/user/1", {"action": "mute"})[0], 400)
+        add(self.dev, account_id=3, role="moderator")
+        self.assertEqual(self.a.call("POST", "/v1/admin/user/3", {"action": "warn", "reason": "x"})[0], 403)
+        self.assertEqual(self.a.call("POST", "/v1/admin/hide", {"kind": "post", "target": p["id"]})[0], 403)
+        self.dev.call("DELETE", "/v1/admin/staff/3")
+        self.assertEqual(self.b.call("GET", "/v1/admin/users")[0], 403)
+        _, u = self.a.call("POST", "/v1/admin/user/3", {"action": "warn", "reason": "no links"})
+        self.assertEqual(u["warnings"][0]["reason"], "no links")
+        self.assertTrue(any("no links" in n["text"] for n in self.b.call("GET", "/v1/notifications")[1]["notifications"]))
+        # custom permissions, content tab, log
+        add(self.dev, account_id=2, role="moderator", perms=["ban", "hide", "log"])
+        self.assertEqual(self.a.call("GET", "/v1/admin/reports")[0], 403)
+        self.a.call("POST", "/v1/admin/hide", {"kind": "post", "target": p["id"]})
+        self.assertTrue(self.a.call("GET", "/v1/admin/content?kind=post")[1]["content"][0]["hidden"])
+        self.a.call("POST", "/v1/admin/hide", {"kind": "post", "target": p["id"], "hidden": False})
+        self.assertEqual(len(self.b.call("GET", "/v1/forum")[1]["posts"]), 1)
+        self.assertEqual(self.a.call("GET", "/v1/admin/log")[1]["log"][0]["action"], "show")
+
+    def test_temporary_ban(self):
+        self.b.call("POST", "/v1/forum", {"category": "help", "title": "hi", "body": "x"})
+        self.dev.call("POST", "/v1/admin/ban", {"account_id": 3, "hours": 24})
+        self.assertEqual(self.b.call("GET", "/v1/me")[0], 401)
+        self.assertEqual(len(self.a.call("GET", "/v1/forum")[1]["posts"]), 1)
+        self.svc.run("UPDATE accounts SET banned_until=? WHERE account_id=3", int(time.time()) - 5)
+        self.b.login(3, "spotyguys")  # over by itself
+        self.dev.call("POST", "/v1/admin/ban", {"account_id": 3})
+        self.assertEqual(self.a.call("GET", "/v1/forum")[1]["posts"], [])
+        self.dev.call("POST", "/v1/admin/ban", {"account_id": 3, "banned": False})
+        self.assertEqual(len(self.a.call("GET", "/v1/forum")[1]["posts"]), 1)
+
+    def test_teams(self):
+        _, t = self.a.call("POST", "/v1/teams", {"name": "Wave Chambers"})
+        url = f"/v1/teams/{t['id']}"
+        self.assertEqual(self.a.call("POST", url + "/invite", {"account_id": 3})[0], 403)  # not friends
+        self.a.call("POST", "/v1/friends/3")
+        self.b.call("POST", "/v1/friends/2")
+        self.assertEqual(self.a.call("POST", url + "/invite", {"account_id": 3, "role": "Deco"})[0], 200)
+        self.assertEqual(self.b.call("GET", url + "/messages")[0], 404)  # not until they accept
+        self.assertEqual(self.b.call("GET", "/v1/teams")[1]["invites"][0]["by"], "Ktusy")
+        self.assertEqual(self.b.call("POST", url + "/join")[0], 200)
+        _, msg = self.a.call("POST", url + "/messages", {"body": "hello team"})
+        self.assertEqual(self.b.call("GET", "/v1/inbox")[1]["teams"][0]["unread"], 1)
+        self.assertEqual(self.b.call("GET", url + "/messages")[1]["messages"][0]["name"], "Ktusy")
+        self.assertEqual(self.b.call("GET", "/v1/inbox")[1]["teams"], [])
+        self.assertEqual(self.dev.call("GET", url + "/messages")[0], 404)  # even the owner of the server isn't in the chat
+        self.assertEqual(self.a.call("POST", url + "/messages", {"body": "badword"})[0], 400)
+        self.assertEqual(self.dev.call("POST", "/v1/report", {"kind": "team_message", "target": msg["id"]})[0], 404)
+        self.assertEqual(self.b.call("POST", "/v1/report", {"kind": "team_message", "target": msg["id"]})[0], 200)
+        r = self.dev.call("GET", "/v1/admin/reports")[1]["reports"][0]
+        self.assertEqual((r["about_name"], "hello team" in r["reason"]), ("Ktusy", True))
+        self.assertEqual(self.dev.call("GET", "/v1/admin/user/2")[1]["reports"], 1)
+        # the whole team gets the room, also when no longer friends
+        self.a.call("DELETE", "/v1/friends/3")
+        self.assertEqual(self.a.call("POST", url + "/room", {"code": "ABC123", "level": "X"})[1]["invited"], 1)
+        self.assertEqual(self.b.call("GET", "/v1/inbox")[1]["invites"][0]["code"], "ABC123")
+        self.assertEqual(self.b.call("DELETE", url + "/members/2")[0], 403)
+        self.a.call("DELETE", url + "/members/2")  # the owner leaves: the other one takes over
+        self.assertEqual(self.b.call("GET", url)[1]["owner"], 3)
+        self.b.call("DELETE", url + "/members/3")
+        self.assertIsNone(self.svc.one("SELECT 1 FROM teams"))
+
+    def test_profile_for_viewer(self):
+        self.a.call("POST", "/v1/me/presence", {"status": "editor", "level": "Moonlit"})
+        self.assertNotIn("status", self.b.call("GET", "/v1/profile/2")[1])  # friends only
+        self.a.call("POST", "/v1/friends/3")
+        self.b.call("POST", "/v1/friends/2")
+        _, p = self.b.call("GET", "/v1/profile/2")
+        self.assertEqual((p["friend"], p["status"], p["stats"]["likes"]), (True, "editor", 0))
 
     def test_ban(self):
         self.b.call("POST", "/v1/forum", {"category": "help", "title": "hi", "body": "x"})

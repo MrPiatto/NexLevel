@@ -20,10 +20,14 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <functional>
 #include <map>
 #include <optional>
@@ -187,7 +191,12 @@ std::pair<ccColor3B, ccColor3B> thumbColors(const std::string& name) {
 }
 // Level pictures from the server, kept for the session (downloaded once each).
 std::map<std::int64_t, Ref<CCTexture2D>> g_pictures;
-std::set<std::int64_t> g_picturesAsked;
+std::set<std::int64_t> g_picturesAsked;  // being downloaded now
+struct PictureRetry {
+    int tries = 0;
+    std::chrono::steady_clock::time_point next;
+};
+std::map<std::int64_t, PictureRetry> g_pictureRetries;  // failed: asked again a bit later (2, 4, 8... s)
 std::deque<arc::TaskHandle<void>> g_pictureTasks;
 std::map<std::int64_t, std::vector<std::uint8_t>> g_pictureBytes;
 std::map<std::int64_t, Ref<CCTexture2D>> g_roundPictures;
@@ -268,7 +277,21 @@ CCTexture2D* roundPicture(std::int64_t id) {
 CCTexture2D* picture(std::int64_t id) {
     if (id <= 0 || std::string(community::kServerUrl).empty()) return nullptr;
     if (auto it = g_pictures.find(id); it != g_pictures.end()) return it->second;
+    if (auto it = g_pictureRetries.find(id); it != g_pictureRetries.end() && std::chrono::steady_clock::now() < it->second.next) return nullptr;
     if (!g_picturesAsked.insert(id).second) return nullptr;
+    // kept on disk for a day (a picture never changes: a new one has a new ID)
+    const std::filesystem::path file = compat::stdPath(Mod::get()->getSaveDir()) / "pictures" / (std::to_string(id) + ".png");
+    std::error_code ec;
+    if (const auto written = std::filesystem::last_write_time(file, ec); !ec && std::filesystem::file_time_type::clock::now() - written < std::chrono::hours(24)) {
+        std::ifstream in(file, std::ios::binary);
+        std::vector<std::uint8_t> bytes{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+        if (auto* tex = makeTexture(bytes, false)) {
+            g_picturesAsked.erase(id);
+            g_pictureBytes[id] = std::move(bytes);
+            g_pictures[id] = tex;
+            return tex;
+        }
+    }
     g_pictureTasks.push_back(geode::async::spawn(
         [&] {
             auto req = web::WebRequest();
@@ -276,14 +299,27 @@ CCTexture2D* picture(std::int64_t id) {
             if (auto auth = community::authorization(); !auth.empty()) req.header("Authorization", auth);  // own picture before approval
             return req.get(std::string(community::kServerUrl) + "/v1/image/" + std::to_string(id));
         }(),
-        [id](web::WebResponse res) {
-            if (!res.ok()) return;
+        [id, file](web::WebResponse res) {
+            if (!res.ok()) {  // no connection, or your own waiting picture asked before the login was done
+                queueInMainThread([id] {
+                    g_picturesAsked.erase(id);
+                    auto& r = g_pictureRetries[id];
+                    r.next = std::chrono::steady_clock::now() + std::chrono::seconds(2 << std::min(r.tries++, 6));
+                });
+                return;
+            }
             std::vector<std::uint8_t> data(res.data().begin(), res.data().end());
-            queueInMainThread([id, data = std::move(data)]() mutable {
+            queueInMainThread([id, file, data = std::move(data)]() mutable {
+                g_picturesAsked.erase(id);
+                auto& r = g_pictureRetries[id];
+                r.next = std::chrono::steady_clock::now() + std::chrono::seconds(2 << std::min(r.tries++, 6));  // if it can't be read
                 if (auto* tex = makeTexture(data, false)) {
+                    g_pictureRetries.erase(id);
+                    std::error_code err;
+                    std::filesystem::create_directories(file.parent_path(), err);
+                    std::ofstream(file, std::ios::binary).write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
                     g_pictureBytes[id] = std::move(data);
-                    g_pictures[id] = tex;
-                    community::bump();  // redraw with the picture
+                    g_pictures[id] = tex;  // the LivePicture nodes on screen show it by themselves
                 }
             });
         }));
@@ -356,10 +392,44 @@ CCTexture2D* boxPicture(std::int64_t id, CCSize size, float cornerRadius) {
     return tex;
 }
 
+// Shows a stand-in (letter, colours) and swaps to the picture as soon as it's here, wherever it is:
+// lists, popups, the staff panel, GD's own pages. Nothing else has to be redrawn.
+class LivePicture : public CCNode {
+public:
+    static LivePicture* create(CCSize size, CCNode* standIn, std::function<CCNode*()> picture) {
+        auto* ret = new LivePicture();
+        ret->init();
+        ret->autorelease();
+        ret->setContentSize(size);
+        ret->setAnchorPoint({.5f, .5f});
+        ret->m_picture = std::move(picture);
+        ret->show(standIn);
+        ret->schedule(schedule_selector(LivePicture::check), .15f);
+        return ret;
+    }
+
+private:
+    std::function<CCNode*()> m_picture;
+    void show(CCNode* n) {
+        removeAllChildren();
+        n->setAnchorPoint({.5f, .5f});
+        n->setPosition({getContentSize().width / 2.f, getContentSize().height / 2.f});
+        addChild(n);
+    }
+    void check(float) {
+        if (auto* n = m_picture()) {
+            unschedule(schedule_selector(LivePicture::check));
+            show(n);
+        }
+    }
+};
+
 // Picture of a level: the real one when there is one (taken in its editor), otherwise colours.
 CCNode* thumbnail(const std::string& name, CCSize size, std::int64_t pictureId = 0) {
     if (pictureId > 0) {
-        if (auto* tex = boxPicture(pictureId, size, 6.f)) {
+        auto real = [pictureId, size]() -> CCNode* {
+            auto* tex = boxPicture(pictureId, size, 6.f);
+            if (!tex) return nullptr;
             auto* node = CCNode::create();
             node->setContentSize(size);
             node->setAnchorPoint({.5f, .5f});
@@ -372,7 +442,9 @@ CCNode* thumbnail(const std::string& name, CCSize size, std::int64_t pictureId =
             sprite->setPosition({size.width / 2.f, size.height / 2.f});
             node->addChild(sprite);
             return node;
-        }
+        };
+        if (auto* node = real()) return node;
+        return LivePicture::create(size, thumbnail(name, size), real);
     }
     auto [a, b] = thumbColors(name);
     auto* node = kit::gradientPill(size, 6.f, a, b, 235);
@@ -460,7 +532,10 @@ CCNode* playerAvatar(const std::string& name, matjson::Value const& avatar, floa
     const std::string type = avatar["type"].asString().unwrapOr("");
     if (type == "image") {
         // uploaded picture (approved by the staff, or your own while it waits): round, letter until it loads
-        if (auto* tex = roundPicture(avatar["image_id"].asInt().unwrapOr(0))) {
+        const auto id = avatar["image_id"].asInt().unwrapOr(0);
+        auto real = [id, radius, color]() -> CCNode* {
+            auto* tex = roundPicture(id);
+            if (!tex) return nullptr;
             auto* node = CCNode::create();
             node->setContentSize({radius * 2.f, radius * 2.f});
             node->setAnchorPoint({.5f, .5f});
@@ -473,8 +548,11 @@ CCNode* playerAvatar(const std::string& name, matjson::Value const& avatar, floa
             sprite->setPosition({radius, radius});
             node->addChild(sprite);
             return node;
-        }
-        return kit::avatar(name, color, radius);
+        };
+        if (auto* node = real()) return node;
+        auto* letter = kit::avatar(name, color, radius);
+        if (id <= 0) return letter;
+        return LivePicture::create({radius * 2.f, radius * 2.f}, letter, real);
     }
     if (type != "icon") return kit::avatar(name, color, radius);
 
@@ -3433,21 +3511,16 @@ void logTree(CCNode* node, int depth) {
     }
 }
 
-void placeOnProfile(Ref<ProfilePage> page, int account, int attempt) {
+void placeOnProfile(Ref<ProfilePage> page, int account) {
     if (!page->getParent()) return;
     auto it = g_gdProfiles.find(account);
     if (it == g_gdProfiles.end() || it->second.isNull()) return;
     auto const& p = it->second;
     const auto avatar = p["avatar"];
-    const bool picture = avatar["type"].asString().unwrapOr("") == "image";
-    if (picture && !roundPicture(avatar["image_id"].asInt().unwrapOr(0)) && attempt < 30) {  // still downloading
-        geode::queueInMainThread([page, account, attempt] { placeOnProfile(page, account, attempt + 1); });
-        return;
-    }
     auto* layer = page->m_mainLayer;
     if (!layer || layer->getChildByIDRecursive("nexlevel-profile-picture"_spr)) return;
     auto* target = findPictureNode(layer);
-    if (attempt == 0) logTree(layer, 0);  // in the log, to place it better if needed
+    logTree(layer, 0);  // in the log, to place it better if needed
     CCNode* pic = nullptr;
     if (target && target->getParent()) {
         const CCSize ts = target->getScaledContentSize();
@@ -3467,16 +3540,12 @@ void placeOnProfile(Ref<ProfilePage> page, int account, int attempt) {
     pic->setPosition({win.width / 2.f - 150.f, win.height / 2.f + 122.f});
 }
 // Main menu: GD's round profile button (under your name) shows your NexLevel picture and frame.
-void placeOnMenuButton(Ref<MenuLayer> menu, int account, int attempt) {
+void placeOnMenuButton(Ref<MenuLayer> menu, int account) {
     if (!menu->getParent()) return;
     auto it = g_gdProfiles.find(account);
     if (it == g_gdProfiles.end() || it->second.isNull()) return;
     auto const& p = it->second;
     const auto avatar = p["avatar"];
-    if (avatar["type"].asString().unwrapOr("") == "image" && !roundPicture(avatar["image_id"].asInt().unwrapOr(0)) && attempt < 300) {
-        geode::queueInMainThread([menu, account, attempt] { placeOnMenuButton(menu, account, attempt + 1); });
-        return;
-    }
     auto* btn = typeinfo_cast<CCMenuItemSpriteExtra*>(menu->getChildByIDRecursive("profile-button"));
     if (!btn) return;
     auto* sprite = typeinfo_cast<CCSprite*>(btn->getNormalImage());
@@ -3501,7 +3570,7 @@ void decorateMenuProfileButton(MenuLayer* menu) {
     community::get("/v1/profile/" + std::to_string(account), [ref, account](int status, matjson::Value const& body) {
         if (status == 200) g_gdProfiles[account] = body;
         else if (status == 404) g_gdProfiles[account] = matjson::Value();
-        placeOnMenuButton(ref, account, 0);
+        placeOnMenuButton(ref, account);
     });
 }
 
@@ -3509,14 +3578,14 @@ void decorateGdProfile(ProfilePage* page, int account) {
     if (account <= 0 || std::string(community::kServerUrl).empty()) return;
     Ref<ProfilePage> ref = page;
     if (g_gdProfiles.contains(account)) {
-        geode::queueInMainThread([ref, account] { placeOnProfile(ref, account, 0); });
+        geode::queueInMainThread([ref, account] { placeOnProfile(ref, account); });
         return;
     }
     if (!g_gdProfilesAsked.insert(account).second) return;
     community::get("/v1/profile/" + std::to_string(account), [ref, account](int status, matjson::Value const& body) {
         g_gdProfiles[account] = status == 200 ? body : matjson::Value();
         g_gdProfilesAsked.erase(account);
-        placeOnProfile(ref, account, 0);
+        placeOnProfile(ref, account);
     });
 }
 
