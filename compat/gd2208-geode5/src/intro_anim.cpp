@@ -13,8 +13,8 @@ namespace nexlevel::mod {
 namespace {
 
 constexpr float kW = 460.f, kH = 290.f;
-// Seconds: the old menu alone, the shake, the beam, the greeting, the end.
-constexpr float kShakeAt = 1.3f, kBeamAt = 2.2f, kBeamFor = .75f, kTextAt = 3.05f, kEnd = 5.6f;
+// Seconds: the beam (before it, the old menu alone), the greeting, the end.
+constexpr float kBeamAt = 1.2f, kBeamFor = .75f, kTextAt = 2.05f, kEnd = 4.6f;
 
 float ease(float t) {
     t = std::clamp(t, 0.f, 1.f);
@@ -112,18 +112,10 @@ private:
     void update(float dt) override {
         m_time += std::min(dt, .05f);
         const float t = m_time;
-        // The old menu: a small pop in, then a shake that grows.
+        // The old menu: a small pop in, then it stays still.
         if (t < .25f) m_stage->setScale(m_scale * (.92f + .08f * ease(t / .25f)));
         else m_stage->setScale(m_scale);
-        const CCPoint home = m_panel->getPosition();
-        if (t > kShakeAt && t < kBeamAt + .15f) {
-            const float power = 3.2f * ease((t - kShakeAt) / (kBeamAt - kShakeAt)) * m_scale;
-            m_stage->setPosition({home.x + std::sin(t * 71.f) * power, home.y + std::sin(t * 53.f + 1.f) * power * .6f});
-            m_old->setRotation(std::sin(t * 47.f) * .5f * power / 3.2f);
-        } else {
-            m_stage->setPosition(home);
-            m_old->setRotation(0.f);
-        }
+        m_stage->setPosition(m_panel->getPosition());
         if (t >= kBeamAt) {
             m_panel->setVisible(true);
             const float gone = ease((t - kBeamAt) / kBeamFor);

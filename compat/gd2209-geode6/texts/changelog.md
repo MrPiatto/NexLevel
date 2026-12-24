@@ -20,6 +20,7 @@
 - **Players tab:** everyone's profile picture, and their NexLevel profile with a tap.
 - **Showcase:** a Play button opens the level's page, and likes are real buttons.
 - **Profile pages:** tap a name or a picture to see someone's stats, skills and work.
+- **Security:** staff powers need a recent account check, pictures are checked and cleaned by the server, and limits against floods.
 - **Profile pictures everywhere:** in the room's chat, history and notifications, on the cursors in the editor, in the list of rooms, join requests, bans and Recruit applicants. The creators' pictures load again if the connection fails. A new picture shows up by itself, and you see your own while the staff checks it.
 - **Chats:** one page with all your chats, private and team, the newest first. Scroll up in a chat to read older messages, see if yours were seen, and delete one as long as nobody has seen it.
 - **Dates and pictures in private chats**, and pictures in the forum. The staff checks every picture before others see it.

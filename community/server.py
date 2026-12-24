@@ -25,12 +25,16 @@ import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
+import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 DAY = 86400
 RAW = "__raw__"  # handler result key: (bytes, content type) sent as is
 MAX_IMAGE = 400 * 1024
 SESSION_TTL = 30 * DAY
+STAFF_SESSION = 12 * 3600  # staff powers need an account check (Argon) this recent: the mod does it by itself
+REQUESTS = (900, 60)  # per account (or address, when not logged in): far above what the mod sends
+AUTH_PER_ADDRESS = (60, 600)
 RECRUIT_TTL = 14 * DAY
 ROLES = ("decorator", "layout", "playtester", "verifier")
 LOOKING_FOR = ("building", "deco", "layout", "playtesting", "verifying", "nothing")
@@ -177,6 +181,46 @@ def clean_text(value, field: str, required: bool = True) -> str:
     return value
 
 
+def clean_png(value, max_w: int, max_h: int, max_bytes: int) -> bytes:
+    """A real PNG, rebuilt with only its picture data: nothing hidden in it reaches the other players' games."""
+    try:
+        data = base64.b64decode(value or "", validate=True)
+    except (ValueError, TypeError):
+        raise ApiError(400, "Bad picture")
+    if len(data) > max_bytes or data[:8] != b"\x89PNG\r\n\x1a\n":
+        raise ApiError(400, "Bad picture")
+    chunks, pos = [], 8
+    while pos + 12 <= len(data) and (not chunks or chunks[-1][0] != b"IEND"):
+        size, kind = struct.unpack(">I4s", data[pos:pos + 8])
+        body = data[pos + 8:pos + 8 + size]
+        if len(body) != size or data[pos + 8 + size:pos + 12 + size] != struct.pack(">I", zlib.crc32(kind + body)):
+            raise ApiError(400, "Bad picture")
+        if kind in (b"IHDR", b"PLTE", b"tRNS", b"IDAT", b"IEND"):
+            chunks.append((kind, body))
+        elif not kind[0] & 32:
+            raise ApiError(400, "Bad picture")
+        pos += 12 + size
+    kinds = [k for k, _ in chunks]
+    if not kinds or kinds[0] != b"IHDR" or kinds[-1] != b"IEND" or kinds.count(b"IHDR") != 1 or len(chunks[0][1]) != 13:
+        raise ApiError(400, "Bad picture")
+    width, height, depth, color, _, _, interlace = struct.unpack(">IIBBBBB", chunks[0][1])
+    if not (16 <= width <= max_w and 16 <= height <= max_h):
+        raise ApiError(400, "Picture too big")
+    channels = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}.get(color)
+    if depth != 8 or not channels or interlace:
+        raise ApiError(400, "Bad picture")
+    if color in (2, 6):  # these don't use a palette (the game writes one with random bytes)
+        chunks = [c for c in chunks if c[0] != b"PLTE"]
+    full = (width * channels + 1) * height
+    try:
+        pixels = zlib.decompressobj().decompress(b"".join(b for k, b in chunks if k == b"IDAT"), full + 1)
+    except zlib.error:
+        raise ApiError(400, "Bad picture")
+    if len(pixels) != full:
+        raise ApiError(400, "Bad picture")
+    return data[:8] + b"".join(struct.pack(">I", len(b)) + k + b + struct.pack(">I", zlib.crc32(k + b)) for k, b in chunks)
+
+
 class WordFilter:
     """Blocks posts with listed words (one per line in a file), also when written with symbols or spaces."""
 
@@ -247,7 +291,8 @@ class Community:
                     "ALTER TABLE accounts ADD COLUMN rules INTEGER NOT NULL DEFAULT 0",
                     "ALTER TABLE accounts ADD COLUMN banned_until INTEGER NOT NULL DEFAULT 0",  # 0: for good
                     "ALTER TABLE accounts ADD COLUMN muted_until INTEGER NOT NULL DEFAULT 0",
-                    "ALTER TABLE accounts ADD COLUMN staff_note TEXT NOT NULL DEFAULT ''"):
+                    "ALTER TABLE accounts ADD COLUMN staff_note TEXT NOT NULL DEFAULT ''",
+                    "ALTER TABLE sessions ADD COLUMN created INTEGER NOT NULL DEFAULT 0"):
             try:
                 self.db.execute(sql)
             except sqlite3.OperationalError:
@@ -274,11 +319,13 @@ class Community:
             cur = self.db.execute(sql, args)
             return cur.lastrowid
 
-    def limit(self, account_id: int, action: str):
-        count, window = LIMITS[action]
+    def limit(self, account_id, action: str, rule=None):
+        count, window = rule or LIMITS[action]
         key = (account_id, action)
         t = time.time()
         with self.lock:
+            if len(self.hits) > 20000:  # forget who has been quiet for a day
+                self.hits = {k: v for k, v in self.hits.items() if v and t - v[-1] < DAY}
             recent = [x for x in self.hits.get(key, []) if t - x < window]
             if len(recent) >= count:
                 raise ApiError(429, "Slow down a little and try again later")
@@ -318,7 +365,8 @@ class Community:
         return STAFF_RANK.get(self.staff_role(account_id), 0)
 
     def can(self, me: int, perm: str) -> bool:
-        return perm in self.staff_perms(me)
+        # a session that is too old (or was copied from an old file) has no staff powers
+        return perm in self.staff_perms(me) and getattr(self.request, "fresh", True)
 
     def need(self, me: int, perm: str):
         if not self.can(me, perm):
@@ -405,10 +453,10 @@ class Community:
             raise ApiError(400, "Missing account data")
         if account_id <= 0:
             raise ApiError(400, "Log in to your Geometry Dash account first")
-        self.limit(account_id, "auth")
         checked = self.verify(account_id, user_id, username, token)
         if not checked:
             raise ApiError(401, "Your Geometry Dash account could not be verified")
+        self.limit(account_id, "auth")  # after the check: nobody can use up someone else's logins
         if isinstance(checked, dict):  # trust the token's data over the client's
             username = str(checked.get("username") or username)[:20]
             user_id = int(checked.get("user_id") or user_id)
@@ -421,22 +469,36 @@ class Community:
             self.run("INSERT INTO accounts(account_id, user_id, username, created) VALUES (?,?,?,?)",
                      account_id, user_id, username, now())
         session = secrets.token_urlsafe(32)
-        self.run("INSERT INTO sessions(token_hash, account_id, expires) VALUES (?,?,?)",
-                 hash_token(session), account_id, now() + SESSION_TTL)
+        if self.staff_role(account_id):  # one session at a time: a copied one stops working at the next login
+            self.run("DELETE FROM sessions WHERE account_id=?", account_id)
+        self.run("INSERT INTO sessions(token_hash, account_id, expires, created) VALUES (?,?,?,?)",
+                 hash_token(session), account_id, now() + SESSION_TTL, now())
+        self.request.viewer, self.request.fresh = account_id, True
         self.run("DELETE FROM sessions WHERE expires < ?", now())
-        return {"session": session, "expires_in": SESSION_TTL, "profile": self.profile(account_id)}
+        return {"session": session, "expires_in": SESSION_TTL, "profile": self.me(account_id)}
 
     def who(self, headers) -> int:
         auth = headers.get("Authorization", "")
         if not auth.startswith("Bearer "):
             raise ApiError(401, "Log in first")
-        row = self.one("SELECT account_id, expires FROM sessions WHERE token_hash=?", hash_token(auth[7:].strip()))
+        row = self.one("SELECT account_id, expires, created FROM sessions WHERE token_hash=?", hash_token(auth[7:].strip()))
         if not row or row["expires"] < now():
             raise ApiError(401, "Session expired, log in again")
         acc = self.account(row["account_id"])
         if not acc or acc["banned"]:
             raise ApiError(403, "This account is banned from the NexLevel community")
+        self.request.fresh = row["created"] > now() - STAFF_SESSION
         return row["account_id"]
+
+    def staff_gate(self, method: str, path: str, headers):
+        """Before every /v1/admin request: staff only, with a recent account check. Who tries without being staff is noted."""
+        me = self.who(headers)
+        if not self.staff_role(me):
+            if not self.one("SELECT 1 FROM staff_log WHERE staff=? AND action='refused' AND created>?", me, now() - DAY):
+                self.log(me, "refused", None, f"not staff, tried {method} {path}")
+            raise ApiError(403, "Staff only")
+        if not self.request.fresh:
+            raise ApiError(401, "Checking your account again, try in a few seconds")
 
     # -- profiles
     def profile_for(self, account_id: int, headers):
@@ -963,15 +1025,7 @@ class Community:
     # -- level pictures (taken by the mod in the editor): small PNGs
     def image_upload(self, me: int, body):
         self.limit(me, "image")
-        try:
-            data = base64.b64decode(body.get("png", ""), validate=True)
-        except (ValueError, TypeError):
-            raise ApiError(400, "Bad picture")
-        if len(data) > MAX_IMAGE or len(data) < 33 or data[:8] != b"\x89PNG\r\n\x1a\n" or data[12:16] != b"IHDR":
-            raise ApiError(400, "Bad picture")
-        width, height = struct.unpack(">II", data[16:24])
-        if not (16 <= width <= 640 and 16 <= height <= 400):
-            raise ApiError(400, "Picture too big")
+        data = clean_png(body.get("png"), 640, 400, MAX_IMAGE)
         return {"id": self.run("INSERT INTO images(author, data, created) VALUES (?,?,?)", me, data, now())}
 
     def image_get(self, iid: int, headers):
@@ -988,6 +1042,12 @@ class Community:
                 raise ApiError(404, "Not found")
         if r["kind"] in ("dm", "team", "forum") and not self.sees_image(iid, r, headers):
             raise ApiError(404, "Not found")
+        if r["kind"] == "level" and not self.one("""SELECT 1 FROM recruit WHERE image_id=?1 AND hidden=0
+                                                    UNION SELECT 1 FROM showcase WHERE image_id=?1 AND hidden=0""", iid):
+            # not in a post (or in one the staff hid): not a place to store pictures for everybody
+            viewer = self.viewer()
+            if viewer != r["author"] and not (viewer and (self.can(viewer, "hide") or self.can(viewer, "reports"))):
+                raise ApiError(404, "Not found")
         return {RAW: (bytes(r["data"]), "image/png")}
 
     # -- pictures sent in chats and the forum: the staff approves each one before the others see it
@@ -1022,15 +1082,7 @@ class Community:
         if kind not in ("dm", "team", "forum"):
             raise ApiError(400, "Bad picture")
         self.limit(me, "attachment")
-        try:
-            data = base64.b64decode(body.get("png", ""), validate=True)
-        except (ValueError, TypeError):
-            raise ApiError(400, "Bad picture")
-        if len(data) > MAX_IMAGE or len(data) < 33 or data[:8] != b"\x89PNG\r\n\x1a\n" or data[12:16] != b"IHDR":
-            raise ApiError(400, "Bad picture")
-        width, height = struct.unpack(">II", data[16:24])
-        if not (16 <= width <= 640 and 16 <= height <= 640):
-            raise ApiError(400, "Picture too big")
+        data = clean_png(body.get("png"), 640, 640, MAX_IMAGE)
         self.run("DELETE FROM images WHERE (status='draft' AND created<?) OR (status='rejected' AND created<?)", now() - DAY, now() - 30 * DAY)
         return {"id": self.run("INSERT INTO images(author, data, created, kind, status) VALUES (?,?,?,?,'draft')", me, data, now(), kind)}
 
@@ -1104,15 +1156,7 @@ class Community:
         if acc["pic_blocked"]:
             raise ApiError(403, "You can't upload profile pictures")
         self.limit(me, "image")
-        try:
-            data = base64.b64decode(body.get("png", ""), validate=True)
-        except (ValueError, TypeError):
-            raise ApiError(400, "Bad picture")
-        if len(data) > 200 * 1024 or len(data) < 33 or data[:8] != b"\x89PNG\r\n\x1a\n" or data[12:16] != b"IHDR":
-            raise ApiError(400, "Bad picture")
-        width, height = struct.unpack(">II", data[16:24])
-        if not (16 <= width <= 256 and 16 <= height <= 256):
-            raise ApiError(400, "Picture too big")
+        data = clean_png(body.get("png"), 256, 256, 200 * 1024)
         if acc["pic_id"]:
             self.run("UPDATE images SET hidden=1 WHERE id=?", acc["pic_id"])
         iid = self.run("INSERT INTO images(author, data, created, kind) VALUES (?,?,?,'avatar')", me, data, now())
@@ -1213,7 +1257,7 @@ class Community:
     def own_image(self, me: int, image_id):
         if image_id is None:
             return None
-        if not isinstance(image_id, int) or not self.one("SELECT id FROM images WHERE id=? AND author=?", image_id, me):
+        if not isinstance(image_id, int) or not self.one("SELECT id FROM images WHERE id=? AND author=? AND kind='level' AND hidden=0", image_id, me):
             raise ApiError(400, "Bad picture")
         return image_id
 
@@ -1680,12 +1724,17 @@ class Community:
             ("GET", r"/v1/health", lambda m, b, p, h: {"ok": True}),
         ]
 
-    def handle(self, method: str, path: str, headers, raw_body: bytes):
+    def handle(self, method: str, path: str, headers, raw_body: bytes, address: str = ""):
         """Returns (status, json-able dict). Never raises."""
-        self.request.headers, self.request.viewer = headers, None
+        self.request.headers, self.request.viewer, self.request.fresh = headers, None, False
         self.request.shows_rules = str(headers.get("User-Agent") or "").startswith("NexLevel-mod/")  # 2.2.0+ add their version
         try:
             url = urllib.parse.urlsplit(path)
+            self.limit(self.viewer() or address, "requests", REQUESTS)
+            if url.path == "/v1/auth":
+                self.limit(address, "auth", AUTH_PER_ADDRESS)
+            if url.path.startswith("/v1/admin/"):
+                self.staff_gate(method, url.path, headers)
             params = {k: v[0] for k, v in urllib.parse.parse_qs(url.query).items()}
             body = {}
             if raw_body:
@@ -1718,15 +1767,19 @@ MAX_IMAGE_BODY = 600 * 1024  # POST /v1/image only (a base64 PNG)
 def make_handler(service: Community):
     class Handler(BaseHTTPRequestHandler):
         server_version = "NexLevelCommunity/1"
+        timeout = 30  # a connection that sends nothing doesn't keep a thread
 
         def _serve(self, method):
-            length = int(self.headers.get("Content-Length") or 0)
+            length = self.headers.get("Content-Length") or "0"
+            length = int(length) if length.isascii() and length.isdigit() else MAX_IMAGE_BODY + 1
+            # Caddy adds the address it saw as the last one; what the client wrote before it isn't trusted
+            address = (self.headers.get("X-Forwarded-For") or self.client_address[0]).split(",")[-1].strip()
             limit = MAX_IMAGE_BODY if self.path in ("/v1/image", "/v1/me/picture", "/v1/attachment") else MAX_BODY
             if length > limit:
                 status, data = 413, {"error": "Too big"}
             else:
                 raw = self.rfile.read(length) if length else b""
-                status, data = service.handle(method, self.path, self.headers, raw)
+                status, data = service.handle(method, self.path, self.headers, raw, address)
             if isinstance(data, dict) and RAW in data:  # a picture, not JSON
                 out, ctype = data[RAW]
                 self.send_response(status)

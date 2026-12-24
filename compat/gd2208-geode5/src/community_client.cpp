@@ -14,7 +14,9 @@
 #include <chrono>
 #include <deque>
 #include <map>
+#include <optional>
 #include <set>
+#include <utility>
 #include <vector>
 
 using namespace geode::prelude;
@@ -92,14 +94,35 @@ web::WebRequest request() {
     return req;
 }
 
-void finish(web::WebResponse& res, Callback const& cb) {
+// Requests refused because the session ended (staff sessions are short): sent again once logged in.
+struct Waiting {
+    std::function<void()> again;
+    Callback cb;
+};
+std::vector<Waiting> g_waiting;
+void settle(bool loggedIn) {
+    for (auto& w : std::exchange(g_waiting, {})) {
+        if (loggedIn) w.again();
+        else if (w.cb) w.cb(401, matjson::makeObject({{"error", "Couldn't check your account, try again"}}));
+    }
+}
+
+// used: the session it was sent with. again: sends it once more (null when this was the second time).
+void finish(web::WebResponse& res, Callback const& cb, std::string const& used, std::function<void()> again) {
     const int status = res.code();
     matjson::Value body = matjson::Value::object();
     if (auto json = res.json(); json.isOk()) body = std::move(json).unwrap();
-    if (status == 401 && !g_session.empty()) {  // session gone (expired, banned, server reset)
-        clearSession();
-        g_state = State::Failed;
-        autoLogin();
+    if (status == 401 && !used.empty()) {  // session gone (expired, too old for the staff panel, server reset)
+        if (g_session == used) {
+            clearSession();
+            g_state = State::Failed;
+            autoLogin();
+        }
+        if (again && g_state == State::LoggedIn) return again();
+        if (again && g_state == State::Working) {
+            g_waiting.push_back({std::move(again), cb});
+            return;
+        }
     }
     if (status == 403 && body["code"].asString().unwrapOr("") == "rules") showCommunityRules();  // to accept before posting
     if (cb) cb(status, body);
@@ -117,6 +140,7 @@ void loginWithToken(std::string const& token, int account, int userId, std::stri
             if (res.code() == 401) argon::clearToken();  // stale Argon token: a fresh one next time
             g_state = State::Failed;
             ++g_version;
+            settle(false);
             return;
         }
         const auto data = std::move(json).unwrap();
@@ -124,6 +148,7 @@ void loginWithToken(std::string const& token, int account, int userId, std::stri
         if (g_session.empty() || gdAccount() != account) {  // switched GD account meanwhile
             g_state = State::Failed;
             ++g_version;
+            settle(false);
             return;
         }
         g_account = static_cast<std::uint32_t>(account);
@@ -132,6 +157,7 @@ void loginWithToken(std::string const& token, int account, int userId, std::stri
         g_state = State::LoggedIn;
         ++g_version;
         log::info("NexLevel community: logged in as {}", g_username);
+        settle(true);
     }));
 }
 
@@ -218,6 +244,7 @@ void autoLogin() {
             log::warn("NexLevel community: GD account check failed: {}", res.unwrapErr());
             g_state = State::Failed;
             ++g_version;
+            settle(false);
             return;
         }
         loginWithToken(res.unwrap(), account, userId, name);
@@ -416,22 +443,22 @@ void refreshInbox() {
     });
 }
 
-void get(std::string const& path, Callback cb) {
-    if (std::string(kServerUrl).empty()) {
-        if (cb) cb(0, matjson::Value::object());
-        return;
-    }
-    keep(geode::async::spawn(request().get(std::string(kServerUrl) + path), [cb](web::WebResponse res) { finish(res, cb); }));
-}
-
-void send(std::string const& method, std::string const& path, matjson::Value const& body, Callback cb) {
+namespace {
+void transmit(std::string const& method, std::string const& path, std::optional<matjson::Value> const& body, Callback const& cb, bool first) {
     if (std::string(kServerUrl).empty()) {
         if (cb) cb(0, matjson::Value::object());
         return;
     }
     auto req = request();
-    req.bodyJSON(body);
-    keep(geode::async::spawn(req.send(method, std::string(kServerUrl) + path), [cb](web::WebResponse res) { finish(res, cb); }));
+    if (body) req.bodyJSON(*body);
+    std::function<void()> again;
+    if (first) again = [method, path, body, cb] { transmit(method, path, body, cb, false); };
+    keep(geode::async::spawn(req.send(method, std::string(kServerUrl) + path),
+                             [cb, used = g_session, again](web::WebResponse res) { finish(res, cb, used, again); }));
 }
+} // namespace
+
+void get(std::string const& path, Callback cb) { transmit("GET", path, std::nullopt, cb, true); }
+void send(std::string const& method, std::string const& path, matjson::Value const& body, Callback cb) { transmit(method, path, body, cb, true); }
 
 } // namespace nexlevel::mod::community

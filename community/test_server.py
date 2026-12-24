@@ -202,7 +202,8 @@ class CommunityTest(unittest.TestCase):
         self.assertEqual(status, 400)
         status, data = self.a.call("POST", "/v1/image", {"png": base64.b64encode(b"GIF89a....").decode()})
         self.assertEqual(status, 400)
-        status, data = Client(self.svc).call("GET", f"/v1/image/{iid}")
+        self.assertEqual(Client(self.svc).call("GET", f"/v1/image/{iid}")[0], 404)  # not in a post yet
+        status, data = self.a.call("GET", f"/v1/image/{iid}")
         self.assertEqual(status, 200)
         self.assertTrue(data[server.RAW][0].startswith(b"\x89PNG"))
         # used by a request (only your own pictures)
@@ -307,6 +308,54 @@ class CommunityTest(unittest.TestCase):
         self.assertEqual([m["body"] for m in self.b.call("GET", url + "/messages")[1]["messages"]], ["hello"])
         self.assertEqual(self.a.call("DELETE", f"{url}/messages/{kept}")[0], 409)
         self.assertEqual(self.a.call("GET", url + "/messages")[1]["seen"], kept)
+
+    def test_every_staff_route_refuses_the_others(self):
+        guest = Client(self.svc)
+        found = 0
+        for verb, pattern, _ in self.svc.routes():
+            if "/admin/" not in pattern:
+                continue
+            found += 1
+            path = pattern.replace(r"(\d+)", "2")
+            body = {"account_id": 2, "role": "admin", "perms": list(server.PERMS), "staff": {"role": "owner"}, "badges": ["dev"]} if verb != "GET" else None
+            self.assertEqual(guest.call(verb, path, body)[0], 401, path)
+            self.assertEqual(self.a.call(verb, path, body)[0], 403, path)
+        self.assertGreater(found, 15)
+        # nor by writing it in one's own profile
+        self.a.call("PUT", "/v1/me", {"badges": ["dev"], "role": "owner", "staff": {"role": "owner"}, "account_id": 1})
+        me = self.a.call("GET", "/v1/me")[1]
+        self.assertEqual((me["account_id"], me["badges"], me["staff"]["role"], me["staff"]["perms"]), (2, [], "", []))
+        log = self.dev.call("GET", "/v1/admin/log")[1]["log"]
+        self.assertEqual([(e["staff"], e["action"]) for e in log], [("Ktusy", "refused")])  # noted once a day
+
+    def test_staff_session_is_short_and_single(self):
+        stolen = self.dev.session
+        self.svc.run("UPDATE sessions SET created=created-?", server.STAFF_SESSION + 5)
+        self.assertEqual(self.dev.call("GET", "/v1/me")[0], 200)  # still logged in...
+        self.assertEqual(self.dev.call("GET", "/v1/admin/stats")[0], 401)  # ...without staff powers
+        self.assertEqual(self.a.call("GET", "/v1/me")[0], 200)
+        self.dev.login(1, "MrPiatto")
+        self.assertEqual(self.dev.call("GET", "/v1/admin/stats")[0], 200)
+        self.assertEqual(self.dev.call("GET", "/v1/me", token=stolen)[0], 401)
+        # nobody can use up the owner's logins with a wrong token
+        for _ in range(20):
+            self.a.call("POST", "/v1/auth", {"account_id": 1, "user_id": 1, "username": "x", "argon_token": "nope"})
+        self.dev.login(1, "MrPiatto")
+
+    def test_pictures_are_real_and_clean(self):
+        up = lambda png: self.a.call("POST", "/v1/image", {"png": png})
+        status, d = up(self.png(extra=[(b"tEXt", b"Comment\0my address")]))
+        self.assertEqual(status, 200, d)
+        self.assertNotIn(b"my address", self.a.call("GET", f"/v1/image/{d['id']}")[1][server.RAW][0])
+        for bad in (self.png(rows=20), self.png(rows=5000), self.png(extra=[(b"EVIL", b"x")]), self.png()[:-30], 5, None):
+            self.assertEqual(up(bad)[0], 400)
+        dm = self.a.call("POST", "/v1/attachment", {"png": self.png(), "for": "forum"})[1]["id"]
+        self.assertEqual(self.a.call("POST", "/v1/showcase", {"level_name": "X", "image_id": dm})[0], 400)  # goes through the staff
+
+    def test_too_many_requests(self):
+        answers = [self.a.call("GET", "/v1/notice")[0] for _ in range(server.REQUESTS[0] + 1)]
+        self.assertEqual((answers[0], answers[-1]), (200, 429))
+        self.assertEqual(self.b.call("GET", "/v1/me")[0], 200)
 
     def test_verifier(self):
         self.assertEqual(self.b.call("PUT", "/v1/me", {"skills": {"verifying": 4}})[0], 200)
@@ -438,9 +487,12 @@ class CommunityTest(unittest.TestCase):
         self.dev.call("POST", "/v1/admin/ban", {"account_id": 3, "banned": False})
         self.assertEqual(len(self.a.call("GET", "/v1/forum")[1]["posts"]), 1)
 
-    def png(self, w=64, h=48):
-        import base64, struct
-        return base64.b64encode(b"\x89PNG\r\n\x1a\n" + struct.pack(">I", 13) + b"IHDR" + struct.pack(">II", w, h) + b"\x08\x06\0\0\0" + b"x" * 40).decode()
+    def png(self, w=64, h=48, rows=0, extra=()):
+        import base64, struct, zlib
+        def chunk(t, d):
+            return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d))
+        return base64.b64encode(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0)) + b"".join(chunk(*c) for c in extra)
+                                + chunk(b"IDAT", zlib.compress(b"\x00" * (rows or h) * (w * 4 + 1))) + chunk(b"IEND", b"")).decode()
 
     def test_rules(self):
         c = Client(self.svc)
