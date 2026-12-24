@@ -6,6 +6,7 @@
 #include "toast.hpp"
 #include "ui_common.hpp"
 #include "ui_kit.hpp"
+#include "ui_list.hpp"
 
 #include <Geode/ui/ScrollLayer.hpp>
 #include <Geode/utils/web.hpp>
@@ -35,18 +36,22 @@ constexpr const char* kCreatorsUrl = "https://raw.githubusercontent.com/MrPiatto
 struct Creator {
     std::string name;    // shown name
     std::string handle;  // TikTok username, without @
-    std::string note;    // why we thank them (short)
+    std::int64_t image = 0;  // on the community server; 0: the TikTok one
 };
 
 // Built-in copy of creators.json (used until the online list arrives, or if it can't be read).
 std::vector<Creator> builtIn() {
     return {
-        {"KingZac", "kingzac6374", ""},
+        {"KingZac", "kingzac6374"},
     };
 }
 
 std::vector<Creator> g_creators = builtIn();
 bool g_loaded = false;
+std::string g_line = "They make videos about NexLevel", g_discord;
+bool g_invite = true;
+int g_changes = 0;                                 // goes up when any of these change
+std::chrono::steady_clock::time_point g_nextAsk{};  // the server is asked again at most once a minute
 arc::TaskHandle<void> g_fetch;
 
 // "https://www.tiktok.com/@user?lang=en" -> "user". Only TikTok profile links are accepted.
@@ -127,6 +132,9 @@ void download(const Creator& c, int source) {
 }
 // The picture if it's here; otherwise (or when it's old) asks for it.
 CCTexture2D* creatorPicture(const Creator& c) {
+    if (c.image > 0) {
+        if (auto* tex = community::roundPictureById(c.image)) return tex;
+    }
     auto& p = g_pictures[c.handle];
     if (!p.started) {
         p.started = true;
@@ -142,7 +150,67 @@ CCTexture2D* creatorPicture(const Creator& c) {
     return p.texture;
 }
 
-// A scrolling column of creators: round profile picture, name, @handle, TikTok button.
+// The picture (the letter until it's here) with a ring in TikTok's colours, turning.
+class CreatorFace : public CCNode {
+public:
+    static CreatorFace* create(const Creator& c, float radius) {
+        auto* ret = new CreatorFace();
+        ret->init();
+        ret->autorelease();
+        ret->m_creator = c;
+        ret->m_radius = radius;
+        ret->setContentSize({radius * 2.f, radius * 2.f});
+        ret->setAnchorPoint({.5f, .5f});
+        ret->m_face = kit::avatar(c.name, kit::kViolet, radius);
+        ret->m_face->setAnchorPoint({.5f, .5f});
+        ret->m_face->setPosition({radius, radius});
+        ret->addChild(ret->m_face);
+        ret->m_ring = CCDrawNode::create();
+        ret->m_ring->setPosition({radius, radius});
+        ret->addChild(ret->m_ring, 2);
+        ret->schedule(schedule_selector(CreatorFace::look), .25f);
+        ret->schedule(schedule_selector(CreatorFace::turn), 0.f);
+        ret->look(0.f);
+        ret->turn(0.f);
+        return ret;
+    }
+
+private:
+    Creator m_creator;
+    float m_radius = 0.f, m_time = 0.f;
+    CCNode* m_face = nullptr;
+    CCDrawNode* m_ring = nullptr;
+    CCTexture2D* m_shown = nullptr;
+
+    void look(float) {
+        auto* tex = creatorPicture(m_creator);
+        if (!tex || tex == m_shown) return;
+        m_shown = tex;
+        auto* pic = CCSprite::createWithTexture(tex);
+        const auto size = pic->getContentSize();
+        pic->setScale(m_radius * 2.f / std::max(1.f, std::min(size.width, size.height)));
+        pic->setPosition({m_radius, m_radius});
+        m_face->removeFromParent();
+        m_face = pic;
+        addChild(pic);
+    }
+    void turn(float dt) {
+        m_time += dt;
+        m_ring->clear();
+        constexpr int kSeg = 48;
+        const float r = m_radius + .3f;  // on the picture's edge
+        const ccColor3B cyan{37, 244, 238}, pink{254, 44, 85};
+        for (int i = 0; i < kSeg; ++i) {
+            const float a0 = i * 6.2831853f / kSeg, a1 = (i + 1) * 6.2831853f / kSeg;
+            const float w = .5f + .5f * std::sin(a0 + m_time * .6f * 6.2831853f);
+            const ccColor4F col{(cyan.r + (pink.r - cyan.r) * w) / 255.f, (cyan.g + (pink.g - cyan.g) * w) / 255.f, (cyan.b + (pink.b - cyan.b) * w) / 255.f, 1.f};
+            m_ring->drawSegment({std::cos(a0) * r, std::sin(a0) * r}, {std::cos(a1) * r, std::sin(a1) * r}, .75f, col);
+        }
+    }
+};
+
+// The first creator on a big card, the others in rows; each one opens their TikTok. At the bottom,
+// an invitation for who wants to be there.
 class CreatorsColumn : public CCNode {
 public:
     static CreatorsColumn* create(CCSize size) {
@@ -155,91 +223,10 @@ public:
         return nullptr;
     }
 
-    void rebuild() {
-        auto* content = m_scroll->m_contentLayer;
-        content->removeAllChildren();
-        m_rings.clear();
-        m_faces.clear();
-        const CCSize view = m_scroll->getContentSize();
-        constexpr float kItem = 88.f;
-        const float total = std::max(view.height, kItem * static_cast<float>(g_creators.size()));
-        content->setContentSize({view.width, total});
-        if (g_creators.empty()) {
-            auto* t = kit::text(g_loaded ? "Coming soon" : "Loading...", 7.f, kit::kMuted);
-            t->setPosition({view.width / 2.f, total - 20.f});
-            content->addChild(t);
-        }
-        auto* menu = CCMenu::create();
-        menu->setPosition({0.f, 0.f});
-        menu->setContentSize({view.width, total});
-        content->addChild(menu, 2);
-        for (std::size_t i = 0; i < g_creators.size(); ++i) {
-            const auto& c = g_creators[i];
-            const float top = total - static_cast<float>(i) * kItem;
-            const float cx = view.width / 2.f;
-            auto* card = kit::card({view.width - 4.f, 80.f}, 9.f, kit::rgba(30, 34, 66, .85f), kit::rgba(kit::kViolet, .3f), .6f);
-            card->setPosition({cx, top - 43.f});
-            content->addChild(card);
-            // Round profile picture (the letter shows until it loads, or if it can't).
-            const float r = 13.f, py = top - 21.f;
-            auto* fallback = kit::avatar(c.name, kit::kViolet, r);
-            fallback->setPosition({cx, py});
-            content->addChild(fallback, 1);
-            m_faces.push_back({c, fallback, r, nullptr});
-            // Animated TikTok-coloured ring around the picture (drawn by drawFrame).
-            auto* ring = CCDrawNode::create();
-            ring->setPosition({cx, py});
-            content->addChild(ring, 2);
-            m_rings.push_back(ring);
-            auto* name = kit::text(c.name, 7.5f, kit::kText, 1);
-            if (name->getContentSize().width > view.width - 12.f) name->setScale((view.width - 12.f) / name->getContentSize().width);
-            name->setPosition({cx, top - 42.f});
-            content->addChild(name, 1);
-            auto* handle = kit::text("@" + c.handle, 5.5f, kit::kMuted);
-            if (handle->getContentSize().width > view.width - 12.f) handle->setScale((view.width - 12.f) / handle->getContentSize().width);
-            handle->setPosition({cx, top - 51.f});
-            content->addChild(handle, 1);
-            auto* open = kit::button("TikTok", {56.f, 15.f}, kit::Style::Primary, this, menu_selector(CreatorsColumn::onOpen), 6.5f);
-            open->setTag(static_cast<int>(i));
-            open->setPosition({cx, top - 68.f});
-            menu->addChild(open);
-        }
-        m_scroll->scrollToTop();
-        updatePictures(0.f);
-        updateArrow(0.f);
-    }
-
 private:
-    ScrollLayer* m_scroll = nullptr;
-    struct Face {
-        Creator creator;
-        CCNode* letter;  // children of the scroll content
-        float radius;
-        CCTexture2D* shown;
-    };
-    std::vector<Face> m_faces;
-
-    // Puts each picture over its letter as soon as it is here (or when a newer one arrives).
-    void updatePictures(float) {
-        for (auto& f : m_faces) {
-            auto* tex = creatorPicture(f.creator);
-            if (!tex || tex == f.shown) continue;
-            f.shown = tex;
-            auto* content = f.letter->getParent();
-            const std::string id = "picture-" + f.creator.handle;
-            if (auto* old = content->getChildByID(id)) old->removeFromParent();
-            auto* pic = CCSprite::createWithTexture(tex);
-            const auto size = pic->getContentSize();
-            pic->setScale(f.radius * 2.f / std::max(1.f, std::min(size.width, size.height)));
-            pic->setPosition(f.letter->getPosition());
-            pic->setID(id);
-            content->addChild(pic, 1);
-            f.letter->setVisible(false);
-        }
-    }
-    CCMenuItemSpriteExtra* m_arrow = nullptr;
+    std::vector<CCNode*> m_parts;  // made again when the list changes
+    int m_seen = -1;
     CCDrawNode* m_frame = nullptr;
-    std::vector<CCDrawNode*> m_rings;  // around the profile pictures (children of the scroll content)
     float m_time = 0.f;
 
     // Animated border in TikTok's colours: cyan and pink chasing each other around the column.
@@ -281,39 +268,6 @@ private:
             const CCPoint a = pts[i], b = pts[(i + 1) % n];
             m_frame->drawSegment(a, b, .8f, col);
         }
-        // Rings around the profile pictures: the same colours, turning.
-        constexpr int kSeg = 48;
-        constexpr float kR = 13.3f;  // centred on the picture's edge (picture radius 13)
-        for (std::size_t k = 0; k < m_rings.size(); ++k) {
-            auto* ring = m_rings[k];
-            ring->clear();
-            const float phase = m_time * .6f + static_cast<float>(k) * .37f;
-            for (int i = 0; i < kSeg; ++i) {
-                const float a0 = i * 6.2831853f / kSeg, a1 = (i + 1) * 6.2831853f / kSeg;
-                const float w = .5f + .5f * std::sin(a0 + phase * 6.2831853f);
-                const ccColor4F col{(cyan.r + (pink.r - cyan.r) * w) / 255.f, (cyan.g + (pink.g - cyan.g) * w) / 255.f,
-                                    (cyan.b + (pink.b - cyan.b) * w) / 255.f, 1.f};
-                const CCPoint a{std::cos(a0) * kR, std::sin(a0) * kR}, b{std::cos(a1) * kR, std::sin(a1) * kR};
-                ring->drawSegment(a, b, .75f, col);
-            }
-        }
-    }
-    static constexpr float kStep = 88.f;  // one creator
-
-    // The little arrow at the bottom shows while there are more creators below (mouse wheel scrolls;
-    // tapping the arrow goes down one creator).
-    void updateArrow(float) {
-        if (!m_arrow) return;
-        const float y = m_scroll->m_contentLayer->getPositionY();  // 0 = scrolled to the bottom
-        const bool more = y < -1.f;
-        m_arrow->setVisible(more);
-        m_arrow->setEnabled(more);
-    }
-    void onArrow(CCObject*) {
-        auto* content = m_scroll->m_contentLayer;
-        content->stopAllActions();
-        const float target = std::min(0.f, content->getPositionY() + kStep);
-        content->runAction(CCEaseOut::create(CCMoveTo::create(.18f, {content->getPositionX(), target}), 2.f));
     }
 
     bool init(CCSize size) {
@@ -326,45 +280,124 @@ private:
         bg->drawPolygon(const_cast<CCPoint*>(shape.data()), static_cast<unsigned int>(shape.size()), kit::rgba(16, 18, 38, .97f), 0.f,
                         kit::rgba(0, 0, 0, 0.f));
         this->addChild(bg, -1);
-        if (auto* ic = kit::icon("players", 9.f, kit::kText)) {
-            ic->setPosition({size.width / 2.f, size.height - 14.f});
-            this->addChild(ic);
-        }
-        auto* title = kit::text("CREATORS", 8.f, kit::kText, 1);
-        title->setPosition({size.width / 2.f, size.height - 27.f});
-        this->addChild(title);
-        auto* sub = kit::text("thanks for the videos!", 5.5f, kit::kMuted);
-        sub->setPosition({size.width / 2.f, size.height - 37.f});
-        this->addChild(sub);
-        m_scroll = ScrollLayer::create(CCSize{size.width - 10.f, size.height - 60.f});
-        m_scroll->ignoreAnchorPointForPosition(false);  // place it by its bottom-left corner
-        m_scroll->setAnchorPoint({0.f, 0.f});
-        m_scroll->setPosition({5.f, 16.f});
-        m_scroll->setTouchEnabled(false);  // no dragging: the mouse wheel and the arrow scroll it
-        this->addChild(m_scroll);
-        // Down arrow (a small chevron) under the list.
-        auto* chevron = CCDrawNode::create();
-        chevron->setContentSize({16.f, 10.f});
-        const ccColor4F c = kit::rgba(200, 180, 255, 1.f);
-        chevron->drawSegment({3.f, 7.f}, {8.f, 2.5f}, .9f, c);
-        chevron->drawSegment({8.f, 2.5f}, {13.f, 7.f}, .9f, c);
-        auto* holder = CCNode::create();
-        holder->setContentSize({16.f, 10.f});
-        holder->addChild(chevron);
-        m_arrow = CCMenuItemSpriteExtra::create(holder, this, menu_selector(CreatorsColumn::onArrow));
-        auto* arrowMenu = CCMenu::create();
-        arrowMenu->setPosition({0.f, 0.f});
-        arrowMenu->addChild(m_arrow);
-        m_arrow->setPosition({size.width / 2.f, 9.f});
-        this->addChild(arrowMenu, 5);
-        this->schedule(schedule_selector(CreatorsColumn::updateArrow), 0.f);
-        this->schedule(schedule_selector(CreatorsColumn::updatePictures), .25f);
         m_frame = CCDrawNode::create();
         this->addChild(m_frame, 4);
         this->schedule(schedule_selector(CreatorsColumn::drawFrame), 0.f);
+        this->schedule(schedule_selector(CreatorsColumn::look), .25f);
         drawFrame(0.f);
-        rebuild();
+        look(0.f);
         return true;
+    }
+    void add(CCNode* n, float x, float y, int z = 0) {
+        n->setPosition({x, y});
+        this->addChild(n, z);
+        m_parts.push_back(n);
+    }
+    void look(float) {
+        if (m_seen == g_changes) return;
+        m_seen = g_changes;
+        build();
+        if (this->getParent()) handleTouchPriority(this);
+    }
+    static void fit(CCNode* n, float width) {
+        if (n->getContentSize().width > width) n->setScale(width / n->getContentSize().width);
+    }
+
+    void build() {
+        for (auto* n : m_parts) n->removeFromParent();
+        m_parts.clear();
+        const CCSize s = this->getContentSize();
+        const float cx = s.width / 2.f, inner = s.width - 10.f;
+        auto* title = kit::text("Creators", 8.6f, kit::kText, 1);
+        const float titleW = title->getContentSize().width;
+        add(title, cx + 6.f, s.height - 15.f);
+        if (auto* star = kit::icon("star", 9.f, kit::kText)) add(star, cx + 6.f - titleW / 2.f - 8.f, s.height - 15.f);
+        auto* line = kit::text(g_line, 5.6f, kit::kMuted);
+        fit(line, inner - 2.f);
+        add(line, cx, s.height - 27.f);
+
+        // the invitation
+        float bottom = 7.f;
+        if (g_invite) {
+            const bool link = !g_discord.empty();
+            const float h = link ? 57.f : 38.f;
+            add(dashedBox({inner, h}), cx, bottom + h / 2.f);
+            auto* ask = kit::text("Want to be here?", 7.f, kit::kText, 1);
+            fit(ask, inner - 8.f);
+            add(ask, cx, bottom + h - 12.f, 1);
+            const char* how[] = {"Make a video about NexLevel", "and tell us on Discord"};
+            for (int i = 0; i < 2; ++i) {
+                auto* t = kit::text(how[i], 5.4f, kit::kMuted);
+                fit(t, inner - 6.f);
+                add(t, cx, bottom + h - 21.5f - static_cast<float>(i) * 7.f, 1);
+            }
+            if (link) {
+                auto* menu = CCMenu::create();
+                menu->addChild(kit::button("Discord", {42.f, 13.f}, kit::Style::Secondary, this, menu_selector(CreatorsColumn::onDiscord), 6.f));
+                add(menu, cx, bottom + 11.f, 3);
+            }
+            bottom += h + 4.f;
+        }
+
+        const float top = s.height - 36.f;
+        if (g_creators.empty()) {
+            add(kit::text(g_loaded ? "Coming soon" : "Loading...", 7.f, kit::kMuted), cx, top - 20.f);
+            return;
+        }
+        // the bar of the list goes into the margin on the right
+        auto* list = ScrollList::create({inner + 5.f, top - bottom}, nullptr);
+        add(list, 5.f, bottom, 1);
+        const float w = list->rowWidth();
+        for (std::size_t i = 0; i < g_creators.size(); ++i) {
+            const auto& c = g_creators[i];
+            const bool big = i == 0;
+            const float h = big ? 80.f : 27.f;
+            auto r = list->row(h, big ? 4.f : 3.f);
+            r.put(kit::card({w, h}, big ? 9.f : 7.f, kit::rgba(30, 34, 66, 1.f), kit::rgba(kit::kViolet, .3f), .6f), w / 2.f, h / 2.f);
+            r.put(HoverCard::create({w, h}, big ? 9.f : 7.f, list), w / 2.f, h / 2.f);
+            if (big) {
+                r.put(CreatorFace::create(c, 15.5f), w / 2.f, h - 23.f);
+                r.text(c.name, 8.f, w / 2.f, 33.5f, kit::kText, 1, w - 8.f, {.5f, .5f});
+                r.text("@" + c.handle, 5.6f, w / 2.f, 23.5f, kit::kMuted, 0, w - 8.f, {.5f, .5f});
+                const ccColor3B cyan{37, 244, 238};
+                auto* watch = r.text("Watch on TikTok", 5.8f, w / 2.f + 4.f, 11.5f, cyan, 1, w - 20.f, {.5f, .5f});
+                if (auto* play = kit::icon("play", 5.6f, cyan)) {
+                    r.put(play, w / 2.f + 4.f - watch->getContentSize().width * watch->getScale() / 2.f - 5.5f, 11.5f);
+                }
+            } else {
+                r.put(CreatorFace::create(c, 8.f), 14.f, h / 2.f);
+                r.text(c.name, 6.8f, 27.f, 18.f, kit::kText, 1, w - 39.f);
+                r.text("@" + c.handle, 5.2f, 27.f, 8.8f, kit::kMuted, 0, w - 39.f);
+                if (auto* play = kit::icon("play", 6.f, kit::kText)) r.put(play, w - 7.5f, h / 2.f);
+            }
+            auto* area = CCNode::create();
+            area->setContentSize({w, h});
+            auto* open = CCMenuItemSpriteExtra::create(area, this, menu_selector(CreatorsColumn::onOpen));
+            open->setTag(static_cast<int>(i));
+            r.button(open, w / 2.f, h / 2.f);
+        }
+        list->finish();
+    }
+    static CCNode* dashedBox(CCSize size) {
+        auto* n = CCDrawNode::create();
+        n->setContentSize(size);
+        n->setAnchorPoint({.5f, .5f});
+        const auto pts = kit::roundedRectPoints(size.width, size.height, 8.f, 8);
+        const auto color = kit::rgba(107, 72, 200, 1.f);
+        float walked = 0.f;  // 3 points of line, 2.2 of gap, along the edge
+        for (std::size_t i = 0; i < pts.size(); ++i) {
+            const CCPoint a = pts[i], b = pts[(i + 1) % pts.size()];
+            const float len = std::hypot(b.x - a.x, b.y - a.y);
+            for (float at = 0.f; at < len;) {
+                const float phase = std::fmod(walked, 5.2f);
+                const bool on = phase < 3.f;
+                const float step = std::max(.05f, std::min(len - at, (on ? 3.f : 5.2f) - phase));
+                if (on) n->drawSegment(a + (b - a) * (at / len), a + (b - a) * ((at + step) / len), .35f, color);
+                at += step;
+                walked += step;
+            }
+        }
+        return n;
     }
 
     void onOpen(CCObject* sender) {
@@ -373,47 +406,68 @@ private:
         geode::utils::web::openLinkInBrowser(profileUrl(g_creators[i]));
         toast("Browser opened", "@" + g_creators[i].handle + " on TikTok", ToastKind::Success);
     }
+    void onDiscord(CCObject*) {
+        geode::utils::web::openLinkInBrowser(g_discord);
+        toast("Browser opened", "The NexLevel Discord", ToastKind::Success);
+    }
 };
 
-// The online list (once per game). Entries: {"name": "...", "tiktok": "https://www.tiktok.com/@user", "note": "..."}
-void fetchCreators(Ref<CreatorsColumn> column) {
-    if (g_loaded) return;
-    g_fetch = geode::async::spawn(
-        web::WebRequest().timeout(compat::seconds(10)).header("User-Agent", "NexLevel-mod").get(kCreatorsUrl),
-        [column](web::WebResponse res) {
-            g_loaded = true;
-            if (res.ok()) {
-                if (auto json = res.json(); json.isOk()) {
-                    const matjson::Value root = std::move(json).unwrap();
-                    if (auto list = root["creators"].asArray(); list.isOk()) {
-                        std::vector<Creator> out;
-                        for (const auto& e : list.unwrap()) {
-                            Creator c;
-                            c.name = e["name"].asString().unwrapOr("");
-                            c.handle = handleFrom(e["tiktok"].asString().unwrapOr(""));
-                            c.note = e["note"].asString().unwrapOr("");
-                            if (c.name.size() > 32) c.name.resize(32);
-                            if (c.note.size() > 48) c.note.resize(48);
-                            if (!c.name.empty() && !c.handle.empty()) out.push_back(std::move(c));
-                            if (out.size() >= 50) break;
-                        }
-                        g_creators = std::move(out);
-                    }
-                }
-            }
-            if (column->getParent()) {
-                column->rebuild();
-                handleTouchPriority(column);
-            }
-        });
+// Entries of the server ("handle") or of creators.json ("tiktok": "https://www.tiktok.com/@user").
+bool readList(matjson::Value const& root) {
+    auto list = root["creators"].asArray();
+    if (list.isErr()) return false;
+    std::vector<Creator> out;
+    for (const auto& e : list.unwrap()) {
+        Creator c;
+        c.name = e["name"].asString().unwrapOr("");
+        c.handle = handleFrom(e.contains("handle") ? "https://www.tiktok.com/@" + e["handle"].asString().unwrapOr("") : e["tiktok"].asString().unwrapOr(""));
+        c.image = e["image_id"].asInt().unwrapOr(0);
+        if (c.name.size() > 40) c.name.resize(40);
+        if (!c.name.empty() && !c.handle.empty()) out.push_back(std::move(c));
+        if (out.size() >= 50) break;
+    }
+    g_creators = std::move(out);
+    return true;
+}
+void fetchFile() {  // the community server didn't answer
+    g_fetch = geode::async::spawn(web::WebRequest().timeout(compat::seconds(10)).header("User-Agent", "NexLevel-mod").get(kCreatorsUrl), [](web::WebResponse res) {
+        g_loaded = true;
+        if (res.ok()) {
+            if (auto json = res.json(); json.isOk()) readList(json.unwrap());
+        }
+        ++g_changes;
+    });
+}
+void fetchCreators() {
+    const auto now = std::chrono::steady_clock::now();
+    if (now < g_nextAsk) return;
+    g_nextAsk = now + std::chrono::seconds(60);
+    community::get("/v1/creators", [](int status, matjson::Value const& body) {
+        if (status == 200) setCreators(body);
+        else if (!g_loaded) fetchFile();
+    });
 }
 
 } // namespace
 
 CCNode* createCreatorsColumn(CCSize size) {
-    auto* column = CreatorsColumn::create(size);
-    if (column) fetchCreators(column);
-    return column;
+    fetchCreators();
+    return CreatorsColumn::create(size);
+}
+CCNode* creatorFace(std::string const& name, std::string const& handle, std::int64_t imageId, float radius) {
+    return CreatorFace::create({name, handle, imageId}, radius);
+}
+void setCreators(matjson::Value const& body) {
+    static std::string shown;
+    std::string now = body.dump(matjson::NO_INDENTATION);
+    if (now == shown || !readList(body)) return;
+    shown = std::move(now);
+    g_loaded = true;
+    g_line = body["line"].asString().unwrapOr(g_line);
+    g_invite = body["invite"].asBool().unwrapOr(true);
+    const auto link = body["discord"].asString().unwrapOr("");
+    g_discord = link.rfind("https://discord.gg/", 0) == 0 || link.rfind("https://discord.com/invite/", 0) == 0 ? link : "";
+    ++g_changes;
 }
 
 } // namespace nexlevel::mod

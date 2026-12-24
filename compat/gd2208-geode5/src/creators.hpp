@@ -1,10 +1,16 @@
 #pragma once
-// Creators: people who make videos about NexLevel. The list comes from creators.json in the
-// NexLevel repository (so new names show up without an update), with a built-in copy as fallback.
-// Each row shows the TikTok profile picture and opens the profile in the browser.
+// Creators: people who make videos about NexLevel, in a column next to the menu. The owner edits it
+// in Staff panel > Creators (community server); creators.json in the NexLevel repository and a
+// built-in copy are used when the server can't be reached.
 #include <Geode/Geode.hpp>
 
+#include <cstdint>
+#include <string>
+
 namespace nexlevel::mod {
-// The scrolling Creators column shown on the right of the NexLevel menu.
 cocos2d::CCNode* createCreatorsColumn(cocos2d::CCSize size);
+// Their round picture with the turning TikTok-coloured ring (imageId: on the community server, 0: from TikTok).
+cocos2d::CCNode* creatorFace(std::string const& name, std::string const& handle, std::int64_t imageId, float radius);
+// The column as the server sends it (after the owner changed it): shown at once.
+void setCreators(matjson::Value const& body);
 }

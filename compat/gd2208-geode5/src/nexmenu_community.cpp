@@ -8,11 +8,13 @@
 #include "nexmenu.hpp"
 
 #include "community_client.hpp"
+#include "creators.hpp"
 #include "geode_compat.hpp"
 #include "intro_anim.hpp"
 #include "level_thumbs.hpp"
 #include "toast.hpp"
 #include "ui_common.hpp"
+#include "ui_list.hpp"
 
 #include <nexlevel/core/sync/level_settings.hpp>
 
@@ -647,188 +649,6 @@ CCNode* framedAvatar(const std::string& name, const std::string& frame, float ra
     node->addChild(av);
     return node;
 }
-
-bool mouseInside(CCNode* n, CCPoint mouse) {
-    const auto p = n->convertToNodeSpace(mouse);
-    const auto s = n->getContentSize();
-    return p.x >= 0.f && p.y >= 0.f && p.x <= s.width && p.y <= s.height;
-}
-// Is this node in the popup on top (not under another one)?
-bool inTopWindow(CCNode* node) {
-    auto* scene = CCDirector::sharedDirector()->getRunningScene();
-    if (!scene) return false;
-    CCNode* top = nullptr;
-    for (auto* child : CCArrayExt<CCNode*>(scene->getChildren())) {
-        if (typeinfo_cast<FLAlertLayer*>(child) && (!top || child->getZOrder() >= top->getZOrder())) top = child;
-    }
-    for (auto* n = node; n; n = n->getParent()) {
-        if (n == top) return true;
-    }
-    return false;
-}
-// Lights up a card you can open while the mouse is on it. Put it right after the card, under what
-// the card shows. Only in the window on top, and only where the list isn't cut off.
-class HoverCard : public CCNode {
-public:
-    static HoverCard* create(CCSize size, float radius, CCNode* list) {
-        auto* ret = new HoverCard();
-        ret->init();
-        ret->autorelease();
-        ret->setContentSize(size);
-        ret->setAnchorPoint({.5f, .5f});
-        ret->m_list = list;
-        ret->m_light = kit::highlight(size, radius);
-        if (ret->m_light) {
-            ret->m_light->setPosition({size.width / 2.f, size.height / 2.f});
-            ret->m_light->setVisible(false);
-            ret->addChild(ret->m_light);
-#ifdef GEODE_IS_DESKTOP
-            ret->schedule(schedule_selector(HoverCard::check), 0.f);
-#endif
-        }
-        return ret;
-    }
-
-private:
-    CCNode* m_list = nullptr;  // an ancestor: lives longer than this
-    CCNode* m_light = nullptr;
-    float m_shown = 0.f;
-
-    void check(float dt) {
-        const auto mouse = geode::cocos::getMousePos();
-        const bool on = mouseInside(this, mouse) && (!m_list || mouseInside(m_list, mouse)) && inTopWindow(this);
-        const float step = std::min(dt, .05f) / .1f;  // a tenth of a second to light up
-        m_shown = std::clamp(m_shown + (on ? step : -step), 0.f, 1.f);
-        m_light->setVisible(m_shown > 0.f);
-        if (auto* c = typeinfo_cast<CCRGBAProtocol*>(m_light)) c->setOpacity(static_cast<GLubyte>(255.f * m_shown));
-    }
-};
-
-// A list that scrolls: mouse wheel, dragging, and a thin bar on the right. Rows are added from the
-// top; each one has its own menu, so what is scrolled out of view can't be tapped.
-class ScrollList : public CCNode {
-public:
-    struct Row {
-        CCNode* node = nullptr;
-        CCMenu* menu = nullptr;
-        void put(CCNode* n, float x, float y) const {
-            n->setPosition({x, y});
-            node->addChild(n);
-        }
-        void button(CCMenuItemSpriteExtra* b, float x, float y) const {
-            b->setPosition({x, y});
-            menu->addChild(b);
-        }
-        CCLabelTTF* text(const std::string& s, float size, float x, float y, ccColor3B c = kit::kText, int weight = 0, float maxW = 0.f,
-                         CCPoint anchor = {0.f, .5f}) const {
-            auto* l = kit::text(s, size, c, weight);
-            l->setAnchorPoint(anchor);
-            if (maxW > 0.f && l->getContentSize().width > maxW) l->setScale(maxW / l->getContentSize().width);
-            put(l, x, y);
-            return l;
-        }
-    };
-    // remember: where the list was scrolled to, kept when it is built again.
-    static ScrollList* create(CCSize size, float* remember = nullptr) {
-        auto* ret = new ScrollList();
-        ret->init();
-        ret->autorelease();
-        ret->setContentSize(size);
-        ret->setAnchorPoint({0.f, 0.f});
-        ret->m_remember = remember;
-        ret->m_scroll = ScrollLayer::create(size);
-        ret->m_scroll->setAnchorPoint({0.f, 0.f});
-        ret->m_scroll->setPosition({0.f, 0.f});
-        ret->addChild(ret->m_scroll);
-        ret->schedule(schedule_selector(ScrollList::tick), 0.f);
-        return ret;
-    }
-    float rowWidth() const { return getContentSize().width - 7.f; }  // the bar's place on the right
-    Row row(float height, float gap = 3.5f) {
-        Row r;
-        r.node = CCNode::create();
-        r.node->setContentSize({rowWidth(), height});
-        r.node->setAnchorPoint({0.f, 0.f});
-        r.menu = CCMenu::create();
-        r.menu->setContentSize({rowWidth(), height});
-        r.menu->ignoreAnchorPointForPosition(false);
-        r.menu->setAnchorPoint({0.f, 0.f});
-        r.menu->setPosition({0.f, 0.f});
-        r.node->addChild(r.menu, 10);
-        m_scroll->m_contentLayer->addChild(r.node);
-        m_rows.push_back(r);
-        m_gaps.push_back(gap);
-        return r;
-    }
-    void clear() {
-        m_scroll->m_contentLayer->removeAllChildren();
-        m_rows.clear();
-        m_gaps.clear();
-    }
-    float fromTop() const { return m_scroll->getScrollFromTop(); }
-    float contentHeight() const { return m_scroll->m_contentLayer->getContentSize().height; }
-    // After the last row. bottom: show the end (chats), or fromEnd points above it.
-    void finish(bool bottom = false, std::optional<float> fromEnd = std::nullopt) {
-        const CCSize view = getContentSize();
-        float total = 0.f;
-        for (std::size_t i = 0; i < m_rows.size(); ++i) total += m_rows[i].node->getContentSize().height + m_gaps[i];
-        const float full = std::max(total, view.height);
-        m_scroll->m_contentLayer->setContentSize({view.width, full});
-        float y = bottom ? total : full;  // a short chat sits at the bottom, a short list at the top
-        for (std::size_t i = 0; i < m_rows.size(); ++i) {
-            y -= m_rows[i].node->getContentSize().height;
-            m_rows[i].node->setPosition({0.f, y});
-            y -= m_gaps[i];
-        }
-        m_scroll->scrollToFromTop(bottom && fromEnd ? std::max(0.f, full - *fromEnd) : bottom ? full : m_remember ? *m_remember : 0.f);
-        if (m_track) m_track->removeFromParent();
-        if (m_thumb) m_thumb->removeFromParent();
-        m_track = m_thumb = nullptr;
-        if (total > view.height + 1.f) {
-            m_track = kit::pill({2.6f, view.height}, kit::rgba(42, 45, 85, 1.f), ccColor4F{0, 0, 0, 0}, 0.f);
-            m_track->setPosition({view.width - 1.5f, view.height / 2.f});
-            addChild(m_track, 5);
-            m_thumb = kit::pill({2.6f, std::max(14.f, view.height * view.height / total)}, kit::rgba(kit::kViolet, 1.f), ccColor4F{0, 0, 0, 0}, 0.f);
-            addChild(m_thumb, 6);
-        }
-        m_settle = 8;
-        tick(0.f);
-    }
-
-private:
-    ScrollLayer* m_scroll = nullptr;
-    std::vector<Row> m_rows;
-    std::vector<float> m_gaps;
-    float* m_remember = nullptr;
-    CCNode* m_track = nullptr;
-    CCNode* m_thumb = nullptr;
-    int m_settle = 0;
-
-    void tick(float) {
-        const float view = getContentSize().height, content = m_scroll->m_contentLayer->getContentSize().height;
-        const float top = m_scroll->getScrollFromTop();
-        if (m_remember) *m_remember = std::max(0.f, top);
-        if (m_thumb) {
-            const float h = m_thumb->getContentSize().height, range = std::max(1.f, content - view);
-            m_thumb->setPosition({getContentSize().width - 1.5f, view - h / 2.f - std::clamp(top / range, 0.f, 1.f) * (view - h)});
-        }
-        const float y0 = m_scroll->m_contentLayer->getPositionY();
-        for (auto& r : m_rows) {
-            const float mid = y0 + r.node->getPositionY() + r.node->getContentSize().height / 2.f;
-            r.menu->setEnabled(mid > 0.f && mid < view);  // half hidden rows don't take taps outside the list
-        }
-        if (m_settle > 0 && isRunning()) {  // buttons before the list itself, so a tap isn't taken for a drag
-            --m_settle;
-            auto* dispatcher = CCDirector::sharedDirector()->getTouchDispatcher();
-            if (auto* mine = dispatcher->findHandler(m_scroll)) {
-                const int prio = mine->getPriority();
-                for (auto& r : m_rows) {
-                    if (auto* h = dispatcher->findHandler(r.menu); h && h->getPriority() != prio - 1) dispatcher->setPriority(prio - 1, r.menu);
-                }
-            }
-        }
-    }
-};
 
 ccColor3B lighter(ccColor3B c, int by = 80) {
     return {static_cast<GLubyte>(std::min(255, c.r + by)), static_cast<GLubyte>(std::min(255, c.g + by)), static_cast<GLubyte>(std::min(255, c.b + by))};
@@ -2735,7 +2555,7 @@ public:
 
 private:
     static constexpr float kW = 460.f, kH = 290.f;
-    enum TabId { Users, Pictures, Reports, Content, Team, Log, Notice };
+    enum TabId { Users, Pictures, Reports, Content, Team, Log, Notice, CreatorsTab };
     enum Act { Warn, Mute1, Mute24, Mute168, Unmute, Ban24, Ban168, BanForever, Unban, RemovePic, BlockPics, ClearBio, HidePosts, Logout, SaveNote };
     int m_tab = Users;
     int m_kind = 0;  // content: posts, requests, works; pictures: sent ones, profile pictures
@@ -2748,7 +2568,9 @@ private:
     std::set<std::string> m_editPerms;
     bool m_loading = false;
     std::string m_query;
-    float m_offsets[7] = {};
+    matjson::Value m_creators;      // the Creators column as saved: list, line, box, Discord link
+    std::optional<arc::TaskHandle<void>> m_pick;
+    float m_offsets[8] = {};
     TextInput* m_input = nullptr;   // search / new staff / notice text
     TextInput* m_input2 = nullptr;  // staff note / notice minutes
     std::vector<CCNode*> m_dyn;
@@ -2827,6 +2649,7 @@ private:
             case Content: path = std::string("/v1/admin/content?kind=") + kinds[m_kind]; key = "content"; break;
             case Team: path = "/v1/admin/staff"; key = "staff"; break;
             case Log: path = "/v1/admin/log"; key = "log"; break;
+            case CreatorsTab: path = "/v1/creators"; key = "creators"; break;
             default: break;
         }
         m_loading = !path.empty();
@@ -2838,6 +2661,7 @@ private:
                 self->m_loading = false;
                 self->m_items = listOf(body, k.c_str());
                 if (tab == Team && status == 200) self->m_roles = body["roles"];
+                if (tab == CreatorsTab && status == 200) self->m_creators = body;
                 if (status != 200) toast("Staff", status == 0 ? "Can't reach the community server" : body["error"].asString().unwrapOr("Couldn't load"), ToastKind::Error);
                 self->rebuild();
             });
@@ -2855,6 +2679,7 @@ private:
     }
     // ---- drawing
     void rebuild() {
+        if (m_tab == CreatorsTab && m_input && m_input2) keepTyped();
         const std::string typed = m_input ? std::string(m_input->getString()) : m_tab == Users ? m_query : std::string();
         for (auto* n : m_dyn) n->removeFromParent();
         m_dyn.clear();
@@ -2873,10 +2698,11 @@ private:
         };
         const T tabs[] = {{Users, "Users", kit::kViolet, nullptr}, {Pictures, "Pictures " + n("pictures"), kPink, "pictures"},
                           {Reports, "Reports " + n("reports"), kGold, "reports"}, {Content, "Content", kit::kViolet, "hide"},
-                          {Team, "Staff team", kGold, nullptr}, {Log, "Log", kit::kTeal, "log"}, {Notice, "Notice", kit::kViolet, "notice"}};
+                          {Team, "Staff team", kGold, nullptr}, {Log, "Log", kit::kTeal, "log"}, {Notice, "Notice", kit::kViolet, "notice"},
+                          {CreatorsTab, "Creators", kPink, nullptr}};
         float x = 14.f;
         for (auto const& t : tabs) {
-            if (t.perm && !can(t.perm)) continue;
+            if ((t.perm && !can(t.perm)) || (t.id == CreatorsTab && !isOwner())) continue;
             auto* b = chipButton(t.name, t.color, m_tab == t.id, this, menu_selector(StaffPopup::onTab), t.id, 6.8f);
             const float w = b->getContentSize().width;
             put(b, {x + w / 2.f, 249.f}, true);
@@ -2889,6 +2715,7 @@ private:
             case Content: buildContent(); break;
             case Team: buildTeam(typed); break;
             case Log: buildLog(); break;
+            case CreatorsTab: buildCreators(); break;
             default: buildNotice(typed); break;
         }
     }
@@ -3286,6 +3113,182 @@ private:
         put(kit::button("Clear notice", {90.f, 20.f}, kit::Style::Secondary, this, menu_selector(StaffPopup::onClearNotice), 7.5f), {kW / 2.f - 60.f, 118.f}, true);
         put(kit::button("Send to everyone", {116.f, 20.f}, kit::Style::Primary, this, menu_selector(StaffPopup::onSendNotice), 7.5f), {kW / 2.f + 52.f, 118.f}, true);
     }
+    // -- the Creators column next to the menu (owner only)
+    void buildCreators() {
+        if (!m_creators.isObject()) {
+            text(m_loading ? "Loading..." : "Couldn't load", 8.f, {kW / 2.f, 120.f}, kit::kMuted, 0, {.5f, .5f});
+            return;
+        }
+        text("The first one is the big card", 6.f, {15.f, 226.f}, kit::kMuted);
+        put(kit::button("+ Add creator", {66.f, 16.f}, kit::Style::Primary, this, menu_selector(StaffPopup::onAddCreator), 6.8f), {272.f, 226.f}, true);
+        if (m_items.empty()) text("Nobody in the list", 8.f, {158.f, 120.f}, kit::kMuted, 0, {.5f, .5f});
+        auto* list = makeList(300.f, 200.f, 12.f, 12.f);
+        const float w = list->rowWidth();
+        constexpr float h = 28.f;
+        for (std::size_t i = 0; i < m_items.size(); ++i) {
+            auto const& c = m_items[i];
+            const int tag = static_cast<int>(i);
+            auto r = list->row(h, 3.f);
+            rowCard(r, w, h);
+            r.put(creatorFace(str(c, "name"), str(c, "handle"), num(c, "image_id"), 9.f), 16.f, h / 2.f);
+            float x = w - 6.f;
+            auto button = [&](const char* caption, float bw, kit::Style st, SEL_MenuHandler sel) {
+                r.button(smallButton(caption, bw, st, this, sel, tag), x - bw / 2.f, h / 2.f);
+                x -= bw + 3.f;
+            };
+            button("Remove", 36.f, kit::Style::Danger, menu_selector(StaffPopup::onRemoveCreator));
+            button("Picture", 34.f, kit::Style::Secondary, menu_selector(StaffPopup::onCreatorPicture));
+            button("Edit", 24.f, kit::Style::Secondary, menu_selector(StaffPopup::onEditCreator));
+            if (i > 0) button("Up", 20.f, kit::Style::Secondary, menu_selector(StaffPopup::onCreatorUp));
+            const char* from = num(c, "pic") > 0 ? "your picture" : num(c, "image_id") > 0 ? "NexLevel picture" : "TikTok picture";
+            r.text(str(c, "name"), 7.4f, 31.f, 18.5f, kit::kText, 1, x - 33.f);
+            r.text("@" + str(c, "handle") + "  -  " + from, 5.6f, 31.f, 8.5f, kit::kMuted, 0, x - 33.f);
+        }
+        list->finish();
+        // the column itself
+        const float left = 330.f, right = 434.f;
+        box({128.f, 224.f}, {383.f, 124.f});
+        text("Panel", 8.6f, {left, 223.f}, kit::kText, 1);
+        text("Line under the title", 6.4f, {left, 205.f}, kit::kText, 1);
+        put(field({108.f, 17.f}), {383.f, 191.f});
+        m_input = lineInput(98.f, "They make videos about NexLevel", 40, m_lineTyped.value_or(str(m_creators, "line")), nullptr);
+        put(m_input, {383.f, 191.f});
+        text("\"Want to be here?\" box", 6.4f, {left, 167.f}, kit::kText, 1);
+        auto* toggle = kit::Toggle::create(flag(m_creators, "invite"));
+        toggle->setScale(.72f);
+        auto* holder = CCNode::create();
+        holder->setContentSize({24.f, 14.f});
+        toggle->setPosition({12.f, 7.f});
+        holder->addChild(toggle);
+        put(CCMenuItemSpriteExtra::create(holder, this, menu_selector(StaffPopup::onCreatorsBox)), {right - 9.f, 167.f}, true);
+        text("Discord link", 6.4f, {left, 146.f}, kit::kText, 1);
+        put(field({108.f, 17.f}), {383.f, 132.f});
+        m_input2 = lineInput(98.f, "https://discord.gg/...", 60, m_linkTyped.value_or(str(m_creators, "discord")), nullptr);
+        put(m_input2, {383.f, 132.f});
+        text("Without a link the button is hidden", 5.6f, {left, 117.f}, kit::kMuted, 0, {0.f, .5f}, 108.f);
+        put(kit::button("Save", {60.f, 17.f}, kit::Style::Primary, this, menu_selector(StaffPopup::onSaveCreators), 7.5f), {383.f, 96.f}, true);
+        text("Everyone sees it when they", 5.6f, {left, 74.f}, kit::kMuted, 0, {0.f, .5f}, 108.f);
+        text("open the menu (2.2.0 or later)", 5.6f, {left, 66.f}, kit::kMuted, 0, {0.f, .5f}, 108.f);
+    }
+    std::optional<std::string> m_lineTyped, m_linkTyped;  // kept while the page is drawn again
+    void keepTyped() {
+        if (m_input) m_lineTyped = std::string(m_input->getString());
+        if (m_input2) m_linkTyped = std::string(m_input2->getString());
+    }
+    // Sends the whole column; the server checks it and answers with what everyone gets.
+    void saveCreators(std::vector<matjson::Value> const& list, const std::string& done, FormPopup* form = nullptr) {
+        auto body = m_creators;
+        body["creators"] = list;
+        Ref<StaffPopup> self = this;
+        Ref<FormPopup> popup = form;
+        community::send("PUT", "/v1/admin/creators", body, [self, popup, done](int status, matjson::Value const& res) {
+            if (status != 200) {
+                const auto why = res["error"].asString().unwrapOr(status == 0 ? "Can't reach the community server" : "Try again later");
+                if (popup) popup->failed(why);
+                else toast("Creators", why, ToastKind::Error);
+                self->reload();
+                return;
+            }
+            toast("Creators", done, ToastKind::Success);
+            if (popup) popup->done();
+            setCreators(res);
+            if (self->m_tab != CreatorsTab) return;
+            self->m_creators = res;
+            self->m_items = listOf(res, "creators");
+            self->later();
+        });
+    }
+    void creatorForm(std::size_t index) {
+        keepTyped();
+        const bool isNew = index >= m_items.size();
+        const auto old = isNew ? matjson::Value::object() : m_items[index];
+        Ref<StaffPopup> self = this;
+        auto* p = FormPopup::create(isNew ? "Add a creator" : "Edit creator", "Picture: the one you upload, or their NexLevel one, or the one on TikTok",
+                                    {{"Name", "KingZac", 32, false, str(old, "name")},
+                                     {"TikTok", "https://www.tiktok.com/@name", 80, false, str(old, "handle").empty() ? "" : "@" + str(old, "handle")},
+                                     {"Name in Geometry Dash (optional)", "Only if they use NexLevel", 20, false, str(old, "gd")}},
+                                    {}, false, "", "Save", [self, index, isNew, old](FormPopup* form, std::vector<std::string> const& v, std::set<std::string> const&) {
+                                        auto list = self->m_items;
+                                        auto c = old;
+                                        c["name"] = v[0];
+                                        c["handle"] = v[1];
+                                        c["gd"] = v[2];
+                                        if (isNew) list.push_back(c);
+                                        else if (index < list.size()) list[index] = c;
+                                        self->saveCreators(list, isNew ? "Added" : "Saved", form);
+                                    });
+        if (p) p->show();
+    }
+    void onAddCreator(CCObject*) { creatorForm(m_items.size()); }
+    void onEditCreator(CCObject* s) { creatorForm(static_cast<std::size_t>(static_cast<CCNode*>(s)->getTag())); }
+    void onCreatorUp(CCObject* s) {
+        const auto i = static_cast<std::size_t>(static_cast<CCNode*>(s)->getTag());
+        if (i == 0 || i >= m_items.size()) return;
+        keepTyped();
+        auto list = m_items;
+        std::swap(list[i], list[i - 1]);
+        saveCreators(list, "Order saved");
+    }
+    void onRemoveCreator(CCObject* s) {
+        const auto i = static_cast<std::size_t>(static_cast<CCNode*>(s)->getTag());
+        if (i >= m_items.size()) return;
+        keepTyped();
+        const auto handle = str(m_items[i], "handle");
+        Ref<StaffPopup> self = this;
+        ui::quickPopup("Remove this creator?", str(m_items[i], "name") + " won't be in the Creators column anymore.", "Cancel", "Remove", [self, handle](FLAlertLayer*, bool yes) {
+            if (!yes) return;
+            auto list = self->m_items;
+            std::erase_if(list, [&](matjson::Value const& c) { return str(c, "handle") == handle; });
+            self->saveCreators(list, "Removed");
+        });
+    }
+    void onCreatorPicture(CCObject* s) {
+        const auto i = static_cast<std::size_t>(static_cast<CCNode*>(s)->getTag());
+        if (i >= m_items.size()) return;
+        keepTyped();
+        const auto handle = str(m_items[i], "handle");
+        Ref<StaffPopup> self = this;
+        utils::file::FilePickOptions opts;
+        opts.filters.push_back({"Images", {"*.png", "*.jpg", "*.jpeg"}});
+        m_pick = geode::async::spawn(utils::file::pick(utils::file::PickMode::OpenFile, opts), [self, handle](utils::file::PickResult res) {
+            if (res.isErr()) {
+                toast("Couldn't open the file picker", res.unwrapErr(), ToastKind::Error);
+                return;
+            }
+            auto path = std::move(res).unwrap();
+            if (!path) return;  // cancelled
+            auto bytes = utils::file::readBinary(*path);
+            const auto png = bytes.isErr() ? std::vector<std::uint8_t>() : squarePng(bytes.unwrap(), 256);
+            if (png.empty()) {
+                toast("Couldn't use this picture", "Try a PNG or JPG", ToastKind::Error);
+                return;
+            }
+            const auto b64 = utils::base64::encode(std::span<const std::uint8_t>(png.data(), png.size()), utils::base64::Base64Variant::Normal);
+            toast("Uploading...", "", ToastKind::Info);
+            community::send("POST", "/v1/admin/creators/picture", matjson::makeObject({{"png", b64}}), [self, handle](int status, matjson::Value const& r) {
+                if (status != 200) {
+                    toast("Couldn't upload", r["error"].asString().unwrapOr("Try again later"), ToastKind::Error);
+                    return;
+                }
+                auto list = self->m_items;
+                for (auto& c : list) {
+                    if (str(c, "handle") == handle) c["pic"] = num(r, "id");
+                }
+                self->saveCreators(list, "Picture changed");
+            });
+        });
+    }
+    void onCreatorsBox(CCObject*) {
+        keepTyped();
+        m_creators["invite"] = !flag(m_creators, "invite");
+        later();
+    }
+    void onSaveCreators(CCObject*) {
+        keepTyped();
+        m_creators["line"] = m_lineTyped.value_or("");
+        m_creators["discord"] = m_linkTyped.value_or("");
+        saveCreators(m_items, "Saved");
+    }
     // ---- actions
     void call(const std::string& method, const std::string& path, matjson::Value body, const std::string& done, std::function<void(matjson::Value const&)> after = nullptr) {
         Ref<StaffPopup> self = this;
@@ -3310,6 +3313,8 @@ private:
         m_selected = 0;
         m_query.clear();
         m_input = nullptr;
+        m_lineTyped.reset();
+        m_linkTyped.reset();
         reload();
     }
     void onKind(CCObject* s) {
@@ -6137,6 +6142,7 @@ CCNode* nameAvatar(std::string const& name, ccColor3B color, float radius) {
     return AccountFace::create([name] { return accountNamed(name); }, name, color, radius);
 }
 
+CCTexture2D* roundPictureById(std::int64_t id) { return roundPicture(id); }
 CCTexture2D* roundTexture(std::vector<std::uint8_t> const& bytes, CCImage::EImageFormat format) { return makeTexture(bytes, true, format); }
 
 void openPlayer(std::int64_t account) {

@@ -71,6 +71,8 @@ void clearUnreadNotifications();  // the bell's number, right away
 cocos2d::CCNode* accountAvatar(std::int64_t account, std::string const& name, cocos2d::ccColor3B color, float radius);
 // The same when only the GD name is known (public rooms).
 cocos2d::CCNode* nameAvatar(std::string const& name, cocos2d::ccColor3B color, float radius);
+// A picture on the community server, round; null while it downloads (ask again).
+cocos2d::CCTexture2D* roundPictureById(std::int64_t id);
 // A picture file (PNG, JPEG) cut to a circle with a soft edge; null if it can't be read.
 cocos2d::CCTexture2D* roundTexture(std::vector<std::uint8_t> const& bytes, cocos2d::CCImage::EImageFormat format);
 void openPlayer(std::int64_t account);  // NexLevel profile; GD's own page if they don't have one

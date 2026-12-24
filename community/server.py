@@ -69,7 +69,10 @@ LIMITS = {
     "team": (10, DAY), "team_invite": (60, DAY), "team_message": (60, 600),
     "showcase": (5, DAY), "report": (20, DAY), "friend": (60, DAY), "message": (60, 600), "invite": (40, 3600), "search": (120, 3600), "image": (30, DAY), "attachment": (20, DAY), "room": (30, DAY), "objects": (120, 3600), "like": (120, 3600), "profile": (30, 3600), "auth": (10, 600),
 }
-MAX = {"team_name": 30, "team_role": 20, "note": 300, "dm": 500, "code": 24, "notice": 140, "title": 80, "body": 2000, "about": 300, "level_name": 40, "info": 80, "credits": 120, "message": 300, "reason": 300}
+# The Creators column until the owner changes it (Staff panel > Creators).
+CREATORS = {"line": "They make videos about NexLevel", "invite": True, "discord": "",
+            "creators": [{"name": "KingZac", "handle": "kingzac6374", "account": 0, "pic": 0}]}
+MAX = {"creator": 32, "line": 40, "link": 60, "team_name": 30, "team_role": 20, "note": 300, "dm": 500, "code": 24, "notice": 140, "title": 80, "body": 2000, "about": 300, "level_name": 40, "info": 80, "credits": 120, "message": 300, "reason": 300}
 
 SCHEMA = """
 PRAGMA journal_mode=WAL;
@@ -79,6 +82,7 @@ CREATE TABLE IF NOT EXISTS accounts (
     skills TEXT NOT NULL DEFAULT '{}', frame TEXT NOT NULL DEFAULT 'none',
     notify TEXT NOT NULL DEFAULT '{"requests":true,"replies":true,"applications":true}',
     rooms_hosted INTEGER NOT NULL DEFAULT 0, objects_placed INTEGER NOT NULL DEFAULT 0, collabs INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, account_id INTEGER NOT NULL, expires INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS recruit (
     id INTEGER PRIMARY KEY, author INTEGER NOT NULL, level_name TEXT NOT NULL, level_id INTEGER, info TEXT NOT NULL,
@@ -1022,6 +1026,60 @@ class Community:
         self.log(me, "staff removed", target)
         return self.staff_list(me)
 
+    # -- the Creators column next to the menu
+    def creators(self):
+        r = self.one("SELECT value FROM settings WHERE key='creators'")
+        saved = json.loads(r["value"]) if r else CREATORS
+        out = []
+        for c in saved["creators"]:
+            face = self.avatar_of(c["account"]) if c["account"] else {}  # their NexLevel picture, once approved
+            out.append({"name": c["name"], "handle": c["handle"], "gd": self.name_of(c["account"]) if c["account"] else "", "pic": c["pic"],
+                        "image_id": c["pic"] or (face.get("image_id", 0) if face.get("type") == "image" else 0)})
+        return {"line": saved["line"], "invite": saved["invite"], "discord": saved["discord"], "creators": out}
+
+    def creators_set(self, me: int, body):
+        """The whole column at once."""
+        self.owner_only(me)
+        items = body.get("creators")
+        if not isinstance(items, list) or len(items) > 50 or any(not isinstance(c, dict) for c in items):
+            raise ApiError(400, "Bad list")
+        out = []
+        for c in items:
+            name = clean_text(c.get("name"), "creator")
+            link = str(c.get("handle") or "").strip()
+            m = re.fullmatch(r"(?:https?://)?(?:www\.|m\.)?tiktok\.com/@([A-Za-z0-9_.]{2,32})(?:[/?#].*)?", link) or re.fullmatch(r"@?([A-Za-z0-9_.]{2,32})", link)
+            if not m or m[1].lower().endswith("tiktok.com"):
+                raise ApiError(400, f"{name}: write their TikTok like @name, or paste the link of their profile")
+            handle = m[1]
+            if any(x["handle"].lower() == handle.lower() for x in out):
+                raise ApiError(400, f"@{handle} is already in the list")
+            account, gd = 0, str(c.get("gd") or "").strip()
+            if gd:
+                acc = self.one("SELECT account_id FROM accounts WHERE username=? COLLATE NOCASE", gd)
+                if not acc:
+                    raise ApiError(400, f"Nobody on NexLevel is called {gd[:20]}")
+                account = acc["account_id"]
+            pic = c.get("pic") or 0
+            if pic and (not isinstance(pic, int) or not self.one("SELECT 1 FROM images WHERE id=? AND kind='creator'", pic)):
+                raise ApiError(400, "Bad picture")
+            out.append({"name": name, "handle": handle, "account": account, "pic": pic})
+        link = clean_text(body.get("discord", ""), "link", required=False)
+        if link and not re.fullmatch(r"https://(discord\.gg|discord\.com/invite)/[A-Za-z0-9-]{2,32}", link):
+            raise ApiError(400, "The Discord link must look like https://discord.gg/name")
+        saved = {"line": clean_text(body.get("line", ""), "line", required=False) or CREATORS["line"], "invite": bool(body.get("invite")), "discord": link, "creators": out}
+        self.run("INSERT INTO settings(key, value) VALUES ('creators', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", json.dumps(saved))
+        used = {c["pic"] for c in out}
+        for r in self.q("SELECT id FROM images WHERE kind='creator' AND created<?", now() - DAY):  # replaced ones
+            if r["id"] not in used:
+                self.run("DELETE FROM images WHERE id=?", r["id"])
+        self.log(me, "creators changed", None, ", ".join(c["name"] for c in out))
+        return self.creators()
+
+    def creators_picture(self, me: int, body):
+        self.owner_only(me)
+        data = clean_png(body.get("png"), 256, 256, 200 * 1024)
+        return {"id": self.run("INSERT INTO images(author, data, created, kind) VALUES (?,?,?,'creator')", me, data, now())}
+
     # -- level pictures (taken by the mod in the editor): small PNGs
     def image_upload(self, me: int, body):
         self.limit(me, "image")
@@ -1652,6 +1710,9 @@ class Community:
             ("PUT", r"/v1/me", lambda m, b, p, h: self.update_profile(need(h), b)),
             ("POST", r"/v1/me/activity", lambda m, b, p, h: self.activity(need(h), b)),
             ("GET", r"/v1/profile/(\d+)", lambda m, b, p, h: self.profile_for(int(m[1]), h)),
+            ("GET", r"/v1/creators", lambda m, b, p, h: self.creators()),
+            ("PUT", r"/v1/admin/creators", lambda m, b, p, h: self.creators_set(need(h), b)),
+            ("POST", r"/v1/admin/creators/picture", lambda m, b, p, h: self.creators_picture(need(h), b)),
             ("GET", r"/v1/account", lambda m, b, p, h: self.account_named(p)),
             ("GET", r"/v1/recruit", lambda m, b, p, h: self.recruit_list(p, h)),
             ("POST", r"/v1/recruit", lambda m, b, p, h: self.recruit_create(need(h), b)),
@@ -1774,7 +1835,7 @@ def make_handler(service: Community):
             length = int(length) if length.isascii() and length.isdigit() else MAX_IMAGE_BODY + 1
             # Caddy adds the address it saw as the last one; what the client wrote before it isn't trusted
             address = (self.headers.get("X-Forwarded-For") or self.client_address[0]).split(",")[-1].strip()
-            limit = MAX_IMAGE_BODY if self.path in ("/v1/image", "/v1/me/picture", "/v1/attachment") else MAX_BODY
+            limit = MAX_IMAGE_BODY if self.path in ("/v1/image", "/v1/me/picture", "/v1/attachment", "/v1/admin/creators/picture") else MAX_BODY
             if length > limit:
                 status, data = 413, {"error": "Too big"}
             else:

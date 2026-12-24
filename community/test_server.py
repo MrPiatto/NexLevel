@@ -357,6 +357,31 @@ class CommunityTest(unittest.TestCase):
         self.assertEqual((answers[0], answers[-1]), (200, 429))
         self.assertEqual(self.b.call("GET", "/v1/me")[0], 200)
 
+    def test_creators(self):
+        view = Client(self.svc).call("GET", "/v1/creators")[1]
+        self.assertEqual([c["handle"] for c in view["creators"]], ["kingzac6374"])
+        self.dev.call("POST", "/v1/admin/staff", {"account_id": 3, "role": "admin"})
+        self.assertEqual(self.b.call("PUT", "/v1/admin/creators", view)[0], 403)  # the owner only
+        pid = self.dev.call("POST", "/v1/admin/creators/picture", {"png": self.png(64, 64)})[1]["id"]
+        self.assertEqual(Client(self.svc).call("GET", f"/v1/image/{pid}")[0], 200)
+        new = {"line": "Watch them!", "invite": False, "discord": "https://discord.gg/nexlevel", "creators": [
+            {"name": "Ktusy", "handle": "https://www.tiktok.com/@ktusy.gd?lang=it", "gd": "ktusy"}, dict(view["creators"][0], pic=pid)]}
+        status, saved = self.dev.call("PUT", "/v1/admin/creators", new)
+        self.assertEqual(status, 200, saved)
+        got = Client(self.svc).call("GET", "/v1/creators")[1]
+        self.assertEqual(got, saved)
+        self.assertEqual([(c["name"], c["handle"], c["gd"], c["image_id"]) for c in got["creators"]], [("Ktusy", "ktusy.gd", "Ktusy", 0), ("KingZac", "kingzac6374", "", pid)])
+        mine = self.a.call("POST", "/v1/me/picture", {"png": self.png(64, 64)})[1]["id"]
+        self.assertEqual(self.a.call("GET", "/v1/creators")[1]["creators"][0]["image_id"], mine)  # waiting: only they see it
+        self.assertEqual(self.b.call("GET", "/v1/creators")[1]["creators"][0]["image_id"], 0)
+        self.dev.call("POST", "/v1/admin/picture", {"account_id": 2, "action": "approve"})
+        self.assertEqual(self.b.call("GET", "/v1/creators")[1]["creators"][0]["image_id"], mine)
+        for bad in ({"discord": "https://evil.example/x"}, {"creators": [{"name": "X", "handle": "https://evil.example/@x"}]}, {"creators": [{"name": "", "handle": "x1"}]},
+                    {"creators": [{"name": "X", "handle": "same"}, {"name": "Y", "handle": "@Same"}]}, {"creators": [{"name": "X", "handle": "x1", "gd": "nobody"}]},
+                    {"creators": [{"name": "X", "handle": "x1", "pic": mine}]}, {"creators": "x"}):
+            self.assertEqual(self.dev.call("PUT", "/v1/admin/creators", dict(new, **bad))[0], 400, bad)
+        self.assertEqual(self.dev.call("GET", "/v1/creators")[1]["line"], "Watch them!")  # a refused change changes nothing
+
     def test_verifier(self):
         self.assertEqual(self.b.call("PUT", "/v1/me", {"skills": {"verifying": 4}})[0], 200)
         self.assertEqual(self.a.call("POST", "/v1/recruit", {"level_name": "Hard one", "roles": ["verifier"], "description": "d"})[0], 200)

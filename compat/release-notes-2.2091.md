@@ -6,6 +6,7 @@
 - **New notifications** with pictures and buttons, a **bell** with all of them, and nothing pops up while you play a level.
 - **Your own keys** for the NexLevel menu (F6), Look here (F7) and the room chat (T).
 - **Profile pictures** wherever a player shows up: room chat, history, cursors, rooms, applicants.
+- **Creators:** a new look for the column next to the menu.
 - **Chats:** all your chats in one page, older messages, "Seen", and delete a message nobody has seen yet.
 - **Forum:** a new page, with replies shown in full and "Most liked".
 - **Recruit:** a new page, and a new role: **Verifier**.
