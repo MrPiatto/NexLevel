@@ -1,17 +1,24 @@
-# NexLevel 2.1 - Community Update (Geometry Dash 2.2091)
+# NexLevel 2.2 (Geometry Dash 2.2091)
+
+- **Fixed duplicated objects** after a long time in a room, a lost connection, undo, or deleting while others edit. NexLevel now keeps comparing your editor with the room and puts right anything that differs.
+- **New look for the whole mod and for the editor:** selections, locks, views, mouse pointers and Look here.
+- **Teams:** a group chat for the people you build with, and one button to bring them all to your room.
+- **New notifications** with pictures and buttons, a **bell** with all of them, and nothing pops up while you play a level.
+- **Your own keys** for the NexLevel menu (F6), Look here (F7) and the room chat (T).
+- **Profile pages** with stats, a Play button in Showcase, dates and pictures in private chats, pictures in the forum (checked by the staff) and community rules.
+- **When a room ends for you, you leave its level**, whatever the reason.
+
+Rooms work with players on v1.0.9 to v2.1.0, but everyone should update: an older version can still duplicate objects for the whole room.
+
+## v2.1.0 - Community Update
 
 - **Community tabs** in the main-menu NexLevel menu: **Recruit** (find decorators, layout builders, playtesters), **Forum**, **Showcase** (your levels, likes), **Friends** and **Profile**.
 - **Friends and private chats:** find people, bring your GD friends, see who is online and join their room.
-- **Teams:** a group chat for the people you build with, and one button to bring them all to your room.
-- **New look for the whole mod**, profile pages with stats, and a Play button in Showcase.
 - **Invite friends without a code:** they get a Join button. Codes still work.
 - **New in-editor menu**, and closing a room now takes everyone out of the level.
 - **Automatic login** with your GD account, checked with Argon. Nothing to sign up for.
 - **Real pictures of the levels**, taken in the editor.
-- **New notifications** with pictures and buttons, a **bell** with all of them, and nothing pops up while you play a level.
-- **Your own keys** for the NexLevel menu (F6), Look here (F7) and the room chat (T).
-- **New look in the editor** for selections, locks, views, mouse pointers and Look here.
-- **Dates and pictures in private chats**, pictures in the forum (checked by the staff) and community rules.
+- **Notifications** for requests that match your skills, replies, applications and server notices.
 - **Support NexLevel** button (optional).
 - **Fixed duplicated objects:** leftover copies are cleaned up and never sent to the room.
 

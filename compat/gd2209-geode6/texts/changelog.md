@@ -1,3 +1,27 @@
+# v2.2.0
+- **Fixed duplicated objects**, above all after a long time in a room:
+  - Changes that arrived at the very moment the connection dropped were never shown, so old objects stayed on your screen after "Reconnected".
+  - Moving or selecting an old copy left on your screen no longer sends it to everyone as a new object.
+  - Objects you delete by swiping no longer come back when someone else changes them at the same time.
+  - Undo after deleting a locked object no longer makes a second one.
+  - Alt+Tab with Shift or a mouse button held no longer holds back what the others delete.
+  - NexLevel now keeps comparing your editor with the room and puts right anything that differs.
+- **New look for the whole mod:** new buttons, cards, switches and pictures, and yes/no questions in NexLevel's own style.
+- **New look in the editor:** what others select has a soft fill and one frame with their name, locked objects have stripes and one padlock for the whole group (and it says who locked them when you try to change them), other players' views are just corners with a light dotted line, and mouse pointers are bigger with the name on a label.
+- **New Look here:** a pin with a beam of light, and a bubble at the edge of the screen that points to it when it's far away.
+- **Teams:** a group chat for the people you build a level with. Set each member's role and bring everyone to your room with one button.
+- **New notifications:** one colour for each kind, the player's picture, Join / Reply / Open buttons right there and a bar with the time left. They stay while your mouse is on them.
+- **The bell**, in the NexLevel menu: all your notifications by day, with filters, Accept and Decline, and what you want to be told about.
+- **Don't disturb while playing:** nothing pops up while you play a level or test yours. You see what you missed when you're done (can be turned off).
+- **Your own keys:** open NexLevel (**F6**), Look here where your mouse is (**F7**) and the room chat (**T**). Change them in NexLevel > Settings > Hotkeys. If you had changed the chat key, set it again.
+- **Showcase:** a Play button opens the level's page, and likes are real buttons.
+- **Profile pages:** tap a name or a picture to see someone's stats, skills and work.
+- **Dates and pictures in private chats**, and pictures in the forum. The staff checks every picture before others see it.
+- **Community rules**, to read once before posting.
+- **When a room ends for you, you leave its level**, whatever the reason (closed, kicked, host gone, connection lost), so nobody keeps a copy.
+- Pictures appear as soon as they are downloaded, and are tried again when the connection fails.
+- Rooms still work with players on v1.0.9 to v2.1.0, but everyone should update: an older version can still duplicate objects for the whole room.
+
 # v2.1.0 - Community Update
 - **NexLevel community**, in the NexLevel menu of the main menu (new tabs **Rooms, Recruit, Forum, Showcase, Friends, Profile, Settings**):
   - **Recruit:** looking for a decorator, a layout builder or playtesters? Post a request; players who are good at it get a notification. Apply to other people's requests, see who applied to yours.
@@ -5,26 +29,14 @@
   - **Showcase:** post your levels (ID, difficulty, credits, "Made with NexLevel"), like the others', open them in GD.
   - **Friends:** find people by name, bring your GD friends, see who is online, in the editor or in a room, and join them.
   - **Private chats** between friends, with a report button.
-  - **Teams:** a group chat for the people you build a level with. Set each member's role and bring everyone to your room with one button.
   - **Profile:** linked to your GD account, with a picture (your GD icon, a letter or an image), a frame, a bio, what you're looking for, what you're good at and your stats (rooms hosted, objects placed, collabs). It also shows on your GD profile page.
-- **New look for the whole mod:** new buttons, cards, switches and pictures, and yes/no questions in NexLevel's own style.
-- **Showcase:** a Play button opens the level's page, and likes are real buttons.
-- **Profile pages:** tap a name or a picture to see someone's stats, skills and work.
-- Pictures appear as soon as they are downloaded, and are tried again when the connection fails.
 - **Invite friends to your room without a code:** they get a notification with a Join button. Codes still work as before.
 - **New in-editor menu:** clearer Room, Players, Chat, History and Network tabs, room visibility (public, private, hidden) and a quick menu with Host room.
-- **When a room ends for you, you leave its level**, whatever the reason (closed, kicked, host gone, connection lost), so nobody keeps a copy.
+- **Closing a room now takes everyone out of the level**, so nobody keeps editing a copy that is no longer shared.
 - Press **Enter** to send in the chat and in forms.
 - **Automatic login with your GD account** (checked with Argon): nothing to sign up for, no password.
 - **Real level pictures:** NexLevel takes a small picture of your level in the editor (when you pause), used in Recruit, Showcase and your profile.
-- **New notifications:** one colour for each kind, the player's picture, Join / Reply / Open buttons right there and a bar with the time left. They stay while your mouse is on them.
-- **The bell**, in the NexLevel menu: all your notifications by day, with filters, Accept and Decline, and what you want to be told about.
-- **Don't disturb while playing:** nothing pops up while you play a level or test yours. You see what you missed when you're done (can be turned off).
-- **Your own keys:** open NexLevel (**F6**), Look here where your mouse is (**F7**) and the room chat (**T**). Change them in NexLevel > Settings > Hotkeys. If you had changed the chat key, set it again.
-- **New look in the editor:** what others select has a soft fill and one frame with their name, locked objects have stripes and one padlock for the whole group (and it says who locked them when you try to change them), other players' views are just corners with a light dotted line, and mouse pointers are bigger with the name on a label.
-- **New Look here:** a pin with a beam of light, and a bubble at the edge of the screen that points to it when it's far away.
-- **Dates and pictures in private chats**, and pictures in the forum. The staff checks every picture before others see it.
-- **Community rules**, to read once before posting.
+- **Notifications:** new requests that match your skills, replies, applications, and notices from Forg3 Studios (for example before a server restart).
 - **Support NexLevel:** a "Buy us a coffee" button that explains what it pays for. Totally optional.
 - A short tour the first time, and a **?** on every community tab.
 - **Fixed duplicated objects (for real this time):** when another player changed an object, the old copy could stay visible on your screen next to the new one. NexLevel now always takes the old copy off the screen, and cleans up any leftover copy it finds instead of sending it to the room.

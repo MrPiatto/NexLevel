@@ -20,7 +20,7 @@ by **Forg3 Studios**
 
 <img src=".github/media/preview.gif" width="300" alt="NexLevel v1.0.8: object locks">
 
-> **Status:** v2.1.0 - Community Update. If something doesn't work, please [open an issue](../../issues).
+> **Status:** v2.2.0. If something doesn't work, please [open an issue](../../issues).
 
 ---
 

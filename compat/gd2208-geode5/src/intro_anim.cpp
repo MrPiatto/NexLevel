@@ -88,10 +88,10 @@ private:
         auto* bg = kit::card({300.f, 62.f}, 16.f, kit::rgba(16, 18, 38, 1.f), kit::rgba(kit::kViolet, 1.f), 1.2f);
         bg->setPosition({150.f, 31.f});
         m_hello->addChild(bg);
-        auto* title = kit::text("Welcome to NexLevel 2.1", 16.f, kit::kText, 1);
+        auto* title = kit::text("Welcome to NexLevel 2.2", 16.f, kit::kText, 1);
         title->setPosition({150.f, 40.f});
         m_hello->addChild(title);
-        auto* text = kit::text("New look, friends, teams, private chats, Showcase, Forum", 7.5f, kit::kMuted);
+        auto* text = kit::text("New look, teams, notifications, hotkeys and a new editor", 7.5f, kit::kMuted);
         text->setPosition({150.f, 20.f});
         m_hello->addChild(text);
         m_hello->setVisible(false);

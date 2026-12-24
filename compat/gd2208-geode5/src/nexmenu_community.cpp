@@ -3159,7 +3159,7 @@ private:
     void buildNotice(const std::string& typed) {
         box({kW - 28.f, 130.f}, {kW / 2.f, 165.f});
         text("Message for everyone", 9.f, {28.f, 214.f}, kit::kText, 1);
-        text("Every player with NexLevel 2.1+ sees it as a notification within about 2 minutes.", 6.5f, {28.f, 200.f}, kit::kMuted);
+        text("Every player with NexLevel 2.0+ sees it as a notification within about 2 minutes.", 6.5f, {28.f, 200.f}, kit::kMuted);
         put(field({kW - 56.f, 20.f}), {kW / 2.f, 178.f});
         m_input = lineInput(kW - 68.f, "Server restart in 10 minutes - save and close your rooms", 140, typed, nullptr);
         put(m_input, {kW / 2.f, 178.f});

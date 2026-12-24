@@ -37,7 +37,23 @@ using namespace geode::prelude;
 namespace nls = nexlevel::sync;
 using nexlevel::mod::SessionManager;
 
+#ifdef GEODE_IS_WINDOWS
+extern "C" __declspec(dllimport) short __stdcall GetAsyncKeyState(int vKey);
+#endif
+
 namespace {
+
+// Is it really held down right now? GD only counts key and mouse events: when the window loses the
+// focus in the middle (Alt+Tab with Shift down) the release never arrives, and the editor would look
+// busy - holding back what the others delete, while their new objects kept appearing.
+bool reallyDown([[maybe_unused]] std::initializer_list<int> keys) {
+#ifdef GEODE_IS_WINDOWS
+    for (int k : keys) if (GetAsyncKeyState(k) & 0x8000) return true;
+    return false;
+#else
+    return true;
+#endif
+}
 
 constexpr std::size_t kMaxLogLinesPerKind = 20;  // per tick, so a big paste can't flood the log
 
@@ -88,9 +104,12 @@ bool editPopupOpen() {
 }
 
 bool editorBusy(EditorUI* ui) {
-    if (g_editorTouches > 0) return true;
+    if (g_editorTouches > 0) {
+        if (reallyDown({1, 2, 4})) return true;  // left, right, middle mouse button
+        g_editorTouches = 0;
+    }
     if (ui && ui->m_swipeActive) return true;
-    if (auto* kb = CCKeyboardDispatcher::get(); kb && kb->getShiftKeyPressed()) return true;
+    if (auto* kb = CCKeyboardDispatcher::get(); kb && kb->getShiftKeyPressed() && reallyDown({0x10})) return true;
     return false;
 }
 
@@ -99,6 +118,7 @@ public:
     explicit EditorTracker(LevelEditorLayer* layer) : m_layer(layer) {}
     ~EditorTracker() override {
         dropAll();
+        dropNotes();
         for (auto& [o, _] : m_graveyard) o->release();
     }
 
@@ -182,6 +202,13 @@ public:
             if (isPortalCompanion(o)) markEntryOf(o);
             return;
         }
+        // In a room every object is known. One that isn't is either a leftover on this screen only
+        // (it goes: moving it used to send it to everyone as a new object) or really new.
+        if (linked() && m_armed && !localOnly(o)) {
+            if (m_buried.contains(o) || isLeftoverCopy(o)) addGhost(o);
+            else onCreated(o, "selection");
+            return;
+        }
         cachePut(o, read(o));
     }
     void markDirty(GameObject* o) {
@@ -225,7 +252,7 @@ public:
         // An object a remote change already replaced, put back by GD (undo/redo): it is not new,
         // and sending it would duplicate it. It leaves the level again at the end of the frame.
         if (m_buried.contains(o)) {
-            m_ghosts.insert(o);
+            addGhost(o);
             return;
         }
         auto props = read(o);
@@ -236,6 +263,34 @@ public:
         nexlevel::mod::community::countPlacedObject();  // profile stat "objects placed"
         cachePut(o, std::move(props));
         m_dirty.erase(o);
+    }
+
+    // GD put an object in a section of the level. Not always a new one: it also re-adds objects that
+    // were moved and then deleted, which are not in the level any more. Sorted out once per frame.
+    void onSectioned(GameObject* o) {
+        if (!o || m_cache.contains(o)) return;
+        const bool dead = m_buried.contains(o) || m_gone.contains(o);
+        if (!dead && (ignoring() || !m_armed)) return;  // the level loading, or a remote change
+        if (isUnderEditorUI(o)) return;
+        if (m_sectioned.insert(o).second) o->retain();
+    }
+    void sortSectioned() {
+        if (m_sectioned.empty()) return;
+        auto list = std::move(m_sectioned);
+        m_sectioned.clear();
+        std::optional<std::unordered_set<GameObject*>> live;
+        for (auto* o : list) {
+            if (!m_cache.contains(o)) {
+                if (!live) {
+                    live.emplace();
+                    if (m_layer->m_objects) for (auto* x : CCArrayExt<GameObject*>(m_layer->m_objects)) live->insert(x);
+                }
+                if (m_buried.contains(o)) addGhost(o);
+                else if (live->contains(o)) onCreated(o, "addToSection");
+                else if (m_gone.contains(o)) addGhost(o);
+            }
+            o->release();
+        }
     }
 
     void onRemoved(GameObject* o) {
@@ -249,7 +304,9 @@ public:
             log::debug("NexLevel diff: removed object id={}", kind);
         }
         if (auto it = m_objToId.find(o); it != m_objToId.end()) {
-            send(nls::Op::erase(it->second));
+            const auto id = it->second;
+            remember(o, id);
+            send(nls::Op::erase(id));
             unmap(o);
         }
         forget(o);
@@ -363,6 +420,7 @@ public:
         playtestTick();  // rate limited to ~30/s inside
         if (!ignoring()) {
             reconcileRemovals();
+            sortSectioned();
             removeGhosts();
             if (selected) {
                 for (auto* o : CCArrayExt<GameObject*>(selected)) {
@@ -497,6 +555,42 @@ public:
         }
         for (auto* o : gone) onRemoved(o);
         m_removedThisFrame.clear();
+        audit();
+    }
+
+    // After each full pass: this editor must show exactly the room's objects. What differs twice in
+    // a row is put right here, whatever caused it (a lost connection, something no hook saw).
+    void audit() {
+        const auto* view = SessionManager::get()->view();
+        if (!view || m_busy || !m_outbox.empty() || !m_deferred.empty()) return;
+        std::unordered_set<nls::NetId, nls::NetIdHash> odd;
+        std::vector<nls::NetId> fix;
+        auto check = [&](nls::NetId id) {
+            odd.insert(id);
+            if (m_odd.contains(id)) fix.push_back(id);
+        };
+        for (const auto& [o, id] : m_objToId) {
+            if (!view->find(id)) check(id);  // still on this screen, deleted in the room
+        }
+        for (const auto& [id, state] : view->objects()) {
+            if (nls::isLevelSettings(id) || m_idToObj.contains(id) || m_hopeless.contains(id)) continue;
+            if (spawnable(state.props) && !skipIncoming(state.props)) check(id);  // in the room, not here
+        }
+        m_odd = std::move(odd);
+        // Replaced or deleted objects GD still shows in a section.
+        for (auto& [o, _] : m_graveyard) {
+            if (inOwnSection(o)) addGhost(o);
+        }
+        for (auto& [o, _] : m_gone) {
+            if (!m_cache.contains(o) && inOwnSection(o)) addGhost(o);
+        }
+        if (fix.empty()) return;
+        log::warn("NexLevel: {} object(s) didn't match the room, putting them right", fix.size());
+        applyRemote(fix);
+        for (auto id : fix) {
+            m_odd.erase(id);
+            if (view->find(id) && !m_idToObj.contains(id)) m_hopeless.insert(id);  // GD can't make it: don't try forever
+        }
     }
 
     // ---------- IEditorBridge: session -> editor ----------
@@ -533,6 +627,8 @@ public:
         if (m_layer->m_undoObjects) m_layer->m_undoObjects->removeAllObjects();
         if (m_layer->m_redoObjects) m_layer->m_redoObjects->removeAllObjects();
         dropAll();
+        dropNotes();
+        m_outbox.clear();  // about objects as they were before
         m_dirty.clear();
         m_pendingRemoval.clear();
         m_deferred.clear();
@@ -602,6 +698,11 @@ public:
             return;
         }
         reconcileRemovals();  // objects GD removed this frame (undo...) must not be removed a second time
+        sortSectioned();
+        // Deleted here a moment ago, in the middle of a gesture: the room doesn't know yet, so a
+        // change from someone else must not bring them back.
+        std::unordered_set<nls::NetId, nls::NetIdHash> erasing;
+        for (const auto& op : m_outbox) if (op.kind == nls::OpKind::Delete) erasing.insert(op.target);
         RemoteScope scope(*this);
         log::debug("NexLevel: applying {} remote change(s)", ids.size());
         const std::size_t buriedBefore = m_graveyard.size();
@@ -641,6 +742,8 @@ public:
                 continue;
             }
             if (!obj) {
+                if (erasing.contains(id)) continue;
+                retireGone(id);
                 queueSpawn(id, state->props);
                 continue;
             }
@@ -664,6 +767,7 @@ public:
     // replaced or deleted is taken out again (never sent), and removals it made are confirmed now.
     void afterUndoRedo() {
         reconcileRemovals();
+        sortSectioned();
         removeGhosts();
     }
     void removeGhosts() {
@@ -672,13 +776,63 @@ public:
         m_ghosts.clear();
         RemoteScope scope(*this);
         for (auto* o : ghosts) {
-            releaseFromEditor(o);
-            removeFromLevel(o);
+            if (!m_cache.contains(o)) {  // put back for good meanwhile (undo of the player's own delete)
+                releaseFromEditor(o);
+                removeFromLevel(o);
+            }
+            o->release();
         }
         log::info("NexLevel: took {} replaced object(s) back out after undo/redo", ghosts.size());
     }
 
 private:
+    void addGhost(GameObject* o) {
+        if (m_ghosts.insert(o).second) o->retain();
+    }
+    // Objects this player deleted, with the id they had: the room may refuse (locked, view only) and
+    // give them back, and GD may re-add them to a section.
+    void remember(GameObject* o, nls::NetId id) {
+        if (m_gone.size() > 20000) dropGone();
+        auto [it, inserted] = m_gone.try_emplace(o, id);
+        if (inserted) o->retain();
+        else m_goneById.erase(it->second);
+        it->second = id;
+        m_goneById[id] = o;
+    }
+    void dropGone() {
+        for (auto& [o, _] : m_gone) o->release();
+        m_gone.clear();
+        m_goneById.clear();
+    }
+    void dropNotes() {
+        dropGone();
+        for (auto* o : m_ghosts) o->release();
+        m_ghosts.clear();
+        for (auto* o : m_sectioned) o->release();
+        m_sectioned.clear();
+        m_leftovers.clear();
+        m_odd.clear();
+        m_hopeless.clear();
+    }
+    // The room gives back an object this player deleted: the deleted one must never return next to
+    // it (undo would make two).
+    void retireGone(nls::NetId id) {
+        auto it = m_goneById.find(id);
+        if (it == m_goneById.end()) return;
+        auto* old = it->second;
+        if (auto now = m_objToId.find(old); now != m_objToId.end()) {  // already undone: it went out as a new object
+            SessionManager::get()->submitLocal(nls::Op::erase(now->second));
+            removeForRemote(old);
+            unmap(old);
+            forget(old);
+        } else {
+            bury(old);
+        }
+        m_goneById.erase(id);
+        m_gone.erase(old);
+        old->release();
+    }
+
     // Undo/redo entries holding objects removed by remote changes would put stale copies back
     // (duplicates) or remove them a second time (crash): they are dropped.
     void purgeUndo(std::size_t firstNew) {
@@ -893,8 +1047,7 @@ private:
             log::warn("NexLevel: batch spawn created {} of {} objects, retrying one by one", objs ? objs->count() : 0, end - start);
             if (objs) {
                 for (auto* o : CCArrayExt<GameObject*>(objs)) {
-                    releaseFromEditor(o);
-                    m_layer->removeObject(o, true);
+                    removeForRemote(o);  // a portal's exit too
                 }
             }
             for (std::size_t i = start; i < end; ++i) spawn(todo[i].first, *todo[i].second);
@@ -1085,9 +1238,13 @@ private:
     // early crashed the editor after big remote edits.
     std::deque<std::pair<GameObject*, std::chrono::steady_clock::time_point>> m_graveyard;
     std::unordered_set<GameObject*> m_buried;  // same objects, for lookups
-    std::unordered_set<GameObject*> m_ghosts;
+    std::unordered_set<GameObject*> m_ghosts;  // on screen but not in the room any more, to take out (one reference each)
+    std::unordered_map<GameObject*, nls::NetId> m_gone;  // deleted by this player (one reference each)
+    std::unordered_map<nls::NetId, GameObject*, nls::NetIdHash> m_goneById;
+    std::unordered_set<GameObject*> m_sectioned;  // put in a section by GD this frame (one reference each)
+    std::unordered_set<nls::NetId, nls::NetIdHash> m_odd, m_hopeless;  // see audit()
     std::unordered_set<std::string> m_cacheStrings;  // save strings of tracked objects (built when the sweep needs them)
-    std::vector<GameObject*> m_leftovers;           // duplicates found by the sweep, removed after it  // buried objects GD put back (undo/redo), to take out
+    std::vector<GameObject*> m_leftovers;           // duplicates found by the sweep, removed after it
     std::uint16_t m_playSession = 0;
 };
 
@@ -1297,7 +1454,7 @@ class $modify(NLGJBaseGameLayer, GJBaseGameLayer) {
         GJBaseGameLayer::addToSection(object);
         if (g_tracker && static_cast<GJBaseGameLayer*>(g_tracker->layer()) == this && !isUnderEditorUI(object)) {
             g_tracker->cancelRemoval(object);
-            g_tracker->onCreated(object, "addToSection");
+            g_tracker->onSectioned(object);
         }
     }
 

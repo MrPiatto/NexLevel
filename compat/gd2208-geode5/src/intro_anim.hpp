@@ -1,5 +1,5 @@
 #pragma once
-// The first time NexLevel 2.1 is opened: the menu everyone knows (v1.1.4, a picture) is there, it
+// The first time NexLevel 2.2 is opened: the menu everyone knows (v2.1.0, a picture) is there, it
 // shakes, a violet beam sweeps across it and leaves the new menu in its place.
 #include <Geode/Geode.hpp>
 

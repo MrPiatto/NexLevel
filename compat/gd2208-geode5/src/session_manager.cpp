@@ -659,7 +659,9 @@ void SessionManager::tick(float dt) {
         endClient("Connection to the room lost - join again with the code", NotificationIcon::Error);
         return;
     }
-    if (state == ClientState::Joined && m_editor && !ids.empty()) m_editor->applyRemote(ids);
+    // Also while reconnecting: these changes are already in this player's copy of the room, and after
+    // the reconnection only newer differences are announced. Skipping them left old objects on screen.
+    if (m_lastJoined && m_editor && !ids.empty()) m_editor->applyRemote(ids);
 }
 
 } // namespace nexlevel::mod

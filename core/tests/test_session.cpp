@@ -8,6 +8,7 @@
 
 #include <chrono>
 #include <functional>
+#include <map>
 #include <memory>
 #include <random>
 #include <thread>
@@ -247,6 +248,51 @@ void testLargeLevelJoin() {
     std::printf("  large level join: %d objects + 500 deleted in %lld ms\n", n - 500, static_cast<long long>(ms));
 }
 
+// The editor only learns about changes from the ids pump() returns. When the connection drops, the
+// pump that notices it can also return ids (changes that arrived just before): an editor that skips
+// them keeps old objects on screen for good (v2.1.0 did, "everything is duplicating").
+void testScreenAfterDrops() {
+    SessionHost host(GameTarget::GD2208, "Host");
+    auto port = host.start(0, true);
+    if (!port) { CHECK(false); return; }
+    SessionClient client(GameTarget::GD2208, "Player");
+    client.connect("127.0.0.1", *port, host.roomKey());
+    std::map<NetId, PropMap> screen, screenSkipping;  // what the editor shows; the second one skips ids while disconnected
+    int lostPumps = 0;
+    auto take = [&](std::map<NetId, PropMap>& s, const std::vector<NetId>& ids) {
+        for (auto id : ids) {
+            if (const auto* o = client.replica()->view().find(id)) s[id] = o->props;
+            else s.erase(id);
+        }
+    };
+    auto pumpClient = [&] {
+        auto ids = client.pump();
+        if (!client.replica() || ids.empty()) return;
+        take(screen, ids);
+        if (client.state() == ClientState::Joined) take(screenSkipping, ids);
+        else ++lostPumps;
+    };
+    CHECK(waitUntil([&] { host.pump(); pumpClient(); }, [&] { return client.state() == ClientState::Joined; }, 5000));
+    std::mt19937 rng(7);
+    for (int round = 0; round < 12; ++round) {
+        for (int i = 0; i < 25; ++i) host.submitLocal(randomOp(host.state(), host.newId(), rng));
+        std::this_thread::sleep_for(std::chrono::milliseconds(30));  // they arrive, the game hasn't looked yet
+        client.simulateNetworkDrop();
+        std::this_thread::sleep_for(std::chrono::milliseconds(30));
+        pumpClient();
+        CHECK(waitUntil([&] { host.pump(); pumpClient(); }, [&] { return client.state() == ClientState::Joined; }, 8000));
+    }
+    waitUntil([&] { host.pump(); pumpClient(); }, [&] { return client.replica()->view().fingerprint() == host.state().fingerprint(); }, 3000);
+    auto wrong = [&](const std::map<NetId, PropMap>& s) {
+        int n = 0;
+        for (auto& [id, p] : s) { auto* o = host.state().find(id); if (!o || o->props != p) ++n; }
+        for (auto& [id, _] : host.state().objects()) if (!s.contains(id)) ++n;
+        return n;
+    };
+    CHECK(wrong(screen) == 0);
+    std::printf("  screen after 12 drops: %d wrong objects (skipping changes while disconnected: %d, in %d pumps)\n", wrong(screen), wrong(screenSkipping), lostPumps);
+}
+
 void testReconnect() {
     SessionHost host(GameTarget::GD2208, "Host");
     auto port = host.start(0, true);
@@ -317,6 +363,7 @@ void runSessionTests() {
     testRoomCodes();
     testLargeLevelJoin();
     testReconnect();
+    testScreenAfterDrops();
     testLocalAddress();
     testLoopbackSession();
     testConnectFailure();
