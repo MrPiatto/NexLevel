@@ -19,6 +19,8 @@
 
 using namespace geode::prelude;
 
+namespace nexlevel::mod { void showCommunityRules(); }  // nexmenu_community.cpp
+
 namespace nexlevel::mod::community {
 
 namespace {
@@ -99,6 +101,7 @@ void finish(web::WebResponse& res, Callback const& cb) {
         g_state = State::Failed;
         autoLogin();
     }
+    if (status == 403 && body["code"].asString().unwrapOr("") == "rules") showCommunityRules();  // to accept before posting
     if (cb) cb(status, body);
 }
 

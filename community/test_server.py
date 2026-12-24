@@ -410,6 +410,9 @@ class CommunityTest(unittest.TestCase):
         self.assertEqual((after["messages"], after["images"][0]["image"]["id"]), ([], i))  # an open chat learns it
         # once approved: the two of them, nobody else (not even the staff)
         self.assertEqual([c.call("GET", f"/v1/image/{i}")[0] for c in (self.a, self.b, stranger, helper)], [200, 200, 404, 404])
+        self.assertEqual(stranger.call("POST", "/v1/report", {"kind": "image", "target": i})[0], 404)
+        self.assertEqual(self.b.call("POST", "/v1/report", {"kind": "image", "target": i})[0], 200)
+        self.assertEqual(helper.call("GET", f"/v1/image/{i}")[0], 200)  # reported: the staff can look again
         # forum: everyone after the yes; a no removes it and tells the author
         i = up(self.a, "forum")
         _, p = self.a.call("POST", "/v1/forum", {"category": "showoff", "title": "Look", "body": "my level", "image_id": i})

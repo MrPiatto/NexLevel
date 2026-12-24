@@ -485,6 +485,7 @@ void SessionManager::attachEditor(IEditorBridge* bridge) {
         bridge->rebuildFromSession();
     }
     if (m_client) {
+        lockRoomLevel();
         finishJoinLoading();
         // The temporary level was only a fast way to open the room: once the editor has it, the
         // level in "My Levels" is emptied, so it can't be cloned or exported while the room is open.
@@ -540,17 +541,17 @@ const sync::Replica* SessionManager::view() const {
     return nullptr;
 }
 
-void SessionManager::endClient(const std::string& message, NotificationIcon icon, bool leaveEditor) {
+void SessionManager::endClient(const std::string& message, NotificationIcon icon) {
     cancelJoinLoading();
     sessionSummary();
     notify(message, icon);
     log::info("NexLevel: {}", message);
-    saveNow(true, "room ended");  // the player's backup keeps everything built so far
+    saveNow(true, "room ended");
     m_client.reset();
     m_menuJoinPending = false;
     m_adoptNext = false;
     afterClientSession();
-    if (leaveEditor) leaveRoomEditor();  // room closed / kicked: nobody stays in the room's level
+    // enforceRoomExit closes the room's editor: nobody stays in the level without the room
 }
 
 void SessionManager::tick(float dt) {
@@ -601,6 +602,7 @@ void SessionManager::tick(float dt) {
                     notify("Joined the room", NotificationIcon::Success);
                     m_roomDirty = true;  // first backup of the room soon after joining
                     if (m_editor) {
+                        lockRoomLevel();
                         m_editor->rebuildFromSession();
                         finishJoinLoading();
                     } else if (m_menuJoinPending) {
@@ -618,6 +620,7 @@ void SessionManager::tick(float dt) {
             case ClientState::Reconnecting:
                 log::warn("NexLevel: connection lost ({}), reconnecting", m_client->lastError());
                 notify("Connection lost - reconnecting...", NotificationIcon::Warning);
+                m_lostSince = std::chrono::steady_clock::now();
                 break;
             case ClientState::Refused: {
                 auto reason = m_client->refuseReason();
@@ -636,12 +639,12 @@ void SessionManager::tick(float dt) {
                 }
                 return;
             }
-            case ClientState::Kicked: endClient("You were removed from the room", NotificationIcon::Warning, true); return;
-            case ClientState::RoomClosed: endClient("The host closed the room", NotificationIcon::Info, true); return;
+            case ClientState::Kicked: endClient("You were removed from the room", NotificationIcon::Warning); return;
+            case ClientState::RoomClosed: endClient("The host closed the room", NotificationIcon::Info); return;
             case ClientState::Disconnected:
                 // Friendly wording: players never see addresses or socket errors (they are in the log).
                 log::warn("NexLevel: connection lost: {}", m_client->lastError());
-                endClient(m_lastJoined ? "Connection to the room lost"
+                endClient(m_lastJoined ? "Connection to the room lost - join again with the code"
                           : m_client->lastError().find("different NexLevel version") != std::string::npos ? "Couldn't join - you and the host need the same NexLevel version"
                           : m_client->lastError().find("did not answer") != std::string::npos ? "The host isn't responding - try again"
                           : m_client->lastError().find("relay: relay busy") != std::string::npos ? "The relay is busy - try again in a minute"
@@ -650,6 +653,12 @@ void SessionManager::tick(float dt) {
                 return;
             default: break;
         }
+    }
+    // The host is gone, or this game is offline: the level isn't kept open for long without its room.
+    if (state == ClientState::Reconnecting && std::chrono::steady_clock::now() - m_lostSince > std::chrono::seconds(45)) {
+        m_client->disconnect();
+        endClient("Connection to the room lost - join again with the code", NotificationIcon::Error);
+        return;
     }
     if (state == ClientState::Joined && m_editor && !ids.empty()) m_editor->applyRemote(ids);
 }

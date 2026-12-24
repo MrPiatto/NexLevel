@@ -767,8 +767,12 @@ void NexMenu::onLeave(CCObject*) {
         });
         return;
     }
-    SessionManager::get()->leave();
-    buildTab();
+    Ref<NexMenu> self = this;
+    ui::quickPopup("Leave the room?", "This level closes, it stays with the host. You can join again with the room code.", "Cancel", "Leave", [self](FLAlertLayer*, bool yes) {
+        if (!yes) return;
+        SessionManager::get()->leave();
+        if (self->getParent()) self->buildTab();
+    });
 }
 
 void NexMenu::buildChat() {
@@ -1273,7 +1277,7 @@ class $modify(NLEditorPauseLayer, EditorPauseLayer) {
     // Players don't even see Save / Save and Play / Save and Exit: only Resume and Exit, centred,
     // with a line saying why. (Found by their labels, which are the same in every GD version.)
     bool init(LevelEditorLayer* layer) {
-        nexlevel::mod::captureLevelThumb(layer);  // the level's picture for Recruit / Showcase
+        if (layer && !nexlevel::mod::SessionManager::get()->saveLocked(layer->m_level)) nexlevel::mod::captureLevelThumb(layer);  // own levels only: the level's picture for Recruit / Showcase
         if (!EditorPauseLayer::init(layer)) return false;
         if (!layer || !nexlevel::mod::SessionManager::get()->saveLocked(layer->m_level)) return true;
         auto labelOf = [](CCNode* item) {

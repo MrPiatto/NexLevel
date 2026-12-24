@@ -552,7 +552,7 @@ private:
         close(true);
         const bool host = SessionManager::get()->role() == Role::Host;
         ui::quickPopup(host ? "Close the room?" : "Leave the room?",
-                                host ? "Everyone in the room will be disconnected. Your level is saved." : "You can join again with the room code.",
+                                host ? "Everyone in the room will be disconnected. Your level is saved." : "This level closes, it stays with the host. You can join again with the room code.",
                                 "Cancel", host ? "Close" : "Leave", [](FLAlertLayer*, bool yes) {
                                     if (yes) SessionManager::get()->leave();
                                 });

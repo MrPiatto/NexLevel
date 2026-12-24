@@ -309,10 +309,12 @@ private:
     void tick(float dt);
     void releaseMapper();
     void startBestRelay();
-    void endClient(const std::string& message, geode::NotificationIcon icon, bool leaveEditor = false);
-    // Takes the player out of the room's editor (as GD's "Exit" without saving: their backup is
-    // already saved). Waits for a playtest to stop first.
-    void leaveRoomEditor(int attempts = 0);
+    void endClient(const std::string& message, geode::NotificationIcon icon);
+    // Takes a player who isn't in the room anymore out of its editor, without saving.
+    void enforceRoomExit(float dt);
+    void lockRoomLevel();  // the open editor shows someone else's room: no saving, closed when the room ends
+    std::chrono::steady_clock::time_point m_lostSince;
+    float m_exitWait = 0.f;
 
     std::unique_ptr<session::SessionHost> m_host;
     std::unique_ptr<session::SessionClient> m_client;

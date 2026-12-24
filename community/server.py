@@ -42,7 +42,7 @@ ROLE_MATCH = {"decorator": ("deco",), "layout": ("layout",), "playtester": ("pla
 # The community rules, shown by the mod (Rules button, and once before the first post). Change the text
 # here; raise RULES_VERSION when everyone has to read and accept them again.
 RULES_VERSION = 1
-RULES_REQUIRED = False  # on once the mod that shows the rules is out: posting then needs the rules accepted
+RULES_REQUIRED = True  # posting needs the rules accepted (the mod shows them)
 RULES = [
     ("Be respectful", "No insults, threats, hate or harassment. You can criticise a level without attacking who made it."),
     ("Protect yourself and others", "Never share or ask for real names, addresses, schools, phone numbers, passwords or photos of people."),
@@ -711,6 +711,10 @@ class Community:
             if not msg:
                 raise ApiError(404, "Message not found")
             reason = (f'{self.name_of(msg["from_id"])}: "{msg["body"]}" ' + reason)[:MAX["reason"]]
+        if kind == "image":
+            pic = self.one("SELECT kind, author, status FROM images WHERE id=? AND hidden=0", target)
+            if not pic or (pic["kind"] in ("dm", "team") and not self.sees_as(me, target, pic)):
+                raise ApiError(404, "Not found")
         if kind == "team_message":
             msg = self.one("SELECT team_id, from_id, body FROM team_messages WHERE id=? AND from_id!=?", target, me)
             if not msg or not self.member(msg["team_id"], me):
@@ -743,6 +747,9 @@ class Community:
             who = row["a"] if row else r["target"] if r["kind"] == "profile" else 0
             if who:
                 d["about"], d["about_name"] = who, self.name_of(who)
+            if r["kind"] == "image" and row:
+                size = self.one("SELECT substr(data, 17, 8) AS size FROM images WHERE id=?", r["target"])["size"]
+                d["w"], d["h"] = struct.unpack(">II", bytes(size))
             out.append(d)
         return {"reports": out}
 
@@ -951,8 +958,13 @@ class Community:
             viewer = self.who(headers)
         except ApiError:
             return False
-        if viewer == r["author"]:
+        return self.sees_as(viewer, iid, r)
+
+    def sees_as(self, viewer: int, iid: int, r) -> bool:
+        if viewer == r["author"] or (r["kind"] == "forum" and r["status"] == "approved"):
             return True
+        if self.can(viewer, "reports") and self.one("SELECT 1 FROM reports WHERE kind='image' AND target=? AND resolved=0", iid):
+            return True  # someone in that chat reported it
         if r["status"] != "approved":  # waiting: the staff only (a draft that wasn't sent: nobody)
             return r["status"] == "pending" and self.can(viewer, "pictures")
         # approved chat pictures: only the people in that chat
@@ -1011,12 +1023,13 @@ class Community:
         """Pictures waiting for a yes. The staff sees the picture and who sent it, never the chat around it."""
         self.need(me, "pictures")
         out = []
-        for r in self.q("SELECT id, author, kind, created FROM images WHERE status='pending' AND hidden=0 ORDER BY id LIMIT 40"):
+        for r in self.q("SELECT id, author, kind, created, substr(data, 17, 8) AS size FROM images WHERE status='pending' AND hidden=0 ORDER BY id LIMIT 40"):
             title = ""
             if r["kind"] == "forum":
                 post = self.one("SELECT COALESCE(p.title, t.title, '') AS title FROM posts p LEFT JOIN posts t ON t.id=p.parent WHERE p.image_id=?", r["id"])
                 title = post["title"] if post else ""
-            out.append(dict(self.card(r["author"]), id=r["id"], kind=r["kind"], created=r["created"], title=title, mine=r["author"] == me))
+            width, height = struct.unpack(">II", bytes(r["size"]))
+            out.append(dict(self.card(r["author"]), w=width, h=height, id=r["id"], kind=r["kind"], created=r["created"], title=title, mine=r["author"] == me))
         return {"images": out}
 
     def admin_image(self, me: int, body):
@@ -1083,6 +1096,7 @@ class Community:
                 "reports": count("SELECT COUNT(*) AS n FROM reports WHERE resolved=0"),
                 "pictures": count("SELECT COUNT(*) AS n FROM accounts WHERE pic_status='pending'")
                             + count("SELECT COUNT(*) AS n FROM images WHERE status='pending' AND hidden=0"),
+                "sent_pictures": count("SELECT COUNT(*) AS n FROM images WHERE status='pending' AND hidden=0"),
                 "online": sum(1 for a in list(self.presence) if self.online(a)),
                 "me": {"role": self.staff_role(me), "perms": self.staff_perms(me)}}
 

@@ -124,4 +124,22 @@ std::vector<std::uint8_t> fitPng(std::vector<std::uint8_t> const& imageData, int
     return std::vector<std::uint8_t>((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
 }
 
+std::vector<std::uint8_t> shrinkPng(std::vector<std::uint8_t> const& imageData, int maxW, int maxH, std::size_t maxBytes) {
+    if (imageData.empty()) return {};
+    auto* image = new CCImage();
+    std::vector<std::uint8_t> copy = imageData;
+    const bool ok = image->initWithImageData(copy.data(), static_cast<int>(copy.size()));
+    const float w = ok ? static_cast<float>(image->getWidth()) : 0.f, h = ok ? static_cast<float>(image->getHeight()) : 0.f;
+    image->release();
+    if (w < 1.f || h < 1.f) return {};
+    float k = std::min({1.f, static_cast<float>(maxW) / w, static_cast<float>(maxH) / h});
+    for (int i = 0; i < 6; ++i, k *= .8f) {  // detailed screenshots are heavy as PNG: smaller until they fit
+        const int tw = std::max(16, static_cast<int>(w * k)), th = std::max(16, static_cast<int>(h * k));
+        auto png = fitPng(imageData, tw, th);
+        if (png.empty()) return {};
+        if (png.size() <= maxBytes) return png;
+    }
+    return {};
+}
+
 } // namespace nexlevel::mod

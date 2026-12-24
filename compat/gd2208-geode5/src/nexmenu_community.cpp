@@ -191,6 +191,7 @@ std::pair<ccColor3B, ccColor3B> thumbColors(const std::string& name) {
     for (char c : name) h = h * 31 + static_cast<unsigned char>(c);
     return sets[h % 6];
 }
+std::set<std::int64_t> g_privatePictures;  // chats, pictures waiting for the staff: never written to disk
 // Level pictures from the server, kept for the session (downloaded once each).
 std::map<std::int64_t, Ref<CCTexture2D>> g_pictures;
 std::set<std::int64_t> g_picturesAsked;  // being downloaded now
@@ -284,7 +285,7 @@ CCTexture2D* picture(std::int64_t id) {
     // kept on disk for a day (a picture never changes: a new one has a new ID)
     const std::filesystem::path file = compat::stdPath(Mod::get()->getSaveDir()) / "pictures" / (std::to_string(id) + ".png");
     std::error_code ec;
-    if (const auto written = std::filesystem::last_write_time(file, ec); !ec && std::filesystem::file_time_type::clock::now() - written < std::chrono::hours(24)) {
+    if (const auto written = std::filesystem::last_write_time(file, ec); !g_privatePictures.contains(id) && !ec && std::filesystem::file_time_type::clock::now() - written < std::chrono::hours(24)) {
         std::ifstream in(file, std::ios::binary);
         std::vector<std::uint8_t> bytes{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
         if (auto* tex = makeTexture(bytes, false)) {
@@ -317,9 +318,11 @@ CCTexture2D* picture(std::int64_t id) {
                 r.next = std::chrono::steady_clock::now() + std::chrono::seconds(2 << std::min(r.tries++, 6));  // if it can't be read
                 if (auto* tex = makeTexture(data, false)) {
                     g_pictureRetries.erase(id);
-                    std::error_code err;
-                    std::filesystem::create_directories(file.parent_path(), err);
-                    std::ofstream(file, std::ios::binary).write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
+                    if (!g_privatePictures.contains(id)) {
+                        std::error_code err;
+                        std::filesystem::create_directories(file.parent_path(), err);
+                        std::ofstream(file, std::ios::binary).write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
+                    }
                     g_pictureBytes[id] = std::move(data);
                     g_pictures[id] = tex;  // the LivePicture nodes on screen show it by themselves
                 }
@@ -874,8 +877,9 @@ public:
     using Submit = std::function<void(FormPopup*, std::vector<std::string> const&, std::set<std::string> const&)>;
 
     static FormPopup* create(std::string title, std::string subtitle, std::vector<FormField> fields, std::vector<FormChoice> choices,
-                             bool multi, std::string choiceLabel, std::string sendText, Submit submit, bool withPicture = false) {
+                             bool multi, std::string choiceLabel, std::string sendText, Submit submit, bool withPicture = false, bool staffChecks = false) {
         auto* ret = new FormPopup();
+        ret->m_staffChecks = staffChecks;
         ret->m_withPicture = withPicture;
         ret->m_title = std::move(title);
         ret->m_subtitle = std::move(subtitle);
@@ -897,6 +901,7 @@ public:
     }
     // The level's picture to post with the form (PNG), empty if none.
     std::vector<std::uint8_t> const& picture() const { return m_picture; }
+    void again() { m_busy = false; }
     void failed(const std::string& error) {
         m_busy = false;
         toast("Couldn't send", error, ToastKind::Error);
@@ -916,6 +921,7 @@ private:
     // picture column (Recruit / Showcase): found from the editor by the level's name, or uploaded
     bool m_withPicture = false;
     bool m_uploaded = false;
+    bool m_staffChecks = false;  // forum: any picture, not a level's; the staff approves it
     std::vector<std::uint8_t> m_picture;
     std::vector<CCNode*> m_picNodes;
     std::optional<arc::TaskHandle<void>> m_pick;
@@ -957,7 +963,7 @@ private:
                 });
             }
             m_mainLayer->addChildAtPosition(input, Anchor::BottomLeft, {18.f + m_fieldW / 2.f, y - 16.f});
-            if (m_withPicture && m_inputs.empty()) {  // the level's name: look for its picture as it is typed
+            if (m_withPicture && !m_staffChecks && m_inputs.empty()) {  // the level's name: look for its picture as it is typed
                 Ref<FormPopup> self = this;
                 input->setCallback([self](std::string const& name) { self->nameChanged(name); });
             }
@@ -1033,8 +1039,9 @@ private:
         }
         m_mainLayer->addChildAtPosition(box, Anchor::BottomLeft, at);
         m_picNodes.push_back(box);
-        auto* status = kit::wrappedText(m_uploaded ? "Your picture" : tex ? "From your editor" : "Open the level in the editor and pause once - or upload a picture",
-                                        5.8f, 104.f, tex ? kit::kGood : kit::kMuted);
+        auto* status = kit::wrappedText(m_staffChecks ? (m_uploaded ? "The staff sees it and approves it before the others" : "Optional - the staff checks it first")
+                                        : m_uploaded ? "Your picture" : tex ? "From your editor" : "Open the level in the editor and pause once - or upload a picture",
+                                        5.8f, 104.f, m_staffChecks && tex ? kGold : tex ? kit::kGood : kit::kMuted);
         status->setAnchorPoint({.5f, 1.f});
         status->setHorizontalAlignment(kCCTextAlignmentCenter);
         m_mainLayer->addChildAtPosition(status, Anchor::BottomLeft, {at.x, at.y - 32.f});
@@ -1053,7 +1060,7 @@ private:
                 toast("Couldn't read the picture", "", ToastKind::Error);
                 return;
             }
-            auto png = fitPng(bytes.unwrap(), 480, 270);
+            auto png = self->m_staffChecks ? shrinkPng(bytes.unwrap(), 640, 640, 380 * 1024) : fitPng(bytes.unwrap(), 480, 270);
             if (png.empty()) {
                 toast("Couldn't use this picture", "Try a PNG or JPG", ToastKind::Error);
                 return;
@@ -1142,6 +1149,343 @@ std::string monthOf(std::int64_t t) {
     const std::tm* tm = std::localtime(&tt);
     return tm ? std::string(months[tm->tm_mon]) + " " + std::to_string(1900 + tm->tm_year) : std::string();
 }
+
+// ---------------------------------------------------------------- dates, pictures in chats and the forum, rules
+
+std::tm localTime(std::int64_t t) {
+    const std::time_t tt = static_cast<std::time_t>(t);
+    std::tm out{};
+    if (const std::tm* tm = std::localtime(&tt)) out = *tm;
+    return out;
+}
+std::string timeOf(std::int64_t t) {
+    const auto tm = localTime(t);
+    char b[8];
+    std::snprintf(b, sizeof b, "%02d:%02d", tm.tm_hour, tm.tm_min);
+    return b;
+}
+// "Today", "Yesterday", "Tuesday, 22 December" (and the year when it isn't this one).
+std::string dayOf(std::int64_t t) {
+    static const char* days[] = {"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"};
+    static const char* months[] = {"January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"};
+    const auto now = static_cast<std::int64_t>(std::time(nullptr));
+    const auto a = localTime(t), today = localTime(now);
+    auto same = [](std::tm const& x, std::tm const& y) { return x.tm_year == y.tm_year && x.tm_yday == y.tm_yday; };
+    if (same(a, today)) return "Today";
+    // yesterday's noon, so a change of the clocks can't skip a day
+    if (same(a, localTime(now - (today.tm_hour + 12) * 3600))) return "Yesterday";
+    std::string s = std::string(days[a.tm_wday]) + ", " + std::to_string(a.tm_mday) + " " + months[a.tm_mon];
+    if (a.tm_year != today.tm_year) s += " " + std::to_string(1900 + a.tm_year);
+    return s;
+}
+std::string dateTime(std::int64_t t) { return dayOf(t) + ", " + timeOf(t); }
+
+// A sent picture as the server describes it: {id (only if I can open it), status, w, h}.
+bool hasPicture(matjson::Value const& image) { return image.isObject(); }
+CCSize pictureSize(matjson::Value const& image, float maxW, float maxH) {
+    const float w = std::max<float>(1.f, static_cast<float>(num(image, "w"))), h = std::max<float>(1.f, static_cast<float>(num(image, "h")));
+    const float k = std::min(maxW / w, maxH / h);
+    return {std::max(24.f, w * k), std::max(18.f, h * k)};
+}
+// The picture (yours also while it waits), or a card that says it's waiting / removed.
+CCNode* pictureNode(matjson::Value const& image, CCSize size) {
+    const auto id = num(image, "id");
+    const auto status = str(image, "status");
+    auto* node = CCNode::create();
+    node->setContentSize(size);
+    node->setAnchorPoint({.5f, .5f});
+    const CCPoint mid{size.width / 2.f, size.height / 2.f};
+    auto say = [&](const char* icon, const char* text, ccColor3B color) {
+        const bool tall = size.height > 24.f;
+        auto* l = kit::text(text, 5.6f, color, 1);
+        const float room = size.width - (tall ? 8.f : 18.f);
+        if (l->getContentSize().width > room) l->setScale(room / l->getContentSize().width);
+        l->setPosition({mid.x + (tall ? 0.f : 5.f), mid.y - (tall ? 6.f : 0.f)});
+        node->addChild(l, 3);
+        if (auto* ic = kit::icon(icon, 8.f, color)) {
+            ic->setPosition(tall ? CCPoint{mid.x, mid.y + 6.f} : CCPoint{8.f, mid.y});
+            node->addChild(ic, 3);
+        }
+    };
+    auto cardOf = [&](ccColor3B edge) {
+        auto* c = kit::card(size, 5.f, kit::rgba(30, 34, 66, 1.f), kit::rgba(edge, 1.f), .6f);
+        c->setPosition(mid);
+        node->addChild(c);
+    };
+    if (id > 0) {
+        g_privatePictures.insert(id);
+        auto* pic = thumbnail("", size, id);
+        pic->setPosition(mid);
+        node->addChild(pic);
+        if (status == "pending") {
+            auto* shade = CCDrawNode::create();
+            auto pts = kit::roundedRectPoints(size.width, size.height, 5.f);
+            shade->drawPolygon(pts.data(), static_cast<unsigned int>(pts.size()), kit::rgba(12, 14, 30, .72f), 0.f, ccColor4F{0, 0, 0, 0});
+            node->addChild(shade, 2);
+            say("history", "Waiting for the staff", kGold);
+        }
+    } else if (status == "pending") {
+        cardOf(kGold);
+        say("lock", "Picture waiting for the staff", kGold);
+    } else {
+        cardOf(kit::kViolet);
+        say("close", "Picture removed", kit::kMuted);
+    }
+    return node;
+}
+
+// A picture as big as it fits (tap one in a chat or a post).
+class PicturePopup : public geode::Popup {
+public:
+    static void open(matjson::Value const& image, bool canReport) {
+        if (num(image, "id") <= 0) return;
+        auto* ret = new PicturePopup();
+        ret->m_image = image;
+        ret->m_canReport = canReport;
+        if (ret->init()) {
+            ret->autorelease();
+            ret->show();
+        } else {
+            delete ret;
+        }
+    }
+
+private:
+    matjson::Value m_image;
+    bool m_canReport = false;
+
+    bool init() override {
+        const CCSize pic = pictureSize(m_image, 440.f, 240.f);
+        const float w = std::max(200.f, pic.width + 20.f), h = pic.height + 44.f;
+        if (!Popup::init(w, h, "square02b_001.png", {0, 0, 80, 80})) return false;
+        m_bgSprite->setVisible(false);
+        if (m_closeBtn) m_closeBtn->setVisible(false);
+        auto* panel = kit::card({w, h}, 14.f, kit::rgba(16, 18, 38, .98f), kit::rgba(kit::kViolet, 1.f), 1.f);
+        m_mainLayer->addChildAtPosition(panel, Anchor::Center);
+        panel->setZOrder(-10);
+        m_mainLayer->addChildAtPosition(pictureNode(m_image, pic), Anchor::Bottom, {0.f, 10.f + pic.height / 2.f});
+        m_buttonMenu->addChildAtPosition(kit::button("", {20.f, 16.f}, kit::Style::Secondary, this, menu_selector(PicturePopup::onDone), 8.f, "close"), Anchor::TopRight,
+                                         {-21.f, -17.f});
+        if (m_canReport) {
+            m_buttonMenu->addChildAtPosition(kit::button("Report", {44.f, 16.f}, kit::Style::Ghost, this, menu_selector(PicturePopup::onReport), 6.5f), Anchor::TopRight,
+                                             {-58.f, -17.f});
+        }
+        return true;
+    }
+    void onReport(CCObject*) {
+        const auto id = num(m_image, "id");
+        ui::quickPopup("Report this picture?", "The NexLevel staff will look at it again.", "Cancel", "Report", [id](FLAlertLayer*, bool yes) {
+            if (!yes) return;
+            community::send("POST", "/v1/report", matjson::makeObject({{"kind", "image"}, {"target", id}, {"reason", ""}}), [](int status, matjson::Value const& res) {
+                if (status == 200) toast("Reported", "Thanks - we'll take a look", ToastKind::Success);
+                else toast("Couldn't report", res["error"].asString().unwrapOr("Try again later"), ToastKind::Error);
+            });
+        });
+    }
+    void onDone(CCObject*) { this->onClose(nullptr); }
+};
+
+// "Send this picture?": shows it and says clearly that the staff will see it.
+class SendPicturePopup : public geode::Popup {
+public:
+    static void ask(std::vector<std::uint8_t> png, std::string who, std::function<void()> yes) {
+        auto* ret = new SendPicturePopup();
+        ret->m_png = std::move(png);
+        ret->m_who = std::move(who);
+        ret->m_yes = std::move(yes);
+        if (ret->init()) {
+            ret->autorelease();
+            ret->show();
+        } else {
+            delete ret;
+        }
+    }
+
+private:
+    static constexpr float kW = 320.f, kH = 232.f;
+    std::vector<std::uint8_t> m_png;
+    std::string m_who;
+    std::function<void()> m_yes;
+
+    bool init() override {
+        if (!Popup::init(kW, kH, "square02b_001.png", {0, 0, 80, 80})) return false;
+        m_bgSprite->setVisible(false);
+        if (m_closeBtn) m_closeBtn->setVisible(false);
+        auto* panel = kit::card({kW, kH}, 14.f, kit::rgba(16, 18, 38, .98f), kit::rgba(kit::kViolet, 1.f), 1.f);
+        m_mainLayer->addChildAtPosition(panel, Anchor::Center);
+        panel->setZOrder(-10);
+        m_mainLayer->addChildAtPosition(kit::text("Send this picture?", 12.f, kit::kText, 1), Anchor::Top, {0.f, -20.f});
+        if (auto* tex = makeTexture(m_png, false)) {
+            auto* pic = CCSprite::createWithTexture(tex);
+            const CCSize s = pic->getContentSize();
+            if (s.width > 0.f && s.height > 0.f) pic->setScale(std::min(200.f / s.width, 92.f / s.height));
+            m_mainLayer->addChildAtPosition(pic, Anchor::Top, {0.f, -82.f});
+        }
+        m_mainLayer->addChildAtPosition(kit::card({kW - 28.f, 54.f}, 7.f, kit::rgba(60, 46, 10, 1.f), kit::rgba(kGold, 1.f), .7f), Anchor::Bottom, {0.f, 71.f});
+        if (auto* warn = kit::icon("warning", 17.f, kGold)) m_mainLayer->addChildAtPosition(warn, Anchor::BottomLeft, {32.f, 71.f});
+        auto* title = kit::text("The NexLevel staff will see this picture", 7.6f, kGold, 1);
+        title->setAnchorPoint({0.f, .5f});
+        m_mainLayer->addChildAtPosition(title, Anchor::BottomLeft, {48.f, 89.f});
+        auto* why = kit::wrappedText("Someone from the staff opens it and approves it before " + m_who + " can see it. Don't send photos of people or private information.", 6.5f,
+                                     kW - 76.f, {255, 226, 160});
+        why->setAnchorPoint({0.f, 1.f});
+        m_mainLayer->addChildAtPosition(why, Anchor::BottomLeft, {48.f, 82.f});
+        m_buttonMenu->addChildAtPosition(kit::button("Cancel", {130.f, 21.f}, kit::Style::Secondary, this, menu_selector(SendPicturePopup::onDone), 8.f), Anchor::Bottom,
+                                         {-69.f, 23.f});
+        m_buttonMenu->addChildAtPosition(kit::button("Send to the staff", {130.f, 21.f}, kit::Style::Primary, this, menu_selector(SendPicturePopup::onYes), 8.f),
+                                         Anchor::Bottom, {69.f, 23.f});
+        return true;
+    }
+    void onYes(CCObject*) {
+        auto yes = std::exchange(m_yes, nullptr);
+        this->onClose(nullptr);
+        if (yes) yes();
+    }
+    void onDone(CCObject*) { this->onClose(nullptr); }
+};
+
+// Uploads a picture for a chat ("dm", "team") or the forum; `then` gets its id to send with the text.
+void uploadPicture(std::vector<std::uint8_t> const& png, const char* where, std::function<void(std::int64_t)> then, std::function<void()> failed = nullptr) {
+    auto text = utils::base64::encode(std::span<const std::uint8_t>(png.data(), png.size()), utils::base64::Base64Variant::Normal);
+    community::send("POST", "/v1/attachment", matjson::makeObject({{"png", text}, {"for", where}}), [then, failed](int status, matjson::Value const& res) {
+        if (status == 200) {
+            then(num(res, "id"));
+            return;
+        }
+        toast("Couldn't send the picture", status == 0 ? "Can't reach the community server" : res["error"].asString().unwrapOr("Try again later"), ToastKind::Error);
+        if (failed) failed();
+    });
+}
+// Choose a file -> "the staff will see it" -> upload -> then(id).
+void sendPicture(const char* where, std::string who, std::function<void(std::int64_t)> then) {
+    static std::optional<arc::TaskHandle<void>> pick;
+    utils::file::FilePickOptions opts;
+    opts.filters.push_back({"Images", {"*.png", "*.jpg", "*.jpeg"}});
+    const std::string place = where;
+    pick = geode::async::spawn(utils::file::pick(utils::file::PickMode::OpenFile, opts), [place, who, then](utils::file::PickResult res) {
+        if (res.isErr()) return;
+        auto path = std::move(res).unwrap();
+        if (!path) return;
+        auto bytes = utils::file::readBinary(*path);
+        auto png = bytes.isOk() ? shrinkPng(bytes.unwrap(), 640, 640, 380 * 1024) : std::vector<std::uint8_t>{};
+        if (png.empty()) {
+            toast("Couldn't use this picture", "Try a PNG or JPG", ToastKind::Error);
+            return;
+        }
+        SendPicturePopup::ask(png, who, [png, place, then] {
+            toast("Sending the picture...", "", ToastKind::Info);
+            uploadPicture(png, place.c_str(), then);
+        });
+    });
+}
+
+// The community rules (text from the server): read once before the first post, then whenever you want.
+class RulesPopup : public geode::Popup {
+public:
+    static void open() {
+        static bool shown = false;
+        if (shown) return;  // two requests refused at once: one popup
+        auto* ret = new RulesPopup();
+        if (ret->init()) {
+            ret->autorelease();
+            ret->m_shown = &shown;
+            shown = true;
+            ret->show();
+        } else {
+            delete ret;
+        }
+    }
+
+private:
+    static constexpr float kW = 460.f, kH = 290.f;
+    bool* m_shown = nullptr;
+    matjson::Value m_rules;
+    int m_status = 0;
+    std::vector<CCNode*> m_dyn;
+
+    static bool accepted() { return !community::me()["rules_accepted"].isBool() || flag(community::me(), "rules_accepted"); }
+    bool init() override {
+        if (!Popup::init(kW, kH, "square02b_001.png", {0, 0, 80, 80})) return false;
+        m_bgSprite->setVisible(false);
+        if (m_closeBtn) m_closeBtn->setVisible(false);
+        auto* panel = kit::card({kW, kH}, 14.f, kit::rgba(16, 18, 38, .98f), kit::rgba(kit::kViolet, 1.f), 1.f);
+        m_mainLayer->addChildAtPosition(panel, Anchor::Center);
+        panel->setZOrder(-10);
+        if (auto* ic = kit::icon("crown", 15.f, kit::kViolet)) m_mainLayer->addChildAtPosition(ic, Anchor::TopLeft, {25.f, -23.f});
+        auto left = [this](const char* s, float size, ccColor3B c, int weight, float y) {
+            auto* l = kit::text(s, size, c, weight);
+            l->setAnchorPoint({0.f, .5f});
+            m_mainLayer->addChildAtPosition(l, Anchor::TopLeft, {40.f, y});
+        };
+        left("Community rules", 12.f, kit::kText, 1, -18.f);
+        left("For the forum, Recruit, Showcase, teams, chats and rooms", 6.5f, kit::kMuted, 0, -31.f);
+        Ref<RulesPopup> self = this;
+        community::get("/v1/rules", [self](int status, matjson::Value const& body) {
+            self->m_status = status == 0 ? -1 : status;
+            self->m_rules = body;
+            self->fill();
+        });
+        fill();
+        return true;
+    }
+    void onExit() override {
+        if (m_shown) *m_shown = false;
+        Popup::onExit();
+    }
+    void put(CCNode* n, CCPoint at, bool button = false) {
+        if (button) m_buttonMenu->addChildAtPosition(n, Anchor::BottomLeft, at);
+        else m_mainLayer->addChildAtPosition(n, Anchor::BottomLeft, at);
+        m_dyn.push_back(n);
+    }
+    void fill() {
+        for (auto* n : m_dyn) n->removeFromParent();
+        m_dyn.clear();
+        const bool ask = m_status == 200 && community::state() == community::State::LoggedIn && !accepted();
+        if (ask) {
+            put(kit::button("Not now", {78.f, 20.f}, kit::Style::Secondary, this, menu_selector(RulesPopup::onDone), 8.f), {kW - 147.f, 22.f}, true);
+            put(kit::button("I accept", {86.f, 20.f}, kit::Style::Primary, this, menu_selector(RulesPopup::onAccept), 8.f, "check"), {kW - 57.f, 22.f}, true);
+        } else {
+            put(kit::button("Close", {86.f, 20.f}, kit::Style::Primary, this, menu_selector(RulesPopup::onDone), 8.f), {kW - 57.f, 22.f}, true);
+        }
+        auto* note = kit::text(ask ? "Accept them to post and write. You can read them again any time." : "Breaking them means a warning, a mute or a ban.", 6.5f, kit::kMuted);
+        note->setAnchorPoint({0.f, .5f});
+        put(note, {16.f, 22.f});
+        if (m_status != 200) {
+            put(kit::text(m_status == 0 ? "Loading..." : "Can't reach the community server", 8.f, kit::kMuted), {kW / 2.f, kH / 2.f});
+            return;
+        }
+        auto* list = ScrollList::create({kW - 28.f, 202.f});
+        put(list, {15.f, 42.f});
+        const float w = list->rowWidth();
+        const ccColor3B colors[] = {kit::kViolet, kit::kTeal, kPink, kGold};
+        int n = 0;
+        for (auto const& rule : listOf(m_rules, "rules")) {
+            auto* body = kit::wrappedText(str(rule, "text"), 6.6f, w - 44.f, {195, 200, 228});
+            const float h = body->getContentSize().height + 20.f;
+            auto r = list->row(h);
+            r.put(kit::card({w, h}, 7.f, kit::rgba(30, 34, 66, 1.f), kit::rgba(kit::kViolet, .3f), .6f), w / 2.f, h / 2.f);
+            r.text(std::to_string(n + 1), 10.f, 16.f, h / 2.f, colors[n % 4], 1, 0.f, {.5f, .5f});
+            r.text(str(rule, "title"), 7.8f, 32.f, h - 9.f, kit::kText, 1, w - 44.f);
+            body->setAnchorPoint({0.f, 1.f});
+            r.put(body, 32.f, h - 15.f);
+            ++n;
+        }
+        list->finish();
+    }
+    void onAccept(CCObject*) {
+        Ref<RulesPopup> self = this;
+        community::send("POST", "/v1/me/rules", matjson::makeObject({{"version", num(m_rules, "version")}}), [self](int status, matjson::Value const& res) {
+            if (status != 200) {
+                toast("Rules", res["error"].asString().unwrapOr("Try again later"), ToastKind::Error);
+                return;
+            }
+            toast("Thanks!", "You can post and write now", ToastKind::Success);
+            community::refreshMe();
+            self->onClose(nullptr);
+        });
+    }
+    void onDone(CCObject*) { this->onClose(nullptr); }
+};
 
 // Someone's NexLevel profile (tap their name or picture): a page of its own.
 class ProfileViewPopup : public geode::Popup {
@@ -1370,7 +1714,7 @@ public:
 
 private:
     static constexpr float kW = 400.f, kH = 290.f;
-    static constexpr std::size_t kPer = 3;
+    std::size_t kPer = 3;  // replies per page (2 when the post has a picture)
     std::int64_t m_id = 0;
     std::vector<CCNode*> m_dyn;
     TextInput* m_reply = nullptr;
@@ -1391,9 +1735,10 @@ private:
         m_mainLayer->addChildAtPosition(panel, Anchor::Center);
         panel->setZOrder(-10);
         // answer box (stays while the rest is redrawn)
-        m_mainLayer->addChildAtPosition(kit::card({kW - 112.f, 22.f}, 11.f, kit::rgba(12, 14, 30, 1.f), kit::rgba(kit::kTeal, .55f), .6f),
-                                        Anchor::BottomLeft, {14.f + (kW - 112.f) / 2.f, 18.f});
-        m_reply = TextInput::create(kW - 124.f, community::state() == community::State::LoggedIn ? "Write a reply..." : "Log in to GD to reply",
+        m_buttonMenu->addChildAtPosition(kit::button("Picture", {52.f, 20.f}, kit::Style::Secondary, this, menu_selector(ThreadPopup::onAttach), 6.8f, "eye"),
+                                         Anchor::BottomLeft, {39.f, 18.f});
+        m_mainLayer->addChildAtPosition(field({kW - 168.f, 20.f}), Anchor::BottomLeft, {69.f + (kW - 168.f) / 2.f, 18.f});
+        m_reply = TextInput::create(kW - 180.f, community::state() == community::State::LoggedIn ? "Write a reply..." : "Log in to GD to reply",
                                     "chatFont.fnt");
         m_reply->hideBG();
         compat::alignLeft(m_reply);
@@ -1403,7 +1748,7 @@ private:
             Ref<ThreadPopup> self = this;
             m_reply->setEnterCallback([self](std::string const&) { queueInMainThread([self] { self->onSend(nullptr); }); });
         }
-        m_mainLayer->addChildAtPosition(m_reply, Anchor::BottomLeft, {14.f + (kW - 112.f) / 2.f, 18.f});
+        m_mainLayer->addChildAtPosition(m_reply, Anchor::BottomLeft, {69.f + (kW - 168.f) / 2.f, 18.f});
         m_buttonMenu->addChildAtPosition(kit::button("Reply", {80.f, 22.f}, kit::Style::Primary, this, menu_selector(ThreadPopup::onSend), 8.5f),
                                          Anchor::BottomRight, {-54.f, 18.f});
         m_buttonMenu->addChildAtPosition(kit::button("", {20.f, 20.f}, kit::Style::Ghost, this, menu_selector(ThreadPopup::onDone), 9.f, "close"),
@@ -1464,18 +1809,27 @@ private:
             return;
         }
         // the post
-        const float top = kH - 14.f, cardH = 104.f;
+        auto const& image = m_post["image"];
+        const bool pic = hasPicture(image);
+        kPer = pic ? 2 : 3;
+        const float top = kH - 14.f, cardH = pic ? 140.f : 104.f;
         put(kit::card({kW - 28.f, cardH}, 12.f, kit::rgba(30, 34, 66, .9f), kit::rgba(kit::kViolet, .35f), .7f), {kW / 2.f, top - cardH / 2.f});
         put(playerAvatar(str(m_post, "author_name"), m_post["author_avatar"], 12.f, categoryColor(str(m_post, "category"))), {34.f, top - 20.f});
         auto* who = nameRow(str(m_post, "author_name"), isDevAccount(m_post["author_badges"]), 8.f, kit::kText, 140.f);
         put(who, {52.f, top - 15.f});
         auto* chip = kit::chip(categoryName(str(m_post, "category")), categoryColor(str(m_post, "category")), 5.5f);
         put(chip, {52.f + chip->getContentSize().width / 2.f, top - 28.f});
-        label(ago(num(m_post, "created")), 6.f, {56.f + chip->getContentSize().width, top - 28.f}, kit::kMuted);
+        label(dateTime(num(m_post, "created")), 6.f, {56.f + chip->getContentSize().width, top - 28.f}, kit::kMuted);
         label(shorten(str(m_post, "title"), 70), 11.f, {22.f, top - 46.f}, kit::kText, 1, kW - 48.f);
-        auto* body = kit::wrappedText(shorten(str(m_post, "body"), 300), 7.f, kW - 48.f, {205, 208, 235});
+        const CCSize ps = !pic ? CCSize{0.f, 0.f} : num(image, "id") > 0 ? pictureSize(image, 140.f, 78.f) : CCSize{120.f, 34.f};
+        auto* body = kit::wrappedText(shorten(str(m_post, "body"), 300), 7.f, kW - 48.f - (pic ? ps.width + 8.f : 0.f), {205, 208, 235});
         body->setAnchorPoint({0.f, 1.f});
-        put(body, {22.f, top - 55.f});
+        if (const float room = cardH - 60.f; body->getContentSize().height > room) body->setScale(room / body->getContentSize().height);
+        put(body, {22.f + (pic ? ps.width + 8.f : 0.f), top - 55.f});
+        if (pic) {
+            put(pictureNode(image, ps), {22.f + ps.width / 2.f, top - 56.f - ps.height / 2.f});
+            if (num(image, "id") > 0) put(hitArea(ps, this, menu_selector(ThreadPopup::onPicture), 0), {22.f + ps.width / 2.f, top - 56.f - ps.height / 2.f}, true);
+        }
         likeButton(m_id, num(m_post, "likes"), 0, {kW - 70.f, top - 18.f});
         put(hitArea({150.f, 28.f}, this, menu_selector(ThreadPopup::onAuthor), 0), {97.f, top - 21.f}, true);  // tap: their profile
         // replies, newest page first
@@ -1501,14 +1855,22 @@ private:
             put(playerAvatar(str(r, "author_name"), r["author_avatar"], 9.f), {32.f, y});
             auto* name = nameRow(str(r, "author_name"), isDevAccount(r["author_badges"]), 7.f, ui::kPurpleSoft, 110.f);
             put(name, {46.f, y + 8.f});
-            std::string meta = ago(num(r, "created"));
+            std::string meta = dateTime(num(r, "created"));
             if (const auto to = num(r, "reply_to"); to > 0) {
                 if (auto n = nameOf(to); !n.empty()) meta = "answering " + n + "  -  " + meta;
             }
             label(meta, 5.8f, {50.f + name->getContentSize().width, y + 8.f}, kit::kMuted, 0, 150.f);
-            label(shorten(str(r, "body"), 160), 7.f, {46.f, y - 6.f}, kit::kText, 0, kW - 160.f);
+            float tx = 46.f;
+            if (hasPicture(r["image"])) {
+                const bool open = num(r["image"], "id") > 0;
+                const CCSize rs = open ? pictureSize(r["image"], 40.f, 22.f) : CCSize{str(r, "body").empty() ? 120.f : 96.f, 13.f};
+                put(pictureNode(r["image"], rs), {tx + rs.width / 2.f, y - (open ? 5.f : 7.f)});
+                if (open) put(hitArea(rs, this, menu_selector(ThreadPopup::onPicture), static_cast<int>(i) + 1), {tx + rs.width / 2.f, y - 5.f}, true);
+                tx += rs.width + 5.f;
+            }
+            if (!str(r, "body").empty()) label(shorten(str(r, "body"), 160), 7.f, {tx, y - 6.f}, kit::kText, 0, kW - 114.f - tx);
             likeButton(num(r, "id"), num(r, "likes"), static_cast<int>(i) + 1, {kW - 88.f, y});
-            put(hitArea({120.f, 22.f}, this, menu_selector(ThreadPopup::onAuthor), static_cast<int>(i) + 1), {82.f, y + 4.f}, true);
+            put(hitArea({120.f, 12.f}, this, menu_selector(ThreadPopup::onAuthor), static_cast<int>(i) + 1), {82.f, y + 9.f}, true);
             auto* answer = kit::button("Reply", {40.f, 15.f}, kit::Style::Ghost, this, menu_selector(ThreadPopup::onAnswer), 6.5f);
             answer->setTag(static_cast<int>(i));
             put(answer, {kW - 42.f, y}, true);
@@ -1569,17 +1931,33 @@ private:
                         });
         queueInMainThread([self] { self->fill(); });
     }
-    void onSend(CCObject*) {
+    void onSend(CCObject*) { sendReply(0); }
+    void onAttach(CCObject*) {
+        if (community::state() != community::State::LoggedIn) {
+            toast("Log in to Geometry Dash", "Replies use your GD account", ToastKind::Warning);
+            return;
+        }
+        Ref<ThreadPopup> self = this;
+        sendPicture("forum", "everyone", [self](std::int64_t id) { self->sendReply(id); });
+    }
+    void onPicture(CCObject* s) {
+        const int tag = static_cast<CCNode*>(s)->getTag();
+        if (tag > 0 && static_cast<std::size_t>(tag - 1) >= m_replies.size()) return;
+        auto const& post = tag == 0 ? m_post : m_replies[tag - 1];
+        PicturePopup::open(post["image"], num(post, "author") != static_cast<std::int64_t>(community::accountId()));
+    }
+    void sendReply(std::int64_t image) {
         if (m_busy) return;
         if (community::state() != community::State::LoggedIn) {
             toast("Log in to Geometry Dash", "Replies use your GD account", ToastKind::Warning);
             return;
         }
         const std::string text = m_reply->getString();
-        if (text.empty()) return;
+        if (text.empty() && image <= 0) return;
         m_busy = true;
         auto body = matjson::makeObject({{"body", text}});
         if (m_replyTo > 0) body["reply_to"] = m_replyTo;
+        if (image > 0) body["image_id"] = image;
         Ref<ThreadPopup> self = this;
         community::send("POST", "/v1/forum/" + std::to_string(m_id) + "/reply", body, [self](int status, matjson::Value const& res) {
             self->m_busy = false;
@@ -2249,7 +2627,7 @@ private:
     enum TabId { Users, Pictures, Reports, Content, Team, Log, Notice };
     enum Act { Warn, Mute1, Mute24, Mute168, Unmute, Ban24, Ban168, BanForever, Unban, RemovePic, BlockPics, ClearBio, HidePosts, Logout, SaveNote };
     int m_tab = Users;
-    int m_kind = 0;  // content: posts, requests, works
+    int m_kind = 0;  // content: posts, requests, works; pictures: sent ones, profile pictures
     std::vector<matjson::Value> m_items;
     matjson::Value m_stats, m_user, m_roles;
     std::string m_role;             // mine
@@ -2330,7 +2708,10 @@ private:
         const char* key = "";
         switch (m_tab) {
             case Users: path = "/v1/admin/users" + (m_query.empty() ? std::string() : "?q=" + urlText(m_query)); key = "users"; break;
-            case Pictures: path = "/v1/admin/pictures"; key = "pictures"; break;
+            case Pictures:
+                path = m_kind == 0 ? "/v1/admin/images" : "/v1/admin/pictures";
+                key = m_kind == 0 ? "images" : "pictures";
+                break;
             case Reports: path = "/v1/admin/reports"; key = "reports"; break;
             case Content: path = std::string("/v1/admin/content?kind=") + kinds[m_kind]; key = "content"; break;
             case Team: path = "/v1/admin/staff"; key = "staff"; break;
@@ -2545,8 +2926,19 @@ private:
     }
     // -- pictures waiting for a yes
     void buildPictures() {
+        const auto sent = num(m_stats, "sent_pictures");
+        const std::string names[] = {"Sent pictures " + std::to_string(sent), "Profile pictures " + std::to_string(std::max<std::int64_t>(0, num(m_stats, "pictures") - sent))};
+        float x = 14.f;
+        for (int i = 0; i < 2; ++i) {
+            auto* b = chipButton(names[i], i == 0 ? kit::kTeal : kPink, m_kind == i, this, menu_selector(StaffPopup::onKind), i, 6.2f);
+            const float w = b->getContentSize().width;
+            put(b, {x + w / 2.f, 229.f}, true);
+            x += w + 4.f;
+        }
+        if (m_kind == 0) text("You see the picture and who sent it, never the chat.", 5.8f, {kW - 16.f, 229.f}, kit::kMuted, 0, {1.f, .5f});
         if (nothing("No pictures waiting", {kW / 2.f, 120.f})) return;
-        auto* list = makeList(kW - 26.f, 222.f, 14.f, 12.f);
+        auto* list = makeList(kW - 26.f, 204.f, 14.f, 12.f);
+        if (m_kind == 0) return buildSent(list);
         const float gap = 5.f, cw = (list->rowWidth() - gap * 3.f) / 4.f;
         ScrollList::Row r;
         for (std::size_t i = 0; i < m_items.size(); ++i) {
@@ -2562,6 +2954,49 @@ private:
         }
         list->finish();
     }
+    // Pictures sent in chats and the forum: nobody else sees them before a yes.
+    void buildSent(ScrollList* list) {
+        const float gap = 6.f, cw = (list->rowWidth() - gap * 2.f) / 3.f, ch = 118.f;
+        ScrollList::Row r;
+        for (std::size_t i = 0; i < m_items.size(); ++i) {
+            auto const& p = m_items[i];
+            if (i % 3 == 0) r = list->row(ch, 6.f);
+            const float left = static_cast<float>(i % 3) * (cw + gap), cx = left + cw / 2.f;
+            const int tag = static_cast<int>(i);
+            const auto id = num(p, "id");
+            g_privatePictures.insert(id);
+            r.put(kit::card({cw, ch}, 8.f, kit::rgba(30, 34, 66, 1.f), kit::rgba(kit::kViolet, .3f), .6f), cx, ch / 2.f);
+            r.put(thumbnail("", {cw - 8.f, 70.f}, id), cx, ch - 39.f);
+            r.button(hitArea({cw - 8.f, 70.f}, this, menu_selector(StaffPopup::onSeeSent), tag), cx, ch - 39.f);
+            r.put(playerAvatar(str(p, "username"), p["avatar"], 7.f), left + 13.f, 32.f);
+            r.text(str(p, "username"), 6.4f, left + 23.f, 36.f, kit::kText, 1, cw - 30.f);
+            const auto kind = str(p, "kind");
+            r.text((kind == "dm" ? "Private chat" : kind == "team" ? "Team chat" : "Forum: " + str(p, "title")) + std::string(" - ") + ago(num(p, "created")), 5.4f, left + 23.f, 28.f,
+                   kit::kMuted, 0, cw - 30.f);
+            if (flag(p, "mine") && !isOwner()) {
+                r.text("Someone else checks yours", 5.6f, cx, 13.f, kit::kMuted, 0, cw - 10.f, {.5f, .5f});
+                continue;
+            }
+            const float bw = (cw - 14.f) / 2.f;
+            r.button(small("Approve", bw, kit::Style::Good, this, menu_selector(StaffPopup::onApproveSent), tag), cx - bw / 2.f - 2.f, 12.f);
+            r.button(small("Reject", bw, kit::Style::Danger, this, menu_selector(StaffPopup::onRejectSent), tag), cx + bw / 2.f + 2.f, 12.f);
+        }
+        list->finish();
+    }
+    void sentCall(CCObject* s, const char* action, const std::string& done) {
+        if (auto* p = item(s)) call("POST", "/v1/admin/image", matjson::makeObject({{"id", num(*p, "id")}, {"action", action}}), done);
+    }
+    void onApproveSent(CCObject* s) { sentCall(s, "approve", "Picture approved"); }
+    void onRejectSent(CCObject* s) { sentCall(s, "reject", "Picture rejected, they get a notification"); }
+    void onSeeSent(CCObject* s) {
+        if (auto* p = item(s)) seePicture(num(*p, "id"), static_cast<int>(num(*p, "w")), static_cast<int>(num(*p, "h")));
+    }
+    void seePicture(std::int64_t id, int w, int h) {
+        PicturePopup::open(matjson::makeObject({{"id", id}, {"status", "approved"}, {"w", w > 0 ? w : 640}, {"h", h > 0 ? h : 360}}), false);
+    }
+    void onSeeReported(CCObject* s) {
+        if (auto* r = item(s)) seePicture(num(*r, "target"), static_cast<int>(num(*r, "w")), static_cast<int>(num(*r, "h")));
+    }
     // -- reports
     void buildReports() {
         if (nothing("No open reports - all clear", {kW / 2.f, 120.f})) return;
@@ -2575,7 +3010,7 @@ private:
             const auto kind = str(r0, "kind");
             auto* ch = kit::chip(kind == "team_message" ? "team chat" : kind == "message" ? "chat" : kind, kGold, 5.f);
             r.put(ch, 7.f + ch->getContentSize().width / 2.f, 21.f);
-            const float bx = w - 162.f;
+            const float bx = w - (kind == "image" ? 192.f : 162.f);
             r.text((str(r0, "about_name").empty() ? "#" + std::to_string(num(r0, "target")) : str(r0, "about_name")) + "  -  reported by " + str(r0, "reporter_name") + ", " +
                        ago(num(r0, "created")),
                    6.2f, 12.f + ch->getContentSize().width, 21.f, kit::kText, 1, bx - 14.f - ch->getContentSize().width);
@@ -2591,6 +3026,7 @@ private:
             } else if (can("hide")) {
                 button("Hide it", 42.f, kit::Style::Danger, menu_selector(StaffPopup::onHideReported));
             }
+            if (kind == "image") button("See", 32.f, kit::Style::Good, menu_selector(StaffPopup::onSeeReported));
             if (num(r0, "about") > 0) button("User", 34.f, kit::Style::Primary, menu_selector(StaffPopup::onReportedUser));
         }
         list->finish();
@@ -2754,6 +3190,7 @@ private:
         });
     }
     void onTab(CCObject* s) {
+        m_kind = 0;
         m_tab = static_cast<CCNode*>(s)->getTag();
         m_items.clear();
         m_selected = 0;
@@ -2764,7 +3201,7 @@ private:
     void onKind(CCObject* s) {
         m_kind = static_cast<CCNode*>(s)->getTag();
         m_items.clear();
-        m_offsets[Content] = 0.f;
+        m_offsets[m_tab] = 0.f;
         reload();
     }
     void onSearch(CCObject*) {
@@ -3064,43 +3501,87 @@ private:
     }
 };
 
-// Chat bubbles, newest at the bottom: yours on the right. names: with the sender's picture and name (teams).
-void fillBubbles(ScrollList* list, std::vector<matjson::Value> const& messages, bool names) {
+// Chat bubbles, newest at the bottom: yours on the right, the time next to each one and a line for each
+// day. names: with the sender's picture and name (teams). `messages` must outlive the list's buttons
+// (the popup owns both); tapping a picture calls sel with the message's index as tag.
+void fillBubbles(ScrollList* list, std::vector<matjson::Value> const& messages, bool names, CCObject* target, SEL_MenuHandler sel) {
     list->clear();
     const auto me = static_cast<std::int64_t>(community::accountId());
     const float w = list->rowWidth(), maxText = w * .62f, left = names ? 24.f : 4.f;
     std::int64_t before = 0;
-    for (auto const& m : messages) {
-        const auto from = num(m, "from");
+    std::string day;
+    for (std::size_t i = 0; i < messages.size(); ++i) {
+        auto const& m = messages[i];
+        const auto from = num(m, "from"), at = num(m, "created");
+        if (const auto d = dayOf(at); d != day) {
+            day = d;
+            before = 0;
+            auto r = list->row(13.f);
+            auto* l = r.text(d, 5.8f, w / 2.f, 6.5f, kit::kMuted, 1, 0.f, {.5f, .5f});
+            const float line = (w - l->getContentSize().width) / 2.f - 10.f;
+            if (line > 4.f) {
+                r.put(kit::pill({line, .8f}, kit::rgba(74, 58, 148, 1.f), ccColor4F{0, 0, 0, 0}, 0.f), 3.f + line / 2.f, 6.5f);
+                r.put(kit::pill({line, .8f}, kit::rgba(74, 58, 148, 1.f), ccColor4F{0, 0, 0, 0}, 0.f), w - 3.f - line / 2.f, 6.5f);
+            }
+        }
         const bool mine = from == me, head = names && !mine && from != before;
         before = from;
-        auto* text = kit::text(str(m, "body"), 7.2f, kit::kText);
-        if (text->getContentSize().width > maxText || str(m, "body").find('\n') != std::string::npos) text = kit::wrappedText(str(m, "body"), 7.2f, maxText);
-        const CCSize ts = text->getContentSize();
-        const float bw = std::max(ts.width, 8.f) + 13.f, bh = ts.height + 7.f, top = head ? 10.f : 0.f;
-        auto r = list->row(bh + top, 3.5f);
-        const float cx = mine ? w - 3.f - bw / 2.f : left + bw / 2.f;
-        r.put(kit::bubble({bw, bh}, mine), cx, bh / 2.f);
-        text->setAnchorPoint({0.f, .5f});
-        r.put(text, cx - bw / 2.f + 6.5f, bh / 2.f);
-        if (head) {
-            r.put(playerAvatar(str(m, "name"), m["avatar"], 7.5f), 11.f, bh + top - 8.f);
-            r.text(str(m, "name"), 5.8f, left + 2.f, bh + 5.f, kit::kMuted, 1);
+        const std::string body = str(m, "body");
+        const auto& image = m["image"];
+        float top = head ? 10.f : 0.f;
+        auto stamp = [&](ScrollList::Row const& r, float bw) {
+            r.text(timeOf(at), 5.2f, mine ? w - 3.f - bw - 4.f : left + bw + 4.f, 4.f, kit::kMuted, 0, 0.f, {mine ? 1.f : 0.f, .5f});
+        };
+        auto who = [&](ScrollList::Row const& r, float h) {
+            r.put(playerAvatar(str(m, "name"), m["avatar"], 7.5f), 11.f, h - 8.f);
+            r.text(str(m, "name"), 5.8f, left + 2.f, h - 5.f, kit::kMuted, 1);
+        };
+        if (!body.empty()) {
+            auto* text = kit::text(body, 7.2f, kit::kText);
+            if (text->getContentSize().width > maxText || body.find('\n') != std::string::npos) text = kit::wrappedText(body, 7.2f, maxText);
+            const CCSize ts = text->getContentSize();
+            const float bw = std::max(ts.width, 8.f) + 13.f, bh = ts.height + 7.f;
+            auto r = list->row(bh + top, 3.5f);
+            const float cx = mine ? w - 3.f - bw / 2.f : left + bw / 2.f;
+            r.put(kit::bubble({bw, bh}, mine), cx, bh / 2.f);
+            text->setAnchorPoint({0.f, .5f});
+            r.put(text, cx - bw / 2.f + 6.5f, bh / 2.f);
+            stamp(r, bw);
+            if (head) who(r, bh + top);
+            top = 0.f;
+        }
+        if (hasPicture(image)) {
+            const bool gone = str(image, "status") == "removed", closed = num(image, "id") <= 0;
+            const CCSize size = gone ? CCSize{88.f, 16.f} : closed ? CCSize{108.f, 30.f} : pictureSize(image, 130.f, 80.f);
+            auto r = list->row(size.height + top, 3.5f);
+            const float cx = mine ? w - 3.f - size.width / 2.f : left + size.width / 2.f;
+            r.put(pictureNode(image, size), cx, size.height / 2.f);
+            stamp(r, size.width);
+            if (top > 0.f) who(r, size.height + top);
+            if (!closed) r.button(hitArea(size, target, sel, static_cast<int>(i)), cx, size.height / 2.f);
         }
     }
     list->finish(true);
 }
-// Adds the messages that aren't there yet; true if something was new.
+// Adds the messages that aren't there yet and updates pictures the staff checked meanwhile; true if
+// something changed.
 bool addMessages(std::vector<matjson::Value>& to, std::int64_t& last, matjson::Value const& body) {
-    bool added = false;
+    bool changed = false;
     for (auto const& m : listOf(body, "messages")) {
         const auto id = num(m, "id");
         if (id <= last) continue;
         to.push_back(m);
         last = id;
-        added = true;
+        changed = true;
     }
-    return added;
+    for (auto const& p : listOf(body, "images")) {
+        for (auto& m : to) {
+            if (num(m, "id") != num(p, "message") || str(m["image"], "status") == str(p["image"], "status")) continue;
+            m["image"] = p["image"];
+            changed = true;
+        }
+    }
+    return changed;
 }
 void reportMessage(const char* kind, std::vector<matjson::Value> const& messages) {
     const auto me = static_cast<std::int64_t>(community::accountId());
@@ -3165,7 +3646,7 @@ private:
         auto* name = kit::text(m_name, 10.f, kit::kText, 1);
         name->setAnchorPoint({0.f, .5f});
         m_mainLayer->addChildAtPosition(name, Anchor::TopLeft, {43.f, -18.f});
-        auto* sub = kit::text("Private chat - only you two see it", 5.8f, kit::kMuted);
+        auto* sub = kit::text("Private chat - the staff only checks pictures", 5.8f, kit::kMuted);
         sub->setAnchorPoint({0.f, .5f});
         m_mainLayer->addChildAtPosition(sub, Anchor::TopLeft, {43.f, -29.f});
         m_buttonMenu->addChildAtPosition(kit::button("", {20.f, 16.f}, kit::Style::Secondary, this, menu_selector(DmPopup::onDone), 8.f, "close"),
@@ -3181,10 +3662,12 @@ private:
         m_mainLayer->addChildAtPosition(m_list, Anchor::BottomLeft, {19.f, 46.f});
         m_note = kit::text("Loading...", 8.f, kit::kMuted);
         m_mainLayer->addChildAtPosition(m_note, Anchor::BottomLeft, {kW / 2.f, 40.f + boxH / 2.f});
-        m_mainLayer->addChildAtPosition(field({kW - 102.f, 20.f}), Anchor::BottomLeft, {12.f + (kW - 102.f) / 2.f, 21.f});
+        m_mainLayer->addChildAtPosition(field({kW - 158.f, 20.f}), Anchor::BottomLeft, {68.f + (kW - 158.f) / 2.f, 21.f});
         Ref<DmPopup> self = this;
-        m_input = lineInput(kW - 114.f, "Message...", 500, "", [self] { self->onSend(nullptr); });
-        m_mainLayer->addChildAtPosition(m_input, Anchor::BottomLeft, {12.f + (kW - 102.f) / 2.f, 21.f});
+        m_input = lineInput(kW - 170.f, "Message...", 500, "", [self] { self->onSend(nullptr); });
+        m_mainLayer->addChildAtPosition(m_input, Anchor::BottomLeft, {68.f + (kW - 158.f) / 2.f, 21.f});
+        m_buttonMenu->addChildAtPosition(kit::button("Picture", {52.f, 20.f}, kit::Style::Secondary, this, menu_selector(DmPopup::onAttach), 6.8f, "eye"),
+                                         Anchor::BottomLeft, {38.f, 21.f});
         m_buttonMenu->addChildAtPosition(kit::button("Send", {70.f, 20.f}, kit::Style::Primary, this, menu_selector(DmPopup::onSend), 8.f), Anchor::BottomRight,
                                          {-47.f, 21.f});
         community::setOpenChat(m_account);
@@ -3205,29 +3688,39 @@ private:
         community::get("/v1/messages/" + std::to_string(m_account) + (m_last > 0 ? "?after=" + std::to_string(m_last) : std::string()),
                        [self](int status, matjson::Value const& body) {
                            self->m_loading = false;
-                           if (status == 200 && addMessages(self->m_messages, self->m_last, body)) fillBubbles(self->m_list, self->m_messages, false);
+                           if (status == 200 && addMessages(self->m_messages, self->m_last, body)) fillBubbles(self->m_list, self->m_messages, false, self.data(), menu_selector(DmPopup::onPicture));
                            self->m_note->setString(status == 403 ? "You're not friends anymore"
                                                    : status != 200 && self->m_messages.empty() ? "Can't reach the community server"
                                                    : self->m_messages.empty() ? ("Say hi to " + self->m_name + "!").c_str() : "");
                        });
     }
-    void onSend(CCObject*) {
+    void onSend(CCObject*) { sendMessage(0); }
+    void onAttach(CCObject*) {
+        Ref<DmPopup> self = this;
+        sendPicture("dm", m_name, [self](std::int64_t id) { self->sendMessage(id); });
+    }
+    void onPicture(CCObject* s) {
+        const auto i = static_cast<std::size_t>(static_cast<CCNode*>(s)->getTag());
+        if (i < m_messages.size()) PicturePopup::open(m_messages[i]["image"], num(m_messages[i], "from") != static_cast<std::int64_t>(community::accountId()));
+    }
+    void sendMessage(std::int64_t image) {
         if (m_busy || !m_input) return;
         const std::string text = m_input->getString();
-        if (text.empty()) return;
+        if (text.empty() && image <= 0) return;
         m_busy = true;
+        auto body = matjson::makeObject({{"body", text}});
+        if (image > 0) body["image_id"] = image;
         Ref<DmPopup> self = this;
-        community::send("POST", "/v1/messages/" + std::to_string(m_account), matjson::makeObject({{"body", text}}),
-                        [self](int status, matjson::Value const& res) {
-                            self->m_busy = false;
-                            if (status != 200) {
-                                toast("Couldn't send", res["error"].asString().unwrapOr("Try again later"), ToastKind::Error);
-                                return;
-                            }
-                            self->m_input->setString("");
-                            self->m_input->focus();
-                            self->poll(0.f);
-                        });
+        community::send("POST", "/v1/messages/" + std::to_string(m_account), body, [self](int status, matjson::Value const& res) {
+            self->m_busy = false;
+            if (status != 200) {
+                toast("Couldn't send", res["error"].asString().unwrapOr("Try again later"), ToastKind::Error);
+                return;
+            }
+            self->m_input->setString("");
+            self->m_input->focus();
+            self->poll(0.f);
+        });
     }
     void onProfile(CCObject*) { showProfile(m_account); }
     void onReport(CCObject*) { reportMessage("message", m_messages); }
@@ -3420,10 +3913,12 @@ private:
         m_mainLayer->addChildAtPosition(m_chat, Anchor::BottomLeft, {18.f, 46.f});
         m_note = kit::text("Loading...", 8.f, kit::kMuted);
         m_mainLayer->addChildAtPosition(m_note, Anchor::BottomLeft, {169.f, 145.f});
-        m_mainLayer->addChildAtPosition(field({246.f, 20.f}), Anchor::BottomLeft, {135.f, 21.f});
+        m_mainLayer->addChildAtPosition(field({190.f, 20.f}), Anchor::BottomLeft, {163.f, 21.f});
         Ref<TeamPopup> self = this;
-        m_input = lineInput(234.f, "Message the team...", 500, "", [self] { self->onSend(nullptr); });
-        m_mainLayer->addChildAtPosition(m_input, Anchor::BottomLeft, {135.f, 21.f});
+        m_input = lineInput(178.f, "Message the team...", 500, "", [self] { self->onSend(nullptr); });
+        m_mainLayer->addChildAtPosition(m_input, Anchor::BottomLeft, {163.f, 21.f});
+        m_buttonMenu->addChildAtPosition(kit::button("Picture", {52.f, 20.f}, kit::Style::Secondary, this, menu_selector(TeamPopup::onAttach), 6.8f, "eye"),
+                                         Anchor::BottomLeft, {38.f, 21.f});
         m_buttonMenu->addChildAtPosition(kit::button("Send", {62.f, 20.f}, kit::Style::Primary, this, menu_selector(TeamPopup::onSend), 8.f), Anchor::BottomLeft,
                                          {294.f, 21.f});
         community::setOpenChat(-m_id);
@@ -3524,7 +4019,7 @@ private:
         Ref<TeamPopup> self = this;
         community::get(path("/messages") + (m_last > 0 ? "?after=" + std::to_string(m_last) : std::string()), [self](int status, matjson::Value const& body) {
             self->m_loading = false;
-            if (status == 200 && addMessages(self->m_messages, self->m_last, body)) fillBubbles(self->m_chat, self->m_messages, true);
+            if (status == 200 && addMessages(self->m_messages, self->m_last, body)) fillBubbles(self->m_chat, self->m_messages, true, self.data(), menu_selector(TeamPopup::onPicture));
             self->m_note->setString(status == 404 ? "You're not in this team anymore"
                                     : status != 200 && self->m_messages.empty() ? "Can't reach the community server"
                                     : self->m_messages.empty() ? "No messages yet - say hi to the team!" : "");
@@ -3538,13 +4033,24 @@ private:
         const auto i = static_cast<std::size_t>(static_cast<CCNode*>(s)->getTag());
         return i < m_members.size() ? &m_members[i] : nullptr;
     }
-    void onSend(CCObject*) {
+    void onSend(CCObject*) { sendMessage(0); }
+    void onAttach(CCObject*) {
+        Ref<TeamPopup> self = this;
+        sendPicture("team", "the team", [self](std::int64_t id) { self->sendMessage(id); });
+    }
+    void onPicture(CCObject* s) {
+        const auto i = static_cast<std::size_t>(static_cast<CCNode*>(s)->getTag());
+        if (i < m_messages.size()) PicturePopup::open(m_messages[i]["image"], num(m_messages[i], "from") != static_cast<std::int64_t>(community::accountId()));
+    }
+    void sendMessage(std::int64_t image) {
         if (m_busy || !m_input) return;
         const std::string text = m_input->getString();
-        if (text.empty()) return;
+        if (text.empty() && image <= 0) return;
         m_busy = true;
+        auto body = matjson::makeObject({{"body", text}});
+        if (image > 0) body["image_id"] = image;
         Ref<TeamPopup> self = this;
-        community::send("POST", path("/messages"), matjson::makeObject({{"body", text}}), [self](int status, matjson::Value const& res) {
+        community::send("POST", path("/messages"), body, [self](int status, matjson::Value const& res) {
             self->m_busy = false;
             if (status != 200) {
                 toast("Couldn't send", res["error"].asString().unwrapOr("Try again later"), ToastKind::Error);
@@ -3696,7 +4202,12 @@ void NexMenu::buildCommunityHeader() {
 
 bool NexMenu::communityGate(const char* what) {
     switch (community::state()) {
-        case community::State::LoggedIn: return true;
+        case community::State::LoggedIn:
+            if (community::me()["rules_accepted"].isBool() && !flag(community::me(), "rules_accepted")) {
+                RulesPopup::open();  // read once before the first post
+                return false;
+            }
+            return true;
         case community::State::NoGdAccount: toast("Log in to Geometry Dash", std::string("You need your GD account to ") + what, ToastKind::Warning); break;
         case community::State::Working: toast("Logging in...", "Checking your GD account, try again in a moment", ToastKind::Info); break;
         case community::State::Failed:
@@ -3811,7 +4322,8 @@ void NexMenu::buildForum() {
     }
     auto* rules = kit::wrappedText("Be nice. No ads, no level stealing, no personal info.", 5.8f, 82.f, kit::kMuted);
     rules->setAnchorPoint({0.f, 1.f});
-    add(rules, 26.f, 48.f);
+    add(rules, 26.f, 62.f);
+    addButton(kit::button("Rules", {84.f, 16.f}, kit::Style::Secondary, this, menu_selector(NexMenu::onRules), 7.f, "crown"), 66.f, 24.f);
 
     // search + new post
     add(kit::card({180.f, 20.f}, 10.f, kit::rgba(12, 14, 30, 1.f), kit::rgba(kit::kViolet, .4f), .6f), 218.f, kTop - 10.f);
@@ -4021,6 +4533,7 @@ void NexMenu::buildProfile() {
     text->setAnchorPoint({0.f, 1.f});
     add(text, 176.f, 75.f);
     addText("Only what you write here is public. Your GD account is checked with Argon.", 5.2f, 176.f, 27.f, kit::kMuted);
+    addButton(kit::button("Rules", {52.f, 16.f}, kit::Style::Ghost, this, menu_selector(NexMenu::onRules), 6.5f, "crown"), 194.f, 12.f);
     if (community::isStaff()) {
         addButton(kit::button("Staff panel", {74.f, 16.f}, kit::Style::Secondary, this, menu_selector(NexMenu::onAdminNotice), 6.5f, "star"), 400.f,
                   12.f);
@@ -4028,6 +4541,9 @@ void NexMenu::buildProfile() {
 }
 
 // ---------------------------------------------------------------- actions
+
+void NexMenu::onRules(CCObject*) { RulesPopup::open(); }
+void showCommunityRules() { RulesPopup::open(); }
 
 void NexMenu::onCommunityHelp(CCObject* sender) {
     if (auto* p = IntroPopup::create(static_cast<CCNode*>(sender)->getTag(), false)) p->show();
@@ -4405,9 +4921,20 @@ void NexMenu::onNewPost(CCObject*) {
                                 {{"help", "Help", kit::kTeal}, {"feedback", "Feedback", kGold}, {"showoff", "Showoff", kPink}, {"offtopic", "Off-topic", kGreyChip}},
                                 false, "Category", "Post", [](FormPopup* form, auto const& v, auto const& chosen) {
                                     const std::string cat = chosen.empty() ? "help" : *chosen.begin();
-                                    sendForm(form, "POST", "/v1/forum", matjson::makeObject({{"category", cat}, {"title", v[0]}, {"body", v[1]}}),
-                                             "Posted", &g_forum);
-                                });
+                                    auto body = matjson::makeObject({{"category", cat}, {"title", v[0]}, {"body", v[1]}});
+                                    Ref<FormPopup> keep = form;
+                                    if (keep->picture().empty()) {
+                                        sendForm(form, "POST", "/v1/forum", body, "Posted", &g_forum);
+                                        return;
+                                    }
+                                    keep->again();  // Cancel in the next question: the form can be sent again
+                                    SendPicturePopup::ask(keep->picture(), "everyone", [keep, body] {
+                                        uploadPicture(keep->picture(), "forum", [keep, body](std::int64_t id) mutable {
+                                            body["image_id"] = id;
+                                            sendForm(keep.data(), "POST", "/v1/forum", body, "Posted - the picture shows once the staff approves it", &g_forum);
+                                        });
+                                    });
+                                }, true, true);
     if (p) p->show();
 }
 

@@ -128,6 +128,7 @@ protected:
     void onAdminNotice(cocos2d::CCObject*);
     void onOpenProfileTab(cocos2d::CCObject*);
     void onCommunityHelp(cocos2d::CCObject* sender);
+    void onRules(cocos2d::CCObject*);
     void onOpenAuthor(cocos2d::CCObject* sender);  // someone's profile from Recruit / Showcase
     // Friends tab: search people, GD friends, requests, invites, chats
     void buildFriends();

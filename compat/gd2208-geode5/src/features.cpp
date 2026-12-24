@@ -71,22 +71,39 @@ void SessionManager::editorClosed() {
     }
 }
 
-void SessionManager::leaveRoomEditor(int attempts) {
-    geode::queueInMainThread([attempts] {
-        auto* lel = LevelEditorLayer::get();
-        if (!lel || SessionManager::get()->inSession()) return;  // already out, or in a new room
-        auto* scene = CCDirector::sharedDirector()->getRunningScene();
-        if (!scene || typeinfo_cast<CCTransitionScene*>(scene)) {  // mid-transition: try again shortly
-            if (attempts < 20) SessionManager::get()->leaveRoomEditor(attempts + 1);
-            return;
-        }
+void SessionManager::lockRoomLevel() {
+    if (!m_editor || m_noSaveLevel) return;
+    m_noSaveLevel = m_editor->level();
+    if (m_noSaveLevel) m_noSaveLevel->retain();
+}
+
+// Nobody stays in someone else's level without being in its room: checked on every tick, so it holds
+// however the room ended (closed, kicked, host crashed, connection lost for good, or the player left).
+// The editor closes as with GD's "Exit" without saving; a room opened from the main menu goes back there,
+// because its level is deleted.
+void SessionManager::enforceRoomExit(float dt) {
+    m_exitWait = std::max(0.f, m_exitWait - dt);
+    if (m_client || m_exitWait > 0.f || m_quitting) return;
+    auto* director = CCDirector::sharedDirector();
+    auto* scene = director->getRunningScene();
+    if (!scene || typeinfo_cast<CCTransitionScene*>(scene)) return;  // next tick
+    auto* lel = LevelEditorLayer::get();
+    if (lel && m_noSaveLevel && lel->m_level == m_noSaveLevel) {
+        m_exitWait = 1.f;  // tried again if the editor is still there after this
+        GameManager::get()->m_editorClipboard = "";
+        log::info("NexLevel: the room is over, closing its editor");
         if (lel->m_playbackMode != PlaybackMode::Not && lel->m_editorUI) lel->m_editorUI->onStopPlaytest(nullptr);
         if (auto* pause = EditorPauseLayer::create(lel)) {
-            pause->retain();
+            Ref<EditorPauseLayer> keep = pause;
             pause->onExitNoSave(nullptr);
-            pause->release();
         }
-    });
+        return;
+    }
+    // The page of the temporary level (GD shows it after its editor): nothing to see there.
+    if (auto* page = scene->getChildByType<EditLevelLayer>(0); page && m_tempLevel && page->m_level == m_tempLevel) {
+        m_exitWait = 1.f;
+        director->replaceScene(CCTransitionFade::create(.3f, MenuLayer::scene(false)));
+    }
 }
 
 // A player's room ended: forget what they could take with them.
@@ -297,12 +314,10 @@ void SessionManager::askToJoin(const PublicRoomEntry& room, bool fromEditor) {
 }
 
 void SessionManager::featuresTick() {
+    enforceRoomExit(CCDirector::sharedDirector()->getDeltaTime());
     cleanupTempLevel();
     // Lock saving for the level open in a player's editor (joined from the editor or the main menu).
-    if (m_client && m_editor && !m_noSaveLevel) {
-        m_noSaveLevel = m_editor->level();
-        if (m_noSaveLevel) m_noSaveLevel->retain();
-    }
+    if (m_client && m_lastJoined) lockRoomLevel();  // not while still joining: the editor shows their own level
     const bool active = inSession();
     setMarker(active);
     if (!active) {

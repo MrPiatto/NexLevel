@@ -19,5 +19,7 @@ std::vector<std::uint8_t> levelThumbPng(const std::string& levelName);
 std::vector<std::uint8_t> squarePng(std::vector<std::uint8_t> const& imageData, int size);
 // Same, cut to w x h ("cover": the middle is kept). Main thread only.
 std::vector<std::uint8_t> fitPng(std::vector<std::uint8_t> const& imageData, int w, int h);
+// The whole picture, made smaller until it fits maxW x maxH and maxBytes. Main thread only.
+std::vector<std::uint8_t> shrinkPng(std::vector<std::uint8_t> const& imageData, int maxW, int maxH, std::size_t maxBytes);
 
 } // namespace nexlevel::mod
