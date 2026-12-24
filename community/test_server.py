@@ -24,16 +24,19 @@ class Client:
         raw = json.dumps(body).encode() if body is not None else b""
         return self.svc.handle(method, path, headers, raw)
 
-    def login(self, account_id, name):
+    def login(self, account_id, name, rules=True):
         status, data = self.call("POST", "/v1/auth", {"account_id": account_id, "user_id": account_id + 1000,
                                                       "username": name, "argon_token": f"ok-{account_id}"})
         assert status == 200, data
         self.session = data["session"]
+        if rules:
+            assert self.call("POST", "/v1/me/rules", {"version": server.RULES_VERSION})[0] == 200
         return data
 
 
 class CommunityTest(unittest.TestCase):
     def setUp(self):
+        server.RULES_REQUIRED = True
         self.svc = Community(":memory:", admins=[1], words=["badword"], verify=fake_verify)
         self.dev, self.a, self.b = Client(self.svc), Client(self.svc), Client(self.svc)
         self.dev.login(1, "MrPiatto")
@@ -363,6 +366,68 @@ class CommunityTest(unittest.TestCase):
         self.assertEqual(self.a.call("GET", "/v1/forum")[1]["posts"], [])
         self.dev.call("POST", "/v1/admin/ban", {"account_id": 3, "banned": False})
         self.assertEqual(len(self.a.call("GET", "/v1/forum")[1]["posts"]), 1)
+
+    def png(self, w=64, h=48):
+        import base64, struct
+        return base64.b64encode(b"\x89PNG\r\n\x1a\n" + struct.pack(">I", 13) + b"IHDR" + struct.pack(">II", w, h) + b"\x08\x06\0\0\0" + b"x" * 40).decode()
+
+    def test_rules(self):
+        c = Client(self.svc)
+        c.login(9, "newbie", rules=False)
+        self.assertFalse(c.call("GET", "/v1/me")[1]["rules_accepted"])
+        status, d = c.call("POST", "/v1/forum", {"category": "help", "title": "x", "body": "y"})
+        self.assertEqual((status, d["code"]), (403, "rules"))
+        _, r = c.call("GET", "/v1/rules")
+        self.assertGreater(len(r["rules"]), 5)
+        self.assertEqual(c.call("POST", "/v1/me/rules", {"version": 999})[0], 409)
+        c.call("POST", "/v1/me/rules", {"version": r["version"]})
+        self.assertEqual(c.call("POST", "/v1/forum", {"category": "help", "title": "x", "body": "y"})[0], 200)
+
+    def test_pictures_in_chats_and_forum(self):
+        up = lambda who, where: who.call("POST", "/v1/attachment", {"png": self.png(), "for": where})[1]["id"]
+        self.a.call("POST", "/v1/friends/3")
+        self.b.call("POST", "/v1/friends/2")
+        stranger, helper = Client(self.svc), Client(self.svc)
+        stranger.login(5, "stranger")
+        helper.login(6, "helper")
+        self.dev.call("POST", "/v1/admin/staff", {"account_id": 6, "role": "helper"})
+        # private chat: text at once, the picture only after the staff's yes
+        i = up(self.a, "dm")
+        self.assertEqual(self.dev.call("GET", "/v1/admin/images")[1]["images"], [])  # not sent yet
+        self.assertEqual(self.dev.call("GET", f"/v1/image/{i}")[0], 404)
+        self.assertEqual(self.b.call("POST", "/v1/messages/2", {"body": "x", "image_id": i})[0], 400)  # not theirs
+        self.assertEqual(self.a.call("POST", "/v1/messages/3", {"image_id": i})[0], 200)
+        self.assertEqual(self.a.call("POST", "/v1/messages/3", {"image_id": i})[0], 400)  # once
+        got = self.b.call("GET", "/v1/messages/2")[1]["messages"][0]["image"]
+        self.assertEqual((got["status"], got["w"], "id" in got), ("pending", 64, False))
+        self.assertEqual(self.a.call("GET", "/v1/messages/3")[1]["messages"][0]["image"]["id"], i)
+        self.assertEqual([c.call("GET", f"/v1/image/{i}")[0] for c in (self.a, self.b, stranger, helper)], [200, 404, 404, 200])
+        _, w = helper.call("GET", "/v1/admin/images")
+        self.assertEqual((w["images"][0]["username"], "body" in w["images"][0]), ("Ktusy", False))
+        self.assertEqual(stranger.call("POST", "/v1/admin/image", {"id": i, "action": "approve"})[0], 403)
+        self.assertEqual(helper.call("POST", "/v1/admin/image", {"id": i, "action": "approve"})[0], 200)
+        after = self.b.call("GET", "/v1/messages/2?after=99")[1]
+        self.assertEqual((after["messages"], after["images"][0]["image"]["id"]), ([], i))  # an open chat learns it
+        # once approved: the two of them, nobody else (not even the staff)
+        self.assertEqual([c.call("GET", f"/v1/image/{i}")[0] for c in (self.a, self.b, stranger, helper)], [200, 200, 404, 404])
+        # forum: everyone after the yes; a no removes it and tells the author
+        i = up(self.a, "forum")
+        _, p = self.a.call("POST", "/v1/forum", {"category": "showoff", "title": "Look", "body": "my level", "image_id": i})
+        self.assertNotIn("id", Client(self.svc).call("GET", f"/v1/forum/{p['id']}")[1]["post"]["image"])
+        self.assertEqual(self.dev.call("GET", "/v1/admin/images")[1]["images"][0]["title"], "Look")
+        self.dev.call("POST", "/v1/admin/image", {"id": i, "action": "approve"})
+        self.assertEqual(Client(self.svc).call("GET", f"/v1/image/{i}")[0], 200)
+        i = up(self.b, "forum")
+        self.b.call("POST", f"/v1/forum/{p['id']}/reply", {"image_id": i})
+        self.dev.call("POST", "/v1/admin/image", {"id": i, "action": "reject"})
+        self.assertEqual(self.a.call("GET", f"/v1/forum/{p['id']}")[1]["replies"][0]["image"], {"status": "removed"})
+        self.assertTrue(any("didn't approve" in n["text"] for n in self.b.call("GET", "/v1/notifications")[1]["notifications"]))
+        # staff can't approve their own; blocked players can't send any
+        i = up(helper, "forum")
+        helper.call("POST", f"/v1/forum/{p['id']}/reply", {"image_id": i})
+        self.assertEqual(helper.call("POST", "/v1/admin/image", {"id": i, "action": "approve"})[0], 403)
+        self.dev.call("POST", "/v1/admin/picture", {"account_id": 3, "action": "block"})
+        self.assertEqual(self.b.call("POST", "/v1/attachment", {"png": self.png(), "for": "forum"})[0], 403)
 
     def test_teams(self):
         _, t = self.a.call("POST", "/v1/teams", {"name": "Wave Chambers"})

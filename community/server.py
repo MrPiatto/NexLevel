@@ -39,6 +39,21 @@ CATEGORIES = ("help", "feedback", "showoff", "offtopic")
 FREE_FRAMES = ("none", "violet", "neon")
 # Which skill or "looking for" a recruit role is for (notifications).
 ROLE_MATCH = {"decorator": ("deco",), "layout": ("layout",), "playtester": ("playtesting",)}
+# The community rules, shown by the mod (Rules button, and once before the first post). Change the text
+# here; raise RULES_VERSION when everyone has to read and accept them again.
+RULES_VERSION = 1
+RULES_REQUIRED = False  # on once the mod that shows the rules is out: posting then needs the rules accepted
+RULES = [
+    ("Be respectful", "No insults, threats, hate or harassment. You can criticise a level without attacking who made it."),
+    ("Protect yourself and others", "Never share or ask for real names, addresses, schools, phone numbers, passwords or photos of people."),
+    ("Keep it clean", "No sexual, violent or shocking text, pictures, names or links."),
+    ("No stealing", "Don't post or copy someone else's level without their permission. Credit everyone who worked on it."),
+    ("No spam or scams", "No ads, chains, flooding, or asking for accounts, codes or money."),
+    ("Pictures are checked", "The NexLevel staff sees every picture you send, also in private and team chats, and approves it before the others can see it."),
+    ("Be yourself", "Don't pretend to be someone else, or part of the staff. Don't use another account to get around a ban."),
+    ("Report, don't fight", "Use the Report button. The staff looks at every report; false reports on purpose count as breaking the rules."),
+    ("What happens if you break them", "A warning, a mute or a ban, depending on how serious it is. Serious cases are banned right away."),
+]
 # Staff: what each role can do unless the owner changes it. The owners are the accounts in NEXLEVEL_ADMINS.
 PERMS = ("reports", "hide", "pictures", "mute", "ban", "pin", "notice", "log")
 STAFF_ROLES = {"helper": ("reports", "pictures", "log"), "moderator": ("reports", "hide", "pictures", "mute", "log"), "admin": PERMS}
@@ -48,7 +63,7 @@ TEAM_MAX, TEAMS_PER_ACCOUNT = 20, 10
 LIMITS = {
     "post": (5, 600), "reply": (20, 600), "recruit": (3, DAY), "apply": (20, DAY),
     "team": (10, DAY), "team_invite": (60, DAY), "team_message": (60, 600),
-    "showcase": (5, DAY), "report": (20, DAY), "friend": (60, DAY), "message": (60, 600), "invite": (40, 3600), "search": (120, 3600), "image": (30, DAY), "room": (30, DAY), "objects": (120, 3600), "like": (120, 3600), "profile": (30, 3600), "auth": (10, 600),
+    "showcase": (5, DAY), "report": (20, DAY), "friend": (60, DAY), "message": (60, 600), "invite": (40, 3600), "search": (120, 3600), "image": (30, DAY), "attachment": (20, DAY), "room": (30, DAY), "objects": (120, 3600), "like": (120, 3600), "profile": (30, 3600), "auth": (10, 600),
 }
 MAX = {"team_name": 30, "team_role": 20, "note": 300, "dm": 500, "code": 24, "notice": 140, "title": 80, "body": 2000, "about": 300, "level_name": 40, "info": 80, "credits": 120, "message": 300, "reason": 300}
 
@@ -116,8 +131,9 @@ CREATE INDEX IF NOT EXISTS idx_notif_account ON notifications(account_id, id);
 
 
 class ApiError(Exception):
-    def __init__(self, status: int, message: str):
+    def __init__(self, status: int, message: str, code: str = ""):
         super().__init__(message)
+        self.code = code  # for the mod: "rules" = show the rules to accept
         self.status = status
         self.message = message
 
@@ -223,6 +239,12 @@ class Community:
                     "ALTER TABLE accounts ADD COLUMN pic_blocked INTEGER NOT NULL DEFAULT 0",
                     "ALTER TABLE images ADD COLUMN kind TEXT NOT NULL DEFAULT 'level'",
                     "ALTER TABLE posts ADD COLUMN reply_to INTEGER",
+                    # pictures sent in chats and the forum: draft (uploaded) -> pending (sent) -> approved / rejected
+                    "ALTER TABLE images ADD COLUMN status TEXT NOT NULL DEFAULT 'approved'",
+                    "ALTER TABLE posts ADD COLUMN image_id INTEGER",
+                    "ALTER TABLE messages ADD COLUMN image_id INTEGER",
+                    "ALTER TABLE team_messages ADD COLUMN image_id INTEGER",
+                    "ALTER TABLE accounts ADD COLUMN rules INTEGER NOT NULL DEFAULT 0",
                     "ALTER TABLE accounts ADD COLUMN banned_until INTEGER NOT NULL DEFAULT 0",  # 0: for good
                     "ALTER TABLE accounts ADD COLUMN muted_until INTEGER NOT NULL DEFAULT 0",
                     "ALTER TABLE accounts ADD COLUMN staff_note TEXT NOT NULL DEFAULT ''"):
@@ -312,7 +334,10 @@ class Community:
         self.run("INSERT INTO staff_log(staff, action, target, detail, created) VALUES (?,?,?,?,?)", me, action, target, detail[:200], now())
 
     def can_write(self, me: int):
-        until = self.account(me)["muted_until"]
+        acc = self.account(me)
+        if RULES_REQUIRED and acc["rules"] < RULES_VERSION:
+            raise ApiError(403, "Read and accept the community rules first", "rules")
+        until = acc["muted_until"]
         if until > now():
             minutes = max(1, (until - now() + 59) // 60)
             left = f"{minutes} min" if minutes < 120 else f"{minutes // 60} h" if minutes < 2880 else f"{minutes // 1440} days"
@@ -582,12 +607,13 @@ class Community:
         return {"likes": self.one("SELECT COUNT(*) AS n FROM likes WHERE showcase_id=?", sid)["n"]}
 
     # -- forum
-    def post_view(self, r):
+    def post_view(self, r, viewer: int = 0):
         replies = self.one("SELECT COUNT(*) AS n FROM posts WHERE parent=? AND hidden=0", r["id"])["n"] if r["parent"] is None else None
         return {"id": r["id"], "author": r["author"], "author_name": self.name_of(r["author"]),
                 "author_badges": self.badges(r["author"]), "author_avatar": self.avatar_of(r["author"]), "category": r["category"], "title": r["title"], "body": r["body"],
                 "created": r["created"], "pinned": bool(r["pinned"]), "replies": replies, "reply_to": r["reply_to"],
-                "likes": self.one("SELECT COUNT(*) AS n FROM post_likes WHERE post_id=?", r["id"])["n"]}
+                "likes": self.one("SELECT COUNT(*) AS n FROM post_likes WHERE post_id=?", r["id"])["n"],
+                "image": self.image_view(r["image_id"], viewer)}
 
     def forum_list(self, params):
         cat = params.get("category")
@@ -607,7 +633,7 @@ class Community:
         if not root:
             raise ApiError(404, "Post not found")
         replies = self.q("SELECT * FROM posts WHERE parent=? AND hidden=0 ORDER BY id LIMIT 200", pid)
-        liked = []
+        liked, viewer = [], 0
         try:  # which of these the viewer liked (when logged in)
             viewer = self.who(headers or {})
             ids = [pid] + [r["id"] for r in replies]
@@ -615,7 +641,7 @@ class Community:
                                                    viewer, *ids)]
         except ApiError:
             pass
-        return {"post": self.post_view(root), "replies": [self.post_view(r) for r in replies], "liked": liked}
+        return {"post": self.post_view(root, viewer), "replies": [self.post_view(r, viewer) for r in replies], "liked": liked}
 
     def forum_like(self, me: int, pid: int, like: bool):
         self.limit(me, "like")
@@ -640,7 +666,10 @@ class Community:
         title = clean_text(body.get("title"), "title")
         text = clean_text(body.get("body"), "body")
         self.check_words(title, text)
-        return {"id": self.run("INSERT INTO posts(author, category, title, body, created) VALUES (?,?,?,?,?)", me, cat, title, text, now())}
+        image = self.attachment(me, body.get("image_id"), "forum")
+        pid = self.run("INSERT INTO posts(author, category, title, body, created, image_id) VALUES (?,?,?,?,?,?)", me, cat, title, text, now(), image)
+        self.sent_image(image)
+        return {"id": pid}
 
     def forum_reply(self, me: int, pid: int, body):
         self.can_write(me)
@@ -648,7 +677,8 @@ class Community:
         root = self.one("SELECT * FROM posts WHERE id=? AND parent IS NULL AND hidden=0", pid)
         if not root:
             raise ApiError(404, "Post not found")
-        text = clean_text(body.get("body"), "body")
+        image = self.attachment(me, body.get("image_id"), "forum")
+        text = clean_text(body.get("body"), "body", required=image is None)
         self.check_words(text)
         reply_to = body.get("reply_to")
         target = None
@@ -656,8 +686,9 @@ class Community:
             target = self.one("SELECT id, author FROM posts WHERE id=? AND parent=? AND hidden=0", reply_to, pid) if isinstance(reply_to, int) else None
             if not target:
                 raise ApiError(400, "That reply isn't there anymore")
-        rid = self.run("INSERT INTO posts(author, parent, body, created, reply_to) VALUES (?,?,?,?,?)", me, pid, text, now(),
-                       target["id"] if target else None)
+        rid = self.run("INSERT INTO posts(author, parent, body, created, reply_to, image_id) VALUES (?,?,?,?,?,?)", me, pid, text, now(),
+                       target["id"] if target else None, image)
+        self.sent_image(image)
         if root["author"] != me:
             self.notify(root["author"], "reply", f"{self.name_of(me)} replied to \"{root['title']}\"", pid, pref="replies")
         if target and target["author"] not in (me, root["author"]):
@@ -818,7 +849,7 @@ class Community:
             raise ApiError(400, "Bad kind")
         out = []
         for r in self.q(f"SELECT * FROM {table} ORDER BY id DESC LIMIT 60"):
-            text = (r["title"] or r["body"]) if kind == "post" else r["level_name"]
+            text = (r["title"] or r["body"] or "(picture)") if kind == "post" else r["level_name"]
             out.append({"kind": kind, "id": r["id"], "author": r["author"], "author_name": self.name_of(r["author"]), "text": text[:80],
                         "created": r["created"], "hidden": bool(r["hidden"]), "pinned": bool(r["pinned"]) if kind == "post" else False,
                         "reply": kind == "post" and r["parent"] is not None})
@@ -897,7 +928,7 @@ class Community:
         return {"id": self.run("INSERT INTO images(author, data, created) VALUES (?,?,?)", me, data, now())}
 
     def image_get(self, iid: int, headers):
-        r = self.one("SELECT data, kind, author FROM images WHERE id=? AND hidden=0", iid)
+        r = self.one("SELECT data, kind, author, status FROM images WHERE id=? AND hidden=0", iid)
         if not r:
             raise ApiError(404, "Not found")
         if r["kind"] == "avatar" and not self.one("SELECT 1 FROM accounts WHERE pic_id=? AND pic_status='approved'", iid):
@@ -908,7 +939,112 @@ class Community:
                 raise ApiError(404, "Not found")
             if viewer != r["author"] and not self.can(viewer, "pictures"):
                 raise ApiError(404, "Not found")
+        if r["kind"] in ("dm", "team", "forum") and not self.sees_image(iid, r, headers):
+            raise ApiError(404, "Not found")
         return {RAW: (bytes(r["data"]), "image/png")}
+
+    # -- pictures sent in chats and the forum: the staff approves each one before the others see it
+    def sees_image(self, iid: int, r, headers) -> bool:
+        if r["kind"] == "forum" and r["status"] == "approved":
+            return True
+        try:
+            viewer = self.who(headers)
+        except ApiError:
+            return False
+        if viewer == r["author"]:
+            return True
+        if r["status"] != "approved":  # waiting: the staff only (a draft that wasn't sent: nobody)
+            return r["status"] == "pending" and self.can(viewer, "pictures")
+        # approved chat pictures: only the people in that chat
+        if r["kind"] == "dm":
+            return bool(self.one("SELECT 1 FROM messages WHERE image_id=? AND to_id=? AND hidden=0", iid, viewer))
+        msg = self.one("SELECT team_id FROM team_messages WHERE image_id=? AND hidden=0", iid)
+        return bool(msg and self.member(msg["team_id"], viewer))
+
+    def attachment_upload(self, me: int, body):
+        """A picture for a message or a post: uploaded first, sent with its id."""
+        self.can_write(me)
+        if self.account(me)["pic_blocked"]:
+            raise ApiError(403, "You can't send pictures")
+        kind = body.get("for")
+        if kind not in ("dm", "team", "forum"):
+            raise ApiError(400, "Bad picture")
+        self.limit(me, "attachment")
+        try:
+            data = base64.b64decode(body.get("png", ""), validate=True)
+        except (ValueError, TypeError):
+            raise ApiError(400, "Bad picture")
+        if len(data) > MAX_IMAGE or len(data) < 33 or data[:8] != b"\x89PNG\r\n\x1a\n" or data[12:16] != b"IHDR":
+            raise ApiError(400, "Bad picture")
+        width, height = struct.unpack(">II", data[16:24])
+        if not (16 <= width <= 640 and 16 <= height <= 640):
+            raise ApiError(400, "Picture too big")
+        self.run("DELETE FROM images WHERE (status='draft' AND created<?) OR (status='rejected' AND created<?)", now() - DAY, now() - 30 * DAY)
+        return {"id": self.run("INSERT INTO images(author, data, created, kind, status) VALUES (?,?,?,?,'draft')", me, data, now(), kind)}
+
+    def attachment(self, me: int, image_id, kind: str):
+        """Checks the picture of a message before it is sent: mine, for this kind of place, not used yet."""
+        if image_id is None:
+            return None
+        if not isinstance(image_id, int) or not self.one("SELECT 1 FROM images WHERE id=? AND author=? AND kind=? AND status='draft'", image_id, me, kind):
+            raise ApiError(400, "Bad picture")
+        return image_id
+
+    def sent_image(self, image_id):
+        if image_id is not None:
+            self.run("UPDATE images SET status='pending' WHERE id=?", image_id)
+
+    def image_view(self, image_id, viewer: int = 0):
+        """What the mod shows: the id only to who can open it; the others see that one is waiting."""
+        r = self.one("SELECT author, status, hidden, data FROM images WHERE id=?", image_id) if image_id else None
+        if not image_id:
+            return None
+        if not r or r["hidden"] or r["status"] == "rejected":
+            return {"status": "removed"}
+        width, height = struct.unpack(">II", bytes(r["data"][16:24]))
+        out = {"status": r["status"], "w": width, "h": height}
+        if r["status"] == "approved" or viewer == r["author"]:
+            out["id"] = image_id
+        return out
+
+    def admin_images(self, me: int):
+        """Pictures waiting for a yes. The staff sees the picture and who sent it, never the chat around it."""
+        self.need(me, "pictures")
+        out = []
+        for r in self.q("SELECT id, author, kind, created FROM images WHERE status='pending' AND hidden=0 ORDER BY id LIMIT 40"):
+            title = ""
+            if r["kind"] == "forum":
+                post = self.one("SELECT COALESCE(p.title, t.title, '') AS title FROM posts p LEFT JOIN posts t ON t.id=p.parent WHERE p.image_id=?", r["id"])
+                title = post["title"] if post else ""
+            out.append(dict(self.card(r["author"]), id=r["id"], kind=r["kind"], created=r["created"], title=title, mine=r["author"] == me))
+        return {"images": out}
+
+    def admin_image(self, me: int, body):
+        self.need(me, "pictures")
+        iid, action = int(body.get("id")), body.get("action")
+        r = self.one("SELECT author, kind, status FROM images WHERE id=? AND kind IN ('dm', 'team', 'forum')", iid)
+        if not r or r["status"] in ("draft", "rejected"):
+            raise ApiError(404, "This picture was already checked")
+        if r["author"] == me and me not in self.admins:
+            raise ApiError(403, "Someone else has to check your own pictures")
+        if action not in ("approve", "reject"):
+            raise ApiError(400, "Bad action")
+        self.run("UPDATE images SET status=? WHERE id=?", "approved" if action == "approve" else "rejected", iid)
+        where = {"dm": "a private chat", "team": "a team chat", "forum": "the forum"}[r["kind"]]
+        if action == "reject":
+            self.notify(r["author"], "picture", f"The staff didn't approve your picture in {where}")
+        self.log(me, f"image {action}", r["author"], where)
+        return {"ok": True}
+
+    # -- rules
+    def rules(self):
+        return {"version": RULES_VERSION, "rules": [{"title": t, "text": x} for t, x in RULES]}
+
+    def rules_accept(self, me: int, body):
+        if body.get("version") != RULES_VERSION:
+            raise ApiError(409, "The rules changed, read them again")
+        self.run("UPDATE accounts SET rules=? WHERE account_id=?", RULES_VERSION, me)
+        return {"ok": True}
 
     def picture_upload(self, me: int, body):
         acc = self.account(me)
@@ -933,7 +1069,7 @@ class Community:
     def me(self, me: int):
         acc = self.account(me)
         return dict(self.profile(me), picture={"image_id": acc["pic_id"], "status": acc["pic_status"], "blocked": bool(acc["pic_blocked"])},
-                    staff={"role": self.staff_role(me), "perms": self.staff_perms(me)})
+                    staff={"role": self.staff_role(me), "perms": self.staff_perms(me)}, rules_accepted=acc["rules"] >= RULES_VERSION)
 
     # -- staff
     def admin_stats(self, me: int):
@@ -945,7 +1081,8 @@ class Community:
                 "requests": count("SELECT COUNT(*) AS n FROM recruit WHERE hidden=0 AND closed=0"),
                 "works": count("SELECT COUNT(*) AS n FROM showcase WHERE hidden=0"),
                 "reports": count("SELECT COUNT(*) AS n FROM reports WHERE resolved=0"),
-                "pictures": count("SELECT COUNT(*) AS n FROM accounts WHERE pic_status='pending'"),
+                "pictures": count("SELECT COUNT(*) AS n FROM accounts WHERE pic_status='pending'")
+                            + count("SELECT COUNT(*) AS n FROM images WHERE status='pending' AND hidden=0"),
                 "online": sum(1 for a in list(self.presence) if self.online(a)),
                 "me": {"role": self.staff_role(me), "perms": self.staff_perms(me)}}
 
@@ -1164,16 +1301,25 @@ class Community:
         rows = self.q("""SELECT * FROM messages WHERE hidden=0 AND id>? AND ((from_id=? AND to_id=?) OR (from_id=? AND to_id=?))
                          ORDER BY id DESC LIMIT 60""", after, me, other, other, me)
         self.run("UPDATE messages SET read=1 WHERE to_id=? AND from_id=? AND read=0", me, other)
-        return {"messages": [{"id": r["id"], "from": r["from_id"], "body": r["body"], "created": r["created"]} for r in reversed(rows)]}
+        return {"messages": [{"id": r["id"], "from": r["from_id"], "body": r["body"], "created": r["created"],
+                              "image": self.image_view(r["image_id"], me)} for r in reversed(rows)],
+                "images": self.recent_images("messages", "((from_id=? AND to_id=?) OR (from_id=? AND to_id=?))", (me, other, other, me), me)}
+
+    def recent_images(self, table: str, where: str, args, me: int):
+        """Current state of the newest pictures of a chat, so an open chat shows them once approved."""
+        rows = self.q(f"SELECT id, image_id FROM {table} WHERE hidden=0 AND image_id IS NOT NULL AND {where} ORDER BY id DESC LIMIT 20", *args)
+        return [{"message": r["id"], "image": self.image_view(r["image_id"], me)} for r in rows]
 
     def message_send(self, me: int, other: int, body):
         self.can_write(me)
         self.limit(me, "message")
         if not self.are_friends(me, other):
             raise ApiError(403, "Private messages are between friends")
-        text = clean_text(body.get("body"), "dm")
+        image = self.attachment(me, body.get("image_id"), "dm")
+        text = clean_text(body.get("body", ""), "dm", required=image is None)
         self.check_words(text)
-        mid = self.run("INSERT INTO messages(from_id, to_id, body, created) VALUES (?,?,?,?)", me, other, text, now())
+        mid = self.run("INSERT INTO messages(from_id, to_id, body, created, image_id) VALUES (?,?,?,?,?)", me, other, text, now(), image)
+        self.sent_image(image)
         return {"id": mid, "created": now()}
 
     def conversations(self, me: int):
@@ -1183,7 +1329,7 @@ class Community:
         for r in rows:
             m = self.one("SELECT body, from_id, created FROM messages WHERE id=?", r["last"])
             c = self.card(r["other"])
-            c.update(last=m["body"][:60], last_from_me=m["from_id"] == me, created=m["created"],
+            c.update(last=m["body"][:60] or "Picture", last_from_me=m["from_id"] == me, created=m["created"],
                      unread=self.one("SELECT COUNT(*) AS n FROM messages WHERE to_id=? AND from_id=? AND read=0", me, r["other"])["n"])
             out.append(c)
         return {"conversations": out}
@@ -1214,7 +1360,7 @@ class Community:
                 invites.append(dict(t, by=self.name_of(r["invited_by"])))
                 continue
             last = self.one("SELECT id, from_id, body, created FROM team_messages WHERE team_id=? AND hidden=0 ORDER BY id DESC LIMIT 1", r["id"])
-            t["last"] = f"{self.name_of(last['from_id'])}: {last['body'][:60]}" if last else ""
+            t["last"] = f"{self.name_of(last['from_id'])}: {last['body'][:60] or 'sent a picture'}" if last else ""
             t["last_id"], t["last_at"] = (last["id"], last["created"]) if last else (0, r["created"])
             t["unread"] = self.one("SELECT COUNT(*) AS n FROM team_messages WHERE team_id=? AND hidden=0 AND id>? AND from_id!=?",
                                    r["id"], r["last_read"], me)["n"]
@@ -1303,15 +1449,19 @@ class Community:
         if rows:
             self.run("UPDATE team_members SET last_read=MAX(last_read, ?) WHERE team_id=? AND account_id=?", rows[0]["id"], tid, me)
         return {"messages": [{"id": r["id"], "from": r["from_id"], "name": self.name_of(r["from_id"]), "avatar": self.avatar_of(r["from_id"]),
-                              "body": r["body"], "created": r["created"]} for r in reversed(rows)]}
+                              "body": r["body"], "created": r["created"], "image": self.image_view(r["image_id"], me)} for r in reversed(rows)],
+                "images": self.recent_images("team_messages", "team_id=?", (tid,), me)}
 
     def team_send(self, me: int, tid: int, body):
         self.my_team(me, tid)
         self.can_write(me)
         self.limit(me, "team_message")
-        text = clean_text(body.get("body"), "dm")
+        image = self.attachment(me, body.get("image_id"), "team")
+        text = clean_text(body.get("body", ""), "dm", required=image is None)
         self.check_words(text)
-        return {"id": self.run("INSERT INTO team_messages(team_id, from_id, body, created) VALUES (?,?,?,?)", tid, me, text, now()), "created": now()}
+        mid = self.run("INSERT INTO team_messages(team_id, from_id, body, created, image_id) VALUES (?,?,?,?,?)", tid, me, text, now(), image)
+        self.sent_image(image)
+        return {"id": mid, "created": now()}
 
     def team_room(self, me: int, tid: int, body):
         """Invite the whole team to the room I'm in (no code to pass around)."""
@@ -1381,6 +1531,11 @@ class Community:
             ("POST", r"/v1/admin/ban", lambda m, b, p, h: self.admin_ban(need(h), b)),
             ("POST", r"/v1/image", lambda m, b, p, h: self.image_upload(need(h), b)),
             ("GET", r"/v1/image/(\d+)", lambda m, b, p, h: self.image_get(int(m[1]), h)),
+            ("POST", r"/v1/attachment", lambda m, b, p, h: self.attachment_upload(need(h), b)),
+            ("GET", r"/v1/admin/images", lambda m, b, p, h: self.admin_images(need(h))),
+            ("POST", r"/v1/admin/image", lambda m, b, p, h: self.admin_image(need(h), b)),
+            ("GET", r"/v1/rules", lambda m, b, p, h: self.rules()),
+            ("POST", r"/v1/me/rules", lambda m, b, p, h: self.rules_accept(need(h), b)),
             ("GET", r"/v1/admin/stats", lambda m, b, p, h: self.admin_stats(need(h))),
             ("GET", r"/v1/admin/users", lambda m, b, p, h: self.admin_users(need(h), p)),
             ("GET", r"/v1/admin/pictures", lambda m, b, p, h: self.admin_pictures(need(h))),
@@ -1440,7 +1595,7 @@ class Community:
                     return 200, fn(m, body, params, headers)
             raise ApiError(404, "Not found")
         except ApiError as e:
-            return e.status, {"error": e.message}
+            return e.status, {"error": e.message, "code": e.code} if e.code else {"error": e.message}
         except (ValueError, KeyError, TypeError):
             return 400, {"error": "Bad request"}
         except Exception as e:  # never leak details to clients
@@ -1460,7 +1615,7 @@ def make_handler(service: Community):
 
         def _serve(self, method):
             length = int(self.headers.get("Content-Length") or 0)
-            limit = MAX_IMAGE_BODY if self.path in ("/v1/image", "/v1/me/picture") else MAX_BODY
+            limit = MAX_IMAGE_BODY if self.path in ("/v1/image", "/v1/me/picture", "/v1/attachment") else MAX_BODY
             if length > limit:
                 status, data = 413, {"error": "Too big"}
             else:
@@ -1470,7 +1625,7 @@ def make_handler(service: Community):
                 out, ctype = data[RAW]
                 self.send_response(status)
                 self.send_header("Content-Type", ctype)
-                self.send_header("Cache-Control", "public, max-age=86400")
+                self.send_header("Cache-Control", "private, max-age=86400")  # some pictures are for a few people only
                 self.send_header("Content-Length", str(len(out)))
                 self.end_headers()
                 self.wfile.write(out)

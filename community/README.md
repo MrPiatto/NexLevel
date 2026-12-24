@@ -31,6 +31,9 @@ star (`"badges": ["dev"]`).
 | GET, POST | /v1/admin/staff; DELETE /v1/admin/staff/{id} | staff (changes: owner) | staff list, roles (`helper`, `moderator`, `admin`) and `perms` |
 | GET, POST | /v1/admin/user/{id} | staff | one player; `action`: warn, mute, unmute, note, clear_bio, hide_posts, logout |
 | GET | /v1/admin/content?kind=, /v1/admin/log | staff | newest content (hidden too), what the staff did |
+| POST | /v1/attachment | session | picture for a chat or the forum (`png`, `for`: dm, team, forum); send its `id` as `image_id` |
+| GET | /v1/admin/images; POST /v1/admin/image | staff (pictures) | pictures waiting; `id`, `action`: approve, reject |
+| GET | /v1/rules; POST /v1/me/rules | | community rules; accept them (`version`) |
 | GET, POST | /v1/teams; GET, PUT /v1/teams/{id} | session | teams (group chat) |
 | POST | /v1/teams/{id}/invite, /join, /room; DELETE /members/{id} | session | members, invite the team to a room |
 | GET, POST | /v1/teams/{id}/messages | members | the team's chat |
