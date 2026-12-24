@@ -4630,15 +4630,17 @@ void NexMenu::buildCommunityHeader() {
     const auto st = community::state();
     if (st == community::State::Off) return;
     // the bell, with how many are new
-    addButton(kit::button("", {24.f, 20.f}, kit::Style::Ghost, this, menu_selector(NexMenu::onNotifications), 8.f, "bell"), 174.f, H - 25.f);
+    auto* bell = addButton(kit::button("", {24.f, 20.f}, kit::Style::Ghost, this, menu_selector(NexMenu::onNotifications), 8.f, "bell"), 174.f, H - 25.f);
     if (const int n = community::inbox().notifications; n > 0) {
+        // on the button itself: the menu of buttons is drawn above everything else in the window
         const std::string count = n > 99 ? "99+" : std::to_string(n);
-        const float w = 7.f + 3.4f * static_cast<float>(count.size());
-        auto* badge = kit::pill({w, 10.f}, kit::rgba(kPink), kit::rgba(kPink), 0.f);
-        add(badge, 185.f, H - 16.f);
-        badge->setZOrder(20);
-        auto* label = addText(count, 6.f, 185.f, H - 16.f, kit::kText, 1, {.5f, .5f});
-        label->setZOrder(21);
+        auto* label = kit::text(count, 6.f, kit::kText, 1);
+        const CCSize size{std::max(10.f, label->getContentSize().width + 5.f), 10.f};
+        auto* badge = kit::pill(size, kit::rgba(kPink), kit::rgba(kPink), 0.f);
+        label->setPosition({size.width / 2.f, size.height / 2.f});
+        badge->addChild(label, 3);
+        badge->setPosition({bell->getContentSize().width - 1.5f, bell->getContentSize().height - 1.f});
+        bell->addChild(badge, 10);
     }
     constexpr float cx = W - 150.f, cy = H - 25.f, cw = 104.f;
     add(kit::card({cw, 26.f}, 13.f, kit::rgba(30, 34, 66, .9f), kit::rgba(kit::kViolet, .5f), .7f), cx, cy);

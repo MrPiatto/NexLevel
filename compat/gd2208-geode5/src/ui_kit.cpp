@@ -441,7 +441,7 @@ CCNode* chip(const std::string& caption, ccColor3B color, float fontSize) {
     // of bright colours came out as a solid bright pill with the same-colour text on it).
     auto* node = pill(size, rgba(20, 22, 46, 1.f), rgba(color, .85f), .8f);
     label->setPosition({size.width / 2.f, size.height / 2.f});
-    node->addChild(label);
+    node->addChild(label, 3);  // above the pill's own parts
     return node;
 }
 

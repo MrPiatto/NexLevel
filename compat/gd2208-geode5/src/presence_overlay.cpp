@@ -209,10 +209,13 @@ public:
         this->addChild(m_frameLayer, 1);
         m_draw = CCDrawNode::create();
         m_frameLayer->addChild(m_draw);
+        // GD's draw node expects colours already multiplied by their alpha: a light tint came out solid.
+        m_draw->setBlendFunc({GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA});
         m_collabLayer = CCNode::create();
         this->addChild(m_collabLayer, 2);
         m_collabDraw = CCDrawNode::create();
         m_collabLayer->addChild(m_collabDraw, 0);
+        m_collabDraw->setBlendFunc({GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA});
         m_markerLayer = CCNode::create();
         this->addChild(m_markerLayer, 3);
         return true;

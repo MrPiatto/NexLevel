@@ -1,5 +1,5 @@
 // cocos2d APIs: CCLabelTTF (wrapped text), CCDrawNode, CCMenu, CCLayerColor, CCMoveTo/CCSequence actions.
-// Geode: OverlayManager (a node drawn above every scene), queueInMainThread, cocos::getMousePos.
+// Geode: OverlayManager (a node drawn above every scene), queueInMainThread.
 // GD (bindings 2.2091): FMODAudioEngine::playEffect(path, speed, unknown, volume).
 #include "toast.hpp"
 
@@ -97,9 +97,9 @@ public:
         return nullptr;
     }
 
-    // The time left goes down, unless the mouse is on the card. True: time to go.
+    // The time left goes down. True: time to go.
     bool step(float dt) {
-        if (!hovered()) m_left -= std::min(dt, .1f);  // a long loading frame doesn't eat it
+        m_left -= std::min(dt, .1f);  // a long loading frame doesn't eat it
         if (m_bar) m_bar->setScaleX(std::clamp(m_left / m_total, 0.f, 1.f));
         return m_left <= 0.f;
     }
@@ -109,17 +109,6 @@ private:
     std::function<void(ToastCard*)> m_close;
     float m_total = kStay, m_left = kStay;
     CCLayerColor* m_bar = nullptr;
-
-    bool hovered() const {
-#ifdef GEODE_IS_DESKTOP
-        if (!const_cast<ToastCard*>(this)->getParent()) return false;
-        const auto p = const_cast<ToastCard*>(this)->convertToNodeSpace(geode::cocos::getMousePos());
-        const auto size = getContentSize();
-        return p.x >= 0.f && p.y >= 0.f && p.x <= size.width && p.y <= size.height;
-#else
-        return false;
-#endif
-    }
 
     bool init() override {
         if (!CCNode::init()) return false;

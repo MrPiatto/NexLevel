@@ -1,7 +1,7 @@
 #pragma once
 // NexLevel notifications: small cards in the top-right corner, one colour for each kind, with the
 // player's picture, buttons (Join, Reply, Open) and a bar with the time left. They stack (newest on
-// top), wait while the mouse is on one, and survive scene changes.
+// top) and survive scene changes.
 // Nothing shows up while a level is being played (setting "quiet-playing"): it waits for the end.
 #include <Geode/Geode.hpp>
 
