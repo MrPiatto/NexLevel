@@ -103,7 +103,7 @@ class CommunityTest(unittest.TestCase):
         _, m = self.a.call("POST", "/v1/messages/3", {"body": "hello friend"})
         _, box = self.b.call("GET", "/v1/inbox")
         self.assertEqual([(u["account_id"], u["n"]) for u in box["unread"]], [(2, 1)])
-        self.assertEqual(box["unread"][0]["text"], "hello friend")
+        self.assertNotIn("hello friend", json.dumps(box))  # the text only comes with the chat
         _, conv = self.b.call("GET", "/v1/messages/2")
         self.assertEqual(conv["messages"][0]["body"], "hello friend")
         _, box = self.b.call("GET", "/v1/inbox")
@@ -262,6 +262,47 @@ class CommunityTest(unittest.TestCase):
         self.assertEqual(titles(self.b, ""), [("two", False), ("one", True)])
         self.assertEqual(titles(self.b, "?category=help&sort=top"), [("one", True), ("two", False)])
         self.assertEqual(titles(self.a, "?sort=top"), [("one", False), ("two", False)])
+
+    def test_chat_seen_delete_and_older(self):
+        self.a.call("POST", "/v1/friends/3")
+        self.b.call("POST", "/v1/friends/2")
+        send = lambda text: self.a.call("POST", "/v1/messages/3", {"body": text})[1]["id"]
+        first, second = send("one"), send("two")
+        view = self.a.call("GET", "/v1/messages/3")[1]
+        self.assertEqual((view["seen"], view["ids"], view["more"]), (0, [second, first], False))
+        self.assertEqual(self.b.call("DELETE", f"/v1/messages/2/{second}")[0], 404)  # not theirs
+        self.assertEqual(self.a.call("DELETE", f"/v1/messages/3/{second}")[0], 200)
+        self.assertEqual(self.a.call("GET", f"/v1/messages/3?after={second}")[1]["ids"], [first])
+        self.assertIsNone(self.svc.one("SELECT 1 FROM messages WHERE body='two'"))
+        chats = self.b.call("GET", "/v1/messages")[1]["conversations"]
+        self.assertEqual((chats[0]["unread"], chats[0]["last"]), (1, ""))
+        self.assertEqual([m["body"] for m in self.b.call("GET", "/v1/messages/2")[1]["messages"]], ["one"])  # opened: seen
+        self.assertEqual(self.a.call("GET", "/v1/messages/3")[1]["seen"], first)
+        self.assertEqual(self.a.call("DELETE", f"/v1/messages/3/{first}")[0], 409)
+        self.assertTrue(self.a.call("GET", "/v1/messages")[1]["conversations"][0]["seen"])
+        third = send("three")
+        self.assertGreater(third, second)  # a deleted message's id is never used again
+        for i in range(130):
+            self.svc.run("INSERT INTO messages(from_id, to_id, body, created) VALUES (2, 3, ?, ?)", f"m{i}", server.now())
+        page = self.a.call("GET", "/v1/messages/3")[1]
+        seen = [m["body"] for m in page["messages"]]
+        while page["more"]:
+            page = self.a.call("GET", f"/v1/messages/3?before={page['messages'][0]['id']}")[1]
+            seen = [m["body"] for m in page["messages"]] + seen
+        self.assertEqual(seen, ["one", "three"] + [f"m{i}" for i in range(130)])
+
+    def test_team_message_delete(self):
+        self.a.call("POST", "/v1/friends/3")
+        self.b.call("POST", "/v1/friends/2")
+        url = f"/v1/teams/{self.a.call('POST', '/v1/teams', {'name': 'Wave'})[1]['id']}"
+        self.a.call("POST", url + "/invite", {"account_id": 3})
+        self.b.call("POST", url + "/join")
+        gone, kept = (self.a.call("POST", url + "/messages", {"body": t})[1]["id"] for t in ("oops", "hello"))
+        self.assertEqual(self.b.call("DELETE", f"{url}/messages/{gone}")[0], 404)
+        self.assertEqual(self.a.call("DELETE", f"{url}/messages/{gone}")[0], 200)
+        self.assertEqual([m["body"] for m in self.b.call("GET", url + "/messages")[1]["messages"]], ["hello"])
+        self.assertEqual(self.a.call("DELETE", f"{url}/messages/{kept}")[0], 409)
+        self.assertEqual(self.a.call("GET", url + "/messages")[1]["seen"], kept)
 
     def test_verifier(self):
         self.assertEqual(self.b.call("PUT", "/v1/me", {"skills": {"verifying": 4}})[0], 200)

@@ -146,7 +146,11 @@ protected:
     void onFriendsView(cocos2d::CCObject* sender);   // friends, requests, teams
     void onNewTeam(cocos2d::CCObject*);
     void onInviteFriends(cocos2d::CCObject*);         // a room's friends invite list
-    int m_friendsView = 0;
+    void buildChats();                                // every chat, private and team
+    void onOpenChat(cocos2d::CCObject* sender);
+    void onFindChat(cocos2d::CCObject*);
+    std::string m_chatQuery;
+    int m_friendsView = -1;                           // chats, friends, requests, teams (-1: not chosen yet)
     std::string m_peopleQuery;
     geode::TextInput* m_peopleInput = nullptr;
     void maybeShowCommunityIntro();                    // old menu -> new menu, then the tour, the first time

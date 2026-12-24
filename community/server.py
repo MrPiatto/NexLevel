@@ -1322,7 +1322,7 @@ class Community:
         rows = self.q("SELECT * FROM invites WHERE to_id=? AND dismissed=0 AND created>? ORDER BY id DESC LIMIT 10", me, now() - 15 * 60)
         invites = [dict(self.card(r["from_id"]), id=r["id"], code=r["code"], level=r["level"], created=r["created"]) for r in rows
                    if self.are_friends(me, r["from_id"]) or self.teammates(me, r["from_id"])]
-        unread = [dict(self.card(r["from_id"]), n=r["n"], last=r["last"], text=self.one("SELECT body FROM messages WHERE id=?", r["last"])["body"][:80] or "Picture") for r in
+        unread = [dict(self.card(r["from_id"]), n=r["n"], last=r["last"]) for r in
                   self.q("""SELECT from_id, COUNT(*) AS n, MAX(id) AS last FROM messages WHERE to_id=? AND read=0 AND hidden=0
                             GROUP BY from_id""", me)]
         requests = self.one("SELECT COUNT(*) AS n FROM friend_requests WHERE to_id=?", me)["n"]
@@ -1334,13 +1334,52 @@ class Community:
     def conversation(self, me: int, other: int, params):
         if not self.are_friends(me, other):
             raise ApiError(403, "Private messages are between friends")
-        after = int(params.get("after", 0) or 0)
-        rows = self.q("""SELECT * FROM messages WHERE hidden=0 AND id>? AND ((from_id=? AND to_id=?) OR (from_id=? AND to_id=?))
-                         ORDER BY id DESC LIMIT 60""", after, me, other, other, me)
+        where, args = "((from_id=? AND to_id=?) OR (from_id=? AND to_id=?))", (me, other, other, me)
+        rows = self.chat_page("messages", where, args, params)
         self.run("UPDATE messages SET read=1 WHERE to_id=? AND from_id=? AND read=0", me, other)
-        return {"messages": [{"id": r["id"], "from": r["from_id"], "body": r["body"], "created": r["created"],
+        p = self.online(other)
+        return {**self.chat_state("messages", where, args, len(rows)),
+                "seen": self.one("SELECT COALESCE(MAX(id), 0) AS n FROM messages WHERE from_id=? AND to_id=? AND read=1 AND hidden=0", me, other)["n"],
+                "other": {"status": p["status"] if p else "offline", "level": p["level"] if p else ""},
+                "messages": [{"id": r["id"], "from": r["from_id"], "body": r["body"], "created": r["created"],
                               "image": self.image_view(r["image_id"], me)} for r in reversed(rows)],
                 "images": self.recent_images("messages", "((from_id=? AND to_id=?) OR (from_id=? AND to_id=?))", (me, other, other, me), me)}
+
+    # Chats are read in pages: the newest, what came after an id, or what was before one.
+    CHAT_PAGE = 60
+
+    def chat_page(self, table: str, where: str, args, params):
+        before, after = int(params.get("before", 0) or 0), int(params.get("after", 0) or 0)
+        limit = "id<?" if before > 0 else "id>?"
+        return self.q(f"SELECT * FROM {table} WHERE hidden=0 AND {limit} AND {where} ORDER BY id DESC LIMIT {self.CHAT_PAGE}",
+                      before if before > 0 else after, *args)
+
+    def chat_state(self, table: str, where: str, args, got: int):
+        """The newest messages that still exist (an open chat drops the others: they were deleted), and if older ones may be left."""
+        ids = [r["id"] for r in self.q(f"SELECT id FROM {table} WHERE hidden=0 AND {where} ORDER BY id DESC LIMIT {self.CHAT_PAGE}", *args)]
+        return {"ids": ids, "ids_from": ids[-1] if len(ids) == self.CHAT_PAGE else 0, "more": got == self.CHAT_PAGE}
+
+    def unsend(self, table: str, mid: int, unseen: str, args):
+        """Deletes a message only if nobody saw it. The empty row stays, so its id is never given to another message."""
+        image = self.one(f"SELECT image_id FROM {table} WHERE id=?", mid)
+        self.run(f"UPDATE {table} SET hidden=1, body='', image_id=NULL WHERE id=? AND hidden=0 AND {unseen}", mid, *args)
+        if not self.one(f"SELECT 1 FROM {table} WHERE id=? AND hidden=1 AND body='' AND image_id IS NULL", mid):
+            raise ApiError(409, "Too late, it was already seen")
+        if image and image["image_id"]:
+            self.run("UPDATE images SET hidden=1, data=x'' WHERE id=?", image["image_id"])
+        return {"ok": True}
+
+    def message_delete(self, me: int, other: int, mid: int):
+        if not self.one("SELECT 1 FROM messages WHERE id=? AND from_id=? AND to_id=? AND hidden=0", mid, me, other):
+            raise ApiError(404, "This message isn't there anymore")
+        return self.unsend("messages", mid, "read=0", ())
+
+    def team_message_delete(self, me: int, tid: int, mid: int):
+        self.my_team(me, tid)
+        if not self.one("SELECT 1 FROM team_messages WHERE id=? AND from_id=? AND team_id=? AND hidden=0", mid, me, tid):
+            raise ApiError(404, "This message isn't there anymore")
+        return self.unsend("team_messages", mid, "NOT EXISTS (SELECT 1 FROM team_members WHERE team_id=? AND account_id!=? AND joined>0 AND last_read>=?)",
+                           (tid, me, mid))
 
     def recent_images(self, table: str, where: str, args, me: int):
         """Current state of the newest pictures of a chat, so an open chat shows them once approved."""
@@ -1361,13 +1400,17 @@ class Community:
 
     def conversations(self, me: int):
         rows = self.q("""SELECT CASE WHEN from_id=? THEN to_id ELSE from_id END AS other, MAX(id) AS last FROM messages
-                         WHERE hidden=0 AND (from_id=? OR to_id=?) GROUP BY other ORDER BY last DESC LIMIT 30""", me, me, me)
+                         WHERE hidden=0 AND (from_id=? OR to_id=?) GROUP BY other ORDER BY last DESC LIMIT 100""", me, me, me)
         out = []
         for r in rows:
-            m = self.one("SELECT body, from_id, created FROM messages WHERE id=?", r["last"])
+            if not self.are_friends(me, r["other"]):
+                continue  # their chat can't be opened
+            m = self.one("SELECT body, from_id, created, read FROM messages WHERE id=?", r["last"])
             c = self.card(r["other"])
-            c.update(last=m["body"][:60] or "Picture", last_from_me=m["from_id"] == me, created=m["created"],
-                     unread=self.one("SELECT COUNT(*) AS n FROM messages WHERE to_id=? AND from_id=? AND read=0", me, r["other"])["n"])
+            c.update(last=m["body"][:60] or "Picture", last_from_me=m["from_id"] == me, created=m["created"], seen=bool(m["read"]), online=bool(self.online(r["other"])),
+                     unread=self.one("SELECT COUNT(*) AS n FROM messages WHERE to_id=? AND from_id=? AND read=0 AND hidden=0", me, r["other"])["n"])
+            if c["unread"]:
+                c["last"] = ""  # opening the chat is what shows them (and makes them seen)
             out.append(c)
         return {"conversations": out}
 
@@ -1401,6 +1444,8 @@ class Community:
             t["last_id"], t["last_at"] = (last["id"], last["created"]) if last else (0, r["created"])
             t["unread"] = self.one("SELECT COUNT(*) AS n FROM team_messages WHERE team_id=? AND hidden=0 AND id>? AND from_id!=?",
                                    r["id"], r["last_read"], me)["n"]
+            if t["unread"]:
+                t["last"] = ""
             teams.append(t)
         teams.sort(key=lambda t: -t["last_at"])
         return {"teams": teams, "invites": invites}
@@ -1481,11 +1526,12 @@ class Community:
 
     def team_messages(self, me: int, tid: int, params):
         self.my_team(me, tid)
-        after = int(params.get("after", 0) or 0)
-        rows = self.q("SELECT * FROM team_messages WHERE team_id=? AND hidden=0 AND id>? ORDER BY id DESC LIMIT 60", tid, after)
+        rows = self.chat_page("team_messages", "team_id=?", (tid,), params)
         if rows:
             self.run("UPDATE team_members SET last_read=MAX(last_read, ?) WHERE team_id=? AND account_id=?", rows[0]["id"], tid, me)
-        return {"messages": [{"id": r["id"], "from": r["from_id"], "name": self.name_of(r["from_id"]), "avatar": self.avatar_of(r["from_id"]),
+        return {**self.chat_state("team_messages", "team_id=?", (tid,), len(rows)),
+                "seen": self.one("SELECT COALESCE(MAX(last_read), 0) AS n FROM team_members WHERE team_id=? AND account_id!=? AND joined>0", tid, me)["n"],
+                "messages": [{"id": r["id"], "from": r["from_id"], "name": self.name_of(r["from_id"]), "avatar": self.avatar_of(r["from_id"]),
                               "body": r["body"], "created": r["created"], "image": self.image_view(r["image_id"], me)} for r in reversed(rows)],
                 "images": self.recent_images("team_messages", "team_id=?", (tid,), me)}
 
@@ -1589,6 +1635,8 @@ class Community:
             ("GET", r"/v1/inbox", lambda m, b, p, h: self.inbox(need(h))),
             ("GET", r"/v1/messages", lambda m, b, p, h: self.conversations(need(h))),
             ("GET", r"/v1/messages/(\d+)", lambda m, b, p, h: self.conversation(need(h), int(m[1]), p)),
+            ("DELETE", r"/v1/messages/(\d+)/(\d+)", lambda m, b, p, h: self.message_delete(need(h), int(m[1]), int(m[2]))),
+            ("DELETE", r"/v1/teams/(\d+)/messages/(\d+)", lambda m, b, p, h: self.team_message_delete(need(h), int(m[1]), int(m[2]))),
             ("POST", r"/v1/messages/(\d+)", lambda m, b, p, h: self.message_send(need(h), int(m[1]), b)),
             ("GET", r"/v1/admin/user/(\d+)", lambda m, b, p, h: self.admin_user(need(h), int(m[1]))),
             ("POST", r"/v1/admin/user/(\d+)", lambda m, b, p, h: self.admin_user_action(need(h), int(m[1]), b)),

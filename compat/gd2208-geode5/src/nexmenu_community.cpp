@@ -647,6 +647,24 @@ CCNode* framedAvatar(const std::string& name, const std::string& frame, float ra
     return node;
 }
 
+bool mouseInside(CCNode* n, CCPoint mouse) {
+    const auto p = n->convertToNodeSpace(mouse);
+    const auto s = n->getContentSize();
+    return p.x >= 0.f && p.y >= 0.f && p.x <= s.width && p.y <= s.height;
+}
+// Is this node in the popup on top (not under another one)?
+bool inTopWindow(CCNode* node) {
+    auto* scene = CCDirector::sharedDirector()->getRunningScene();
+    if (!scene) return false;
+    CCNode* top = nullptr;
+    for (auto* child : CCArrayExt<CCNode*>(scene->getChildren())) {
+        if (typeinfo_cast<FLAlertLayer*>(child) && (!top || child->getZOrder() >= top->getZOrder())) top = child;
+    }
+    for (auto* n = node; n; n = n->getParent()) {
+        if (n == top) return true;
+    }
+    return false;
+}
 // Lights up a card you can open while the mouse is on it. Put it right after the card, under what
 // the card shows. Only in the window on top, and only where the list isn't cut off.
 class HoverCard : public CCNode {
@@ -675,26 +693,9 @@ private:
     CCNode* m_light = nullptr;
     float m_shown = 0.f;
 
-    static bool inside(CCNode* n, CCPoint mouse) {
-        const auto p = n->convertToNodeSpace(mouse);
-        const auto s = n->getContentSize();
-        return p.x >= 0.f && p.y >= 0.f && p.x <= s.width && p.y <= s.height;
-    }
-    bool inTopWindow() {
-        auto* scene = CCDirector::sharedDirector()->getRunningScene();
-        if (!scene) return false;
-        CCNode* top = nullptr;
-        for (auto* child : CCArrayExt<CCNode*>(scene->getChildren())) {
-            if (typeinfo_cast<FLAlertLayer*>(child) && (!top || child->getZOrder() >= top->getZOrder())) top = child;
-        }
-        for (CCNode* n = this; n; n = n->getParent()) {
-            if (n == top) return true;
-        }
-        return false;
-    }
     void check(float dt) {
         const auto mouse = geode::cocos::getMousePos();
-        const bool on = inside(this, mouse) && (!m_list || inside(m_list, mouse)) && inTopWindow();
+        const bool on = mouseInside(this, mouse) && (!m_list || mouseInside(m_list, mouse)) && inTopWindow(this);
         const float step = std::min(dt, .05f) / .1f;  // a tenth of a second to light up
         m_shown = std::clamp(m_shown + (on ? step : -step), 0.f, 1.f);
         m_light->setVisible(m_shown > 0.f);
@@ -763,8 +764,10 @@ public:
         m_rows.clear();
         m_gaps.clear();
     }
-    // After the last row. bottom: show the end (chats).
-    void finish(bool bottom = false) {
+    float fromTop() const { return m_scroll->getScrollFromTop(); }
+    float contentHeight() const { return m_scroll->m_contentLayer->getContentSize().height; }
+    // After the last row. bottom: show the end (chats), or fromEnd points above it.
+    void finish(bool bottom = false, std::optional<float> fromEnd = std::nullopt) {
         const CCSize view = getContentSize();
         float total = 0.f;
         for (std::size_t i = 0; i < m_rows.size(); ++i) total += m_rows[i].node->getContentSize().height + m_gaps[i];
@@ -776,7 +779,7 @@ public:
             m_rows[i].node->setPosition({0.f, y});
             y -= m_gaps[i];
         }
-        m_scroll->scrollToFromTop(bottom ? full : m_remember ? *m_remember : 0.f);
+        m_scroll->scrollToFromTop(bottom && fromEnd ? std::max(0.f, full - *fromEnd) : bottom ? full : m_remember ? *m_remember : 0.f);
         if (m_track) m_track->removeFromParent();
         if (m_thumb) m_thumb->removeFromParent();
         m_track = m_thumb = nullptr;
@@ -3502,7 +3505,19 @@ struct FriendEntry {
 std::vector<FriendEntry> g_friendEntries;  // behind the Friends tab's buttons
 
 matjson::Value g_teams;  // GET /v1/teams: my teams and the invites to others
+matjson::Value g_chats;  // GET /v1/messages: my private chats (null: not loaded yet)
+struct ChatRow {
+    bool team;
+    std::int64_t at;
+    matjson::Value v;
+};
+std::vector<ChatRow> g_chatRows;  // as shown
 void loadFriends() {
+    community::get("/v1/messages", [](int status, matjson::Value const& body) {
+        if (status != 200 || body.dump(matjson::NO_INDENTATION) == g_chats.dump(matjson::NO_INDENTATION)) return;
+        g_chats = body;
+        community::bump();
+    });
     community::get("/v1/teams", [](int status, matjson::Value const& body) {
         if (status != 200 || body.dump(matjson::NO_INDENTATION) == g_teams.dump(matjson::NO_INDENTATION)) return;
         g_teams = body;
@@ -3604,13 +3619,54 @@ private:
     }
 };
 
-// Chat bubbles, newest at the bottom: yours on the right, the time next to each one and a line for each
-// day. names: with the sender's picture and name (teams). `messages` must outlive the list's buttons
-// (the popup owns both); tapping a picture calls sel with the message's index as tag.
-void fillBubbles(ScrollList* list, std::vector<matjson::Value> const& messages, bool names, CCObject* target, SEL_MenuHandler sel) {
+// An open chat: its messages, how far the others have read, and whether older ones are left.
+struct Chat {
+    std::vector<matjson::Value> messages;
+    std::int64_t last = 0;  // newest id ever received (also deleted ones: ids are never used twice)
+    std::int64_t seen = 0;  // my messages up to this one were seen
+    bool more = false;      // older messages on the server
+    bool loadingOlder = false;
+    std::string start;      // shown above the first message
+};
+
+// Shows a button only while the mouse is on its row (without a mouse: always).
+class HoverShow : public CCNode {
+public:
+    static HoverShow* create(CCSize size, CCNode* target, CCNode* list) {
+        auto* ret = new HoverShow();
+        ret->init();
+        ret->autorelease();
+        ret->setContentSize(size);
+        ret->m_target = target;
+        ret->m_list = list;
+#ifdef GEODE_IS_DESKTOP
+        target->setVisible(false);
+        ret->schedule(schedule_selector(HoverShow::check), 0.f);
+#endif
+        return ret;
+    }
+
+private:
+    Ref<CCNode> m_target;
+    CCNode* m_list = nullptr;
+    void check(float) {
+        const auto mouse = geode::cocos::getMousePos();
+        m_target->setVisible(mouseInside(this, mouse) && mouseInside(m_list, mouse) && inTopWindow(this));
+    }
+};
+
+// Draws the chat. picture and remove get the message's index as tag. toBottom: show the newest;
+// otherwise stay where the player is reading (also when older messages come in above).
+void fillBubbles(ScrollList* list, Chat const& chat, bool names, CCObject* target, SEL_MenuHandler picture, SEL_MenuHandler remove, bool toBottom) {
+    const float fromBottom = list->contentHeight() - list->fromTop();
+    toBottom = toBottom || fromBottom - list->getContentSize().height < 24.f;
     list->clear();
+    auto const& messages = chat.messages;
     const auto me = static_cast<std::int64_t>(community::accountId());
-    const float w = list->rowWidth(), maxText = w * .62f, left = names ? 24.f : 4.f;
+    const float w = list->rowWidth(), maxText = w * .6f, left = names ? 24.f : 4.f;
+    if (!messages.empty()) {
+        list->row(12.f).text(chat.more ? "Scroll up for older messages" : chat.start, 5.6f, w / 2.f, 6.f, kit::kMuted, 0, w, {.5f, .5f});
+    }
     std::int64_t before = 0;
     std::string day;
     for (std::size_t i = 0; i < messages.size(); ++i) {
@@ -3632,8 +3688,22 @@ void fillBubbles(ScrollList* list, std::vector<matjson::Value> const& messages, 
         const std::string body = str(m, "body");
         const auto& image = m["image"];
         float top = head ? 10.f : 0.f;
-        auto stamp = [&](ScrollList::Row const& r, float bw) {
-            r.text(timeOf(at), 5.2f, mine ? w - 3.f - bw - 4.f : left + bw + 4.f, 4.f, kit::kMuted, 0, 0.f, {mine ? 1.f : 0.f, .5f});
+        bool removable = mine && num(m, "id") > chat.seen;  // nobody has opened the chat since
+        // the time next to the bubble; mine also say if they were seen
+        auto stamp = [&](ScrollList::Row const& r, float bw, float h) {
+            if (!mine) {
+                r.text(timeOf(at), 5.2f, left + bw + 4.f, 4.f, kit::kMuted);
+                return;
+            }
+            const bool seen = num(m, "id") <= chat.seen;
+            float x = w - 3.f - bw - 4.f;
+            x -= r.text(seen ? "Seen" : "Sent", 5.2f, x, 4.f, seen ? kit::kTeal : kit::kMuted, 1, 0.f, {1.f, .5f})->getContentSize().width;
+            x -= r.text(timeOf(at) + "  ", 5.2f, x, 4.f, kit::kMuted, 0, 0.f, {1.f, .5f})->getContentSize().width;
+            if (!std::exchange(removable, false)) return;  // one button for each message
+            auto* b = kit::button("Delete", {34.f, 11.5f}, kit::Style::Danger, target, remove, 5.8f);
+            b->setTag(static_cast<int>(i));
+            r.button(b, x - 21.f, std::min(6.5f, h / 2.f));
+            r.put(HoverShow::create({w, h}, b, list), 0.f, 0.f);
         };
         auto who = [&](ScrollList::Row const& r, float h) {
             r.put(playerAvatar(str(m, "name"), m["avatar"], 7.5f), 11.f, h - 8.f);
@@ -3649,7 +3719,7 @@ void fillBubbles(ScrollList* list, std::vector<matjson::Value> const& messages, 
             r.put(kit::bubble({bw, bh}, mine), cx, bh / 2.f);
             text->setAnchorPoint({0.f, .5f});
             r.put(text, cx - bw / 2.f + 6.5f, bh / 2.f);
-            stamp(r, bw);
+            stamp(r, bw, bh);
             if (head) who(r, bh + top);
             top = 0.f;
         }
@@ -3659,32 +3729,50 @@ void fillBubbles(ScrollList* list, std::vector<matjson::Value> const& messages, 
             auto r = list->row(size.height + top, 3.5f);
             const float cx = mine ? w - 3.f - size.width / 2.f : left + size.width / 2.f;
             r.put(pictureNode(image, size), cx, size.height / 2.f);
-            stamp(r, size.width);
+            stamp(r, size.width, size.height);
             if (top > 0.f) who(r, size.height + top);
-            if (!closed) r.button(hitArea(size, target, sel, static_cast<int>(i)), cx, size.height / 2.f);
+            if (!closed) r.button(hitArea(size, target, picture, static_cast<int>(i)), cx, size.height / 2.f);
         }
     }
-    list->finish(true);
+    list->finish(true, toBottom ? std::nullopt : std::optional<float>(fromBottom));
 }
-// Adds the messages that aren't there yet and updates pictures the staff checked meanwhile; true if
-// something changed.
-bool addMessages(std::vector<matjson::Value>& to, std::int64_t& last, matjson::Value const& body) {
+// Takes the server's answer into the chat; true if something changed on screen.
+bool updateChat(Chat& chat, matjson::Value const& body) {
     bool changed = false;
+    if (chat.last == 0) chat.more = flag(body, "more");
     for (auto const& m : listOf(body, "messages")) {
         const auto id = num(m, "id");
-        if (id <= last) continue;
-        to.push_back(m);
-        last = id;
+        if (id <= chat.last) continue;
+        chat.messages.push_back(m);
+        chat.last = id;
         changed = true;
     }
     for (auto const& p : listOf(body, "images")) {
-        for (auto& m : to) {
+        for (auto& m : chat.messages) {
             if (num(m, "id") != num(p, "message") || str(m["image"], "status") == str(p["image"], "status")) continue;
             m["image"] = p["image"];
             changed = true;
         }
     }
+    if (const auto seen = num(body, "seen"); seen > chat.seen) {
+        chat.seen = seen;
+        changed = true;
+    }
+    // the newest ones that still exist: what is missing was deleted
+    if (body["ids"].isArray()) {
+        std::set<std::int64_t> ids;
+        for (auto const& v : listOf(body, "ids")) ids.insert(v.asInt().unwrapOr(0));
+        const auto from = num(body, "ids_from");
+        changed |= std::erase_if(chat.messages, [&](matjson::Value const& m) { return num(m, "id") >= from && !ids.contains(num(m, "id")); }) > 0;
+    }
     return changed;
+}
+void addOlder(Chat& chat, matjson::Value const& body) {
+    auto older = listOf(body, "messages");
+    const auto first = chat.messages.empty() ? std::int64_t{0} : num(chat.messages.front(), "id");
+    std::erase_if(older, [first](matjson::Value const& m) { return first > 0 && num(m, "id") >= first; });
+    chat.more = flag(body, "more") && !older.empty();
+    chat.messages.insert(chat.messages.begin(), older.begin(), older.end());
 }
 void reportMessage(const char* kind, std::vector<matjson::Value> const& messages) {
     const auto me = static_cast<std::int64_t>(community::accountId());
@@ -3727,12 +3815,12 @@ public:
     }
 
 private:
-    static constexpr float kW = 400.f, kH = 284.f;
+    static constexpr float kW = 460.f, kH = 290.f;
     std::int64_t m_account = 0;
     std::string m_name;
     matjson::Value m_avatar;
-    std::vector<matjson::Value> m_messages;
-    std::int64_t m_last = 0;
+    Chat m_chat;
+    CCLabelTTF* m_sub = nullptr;
     bool m_loading = false, m_busy = false;
     TextInput* m_input = nullptr;
     ScrollList* m_list = nullptr;
@@ -3749,7 +3837,8 @@ private:
         auto* name = kit::text(m_name, 10.f, kit::kText, 1);
         name->setAnchorPoint({0.f, .5f});
         m_mainLayer->addChildAtPosition(name, Anchor::TopLeft, {43.f, -18.f});
-        auto* sub = kit::text("Private chat - the staff only checks pictures", 5.8f, kit::kMuted);
+        m_chat.start = "The start of your private chat - the staff only checks pictures";
+        auto* sub = m_sub = kit::text(" ", 6.f, kit::kMuted);
         sub->setAnchorPoint({0.f, .5f});
         m_mainLayer->addChildAtPosition(sub, Anchor::TopLeft, {43.f, -29.f});
         m_buttonMenu->addChildAtPosition(kit::button("", {20.f, 16.f}, kit::Style::Secondary, this, menu_selector(DmPopup::onDone), 8.f, "close"),
@@ -3776,26 +3865,66 @@ private:
         community::setOpenChat(m_account);
         poll(0.f);
         this->schedule(schedule_selector(DmPopup::poll), 3.f);
+        this->schedule(schedule_selector(DmPopup::older), .2f);
         m_input->focus();
         return true;
     }
     void onExit() override {
         community::setOpenChat(0);
         community::refreshInbox();
+        loadFriends();  // the list of chats behind
         Popup::onExit();
     }
     void poll(float) {
         if (m_loading) return;
         m_loading = true;
         Ref<DmPopup> self = this;
-        community::get("/v1/messages/" + std::to_string(m_account) + (m_last > 0 ? "?after=" + std::to_string(m_last) : std::string()),
+        community::get("/v1/messages/" + std::to_string(m_account) + (m_chat.last > 0 ? "?after=" + std::to_string(m_chat.last) : std::string()),
                        [self](int status, matjson::Value const& body) {
                            self->m_loading = false;
-                           if (status == 200 && addMessages(self->m_messages, self->m_last, body)) fillBubbles(self->m_list, self->m_messages, false, self.data(), menu_selector(DmPopup::onPicture));
+                           const bool first = self->m_chat.last == 0;
+                           if (status == 200 && updateChat(self->m_chat, body)) self->draw(first);
+                           if (status == 200 && body["other"].isObject()) {
+                               ccColor3B c = kit::kMuted;
+                               kit::setTextIfChanged(self->m_sub, statusText(body["other"], c));
+                               self->m_sub->setColor(c);
+                           }
                            self->m_note->setString(status == 403 ? "You're not friends anymore"
-                                                   : status != 200 && self->m_messages.empty() ? "Can't reach the community server"
-                                                   : self->m_messages.empty() ? ("Say hi to " + self->m_name + "!").c_str() : "");
+                                                   : status != 200 && self->m_chat.messages.empty() ? "Can't reach the community server"
+                                                   : self->m_chat.messages.empty() ? ("Say hi to " + self->m_name + "!").c_str() : "");
                        });
+    }
+    void draw(bool toBottom) {
+        fillBubbles(m_list, m_chat, false, this, menu_selector(DmPopup::onPicture), menu_selector(DmPopup::onDelete), toBottom);
+    }
+    // Near the top: the messages before the first one.
+    void older(float) {
+        if (!m_chat.more || m_chat.loadingOlder || m_chat.messages.empty() || m_list->fromTop() > 16.f) return;
+        m_chat.loadingOlder = true;
+        Ref<DmPopup> self = this;
+        community::get("/v1/messages/" + std::to_string(m_account) + "?before=" + std::to_string(num(m_chat.messages.front(), "id")),
+                       [self](int status, matjson::Value const& body) {
+                           if (status == 200) {
+                               addOlder(self->m_chat, body);
+                               self->draw(false);
+                           }
+                           self->m_chat.loadingOlder = false;
+                       });
+    }
+    void onDelete(CCObject* s) {
+        const auto i = static_cast<std::size_t>(static_cast<CCNode*>(s)->getTag());
+        if (i >= m_chat.messages.size()) return;
+        const auto id = num(m_chat.messages[i], "id");
+        Ref<DmPopup> self = this;
+        community::send("DELETE", "/v1/messages/" + std::to_string(m_account) + "/" + std::to_string(id), matjson::Value::object(), [self, id](int status, matjson::Value const& res) {
+            if (status != 200) {
+                toast("Couldn't delete it", status == 0 ? "Can't reach the community server" : res["error"].asString().unwrapOr("Try again later"), ToastKind::Error);
+                self->poll(0.f);
+                return;
+            }
+            std::erase_if(self->m_chat.messages, [id](matjson::Value const& m) { return num(m, "id") == id; });
+            self->draw(false);
+        });
     }
     void onSend(CCObject*) { sendMessage(0); }
     void onAttach(CCObject*) {
@@ -3804,7 +3933,7 @@ private:
     }
     void onPicture(CCObject* s) {
         const auto i = static_cast<std::size_t>(static_cast<CCNode*>(s)->getTag());
-        if (i < m_messages.size()) PicturePopup::open(m_messages[i]["image"], num(m_messages[i], "from") != static_cast<std::int64_t>(community::accountId()));
+        if (i < m_chat.messages.size()) PicturePopup::open(m_chat.messages[i]["image"], num(m_chat.messages[i], "from") != static_cast<std::int64_t>(community::accountId()));
     }
     void sendMessage(std::int64_t image) {
         if (m_busy || !m_input) return;
@@ -3826,7 +3955,7 @@ private:
         });
     }
     void onProfile(CCObject*) { showProfile(m_account); }
-    void onReport(CCObject*) { reportMessage("message", m_messages); }
+    void onReport(CCObject*) { reportMessage("message", m_chat.messages); }
     void onDone(CCObject*) { this->onClose(nullptr); }
 };
 
@@ -3991,13 +4120,13 @@ private:
     std::int64_t m_id = 0;
     int m_status = 0;
     matjson::Value m_team;
-    std::vector<matjson::Value> m_members, m_messages;
-    std::int64_t m_last = 0;
+    std::vector<matjson::Value> m_members;
+    Chat m_chat;
     bool m_loading = false, m_busy = false, m_manage = false;
     int m_ticks = 0;
     float m_offset = 0.f;
     TextInput* m_input = nullptr;
-    ScrollList* m_chat = nullptr;
+    ScrollList* m_list = nullptr;
     CCLabelTTF* m_note = nullptr;
     std::vector<CCNode*> m_dyn;
 
@@ -4012,8 +4141,8 @@ private:
                                          {-22.f, -21.f});
         m_mainLayer->addChildAtPosition(kit::card({314.f, 210.f}, 8.f, kit::rgba(30, 34, 66, 1.f), kit::rgba(kit::kViolet, .25f), .6f), Anchor::BottomLeft, {169.f, 145.f});
         m_mainLayer->addChildAtPosition(kit::card({116.f, 240.f}, 8.f, kit::rgba(30, 34, 66, 1.f), kit::rgba(kit::kViolet, .25f), .6f), Anchor::BottomLeft, {390.f, 130.f});
-        m_chat = ScrollList::create({302.f, 198.f});
-        m_mainLayer->addChildAtPosition(m_chat, Anchor::BottomLeft, {18.f, 46.f});
+        m_list = ScrollList::create({302.f, 198.f});
+        m_mainLayer->addChildAtPosition(m_list, Anchor::BottomLeft, {18.f, 46.f});
         m_note = kit::text("Loading...", 8.f, kit::kMuted);
         m_mainLayer->addChildAtPosition(m_note, Anchor::BottomLeft, {169.f, 145.f});
         m_mainLayer->addChildAtPosition(field({190.f, 20.f}), Anchor::BottomLeft, {163.f, 21.f});
@@ -4028,11 +4157,14 @@ private:
         loadTeam();
         poll(0.f);
         this->schedule(schedule_selector(TeamPopup::poll), 3.f);
+        this->schedule(schedule_selector(TeamPopup::older), .2f);
+        m_chat.start = "The start of the team's chat";
         return true;
     }
     void onExit() override {
         community::setOpenChat(0);
         community::refreshInbox();
+        loadFriends();  // the list of chats behind
         Popup::onExit();
     }
     std::string path(const std::string& rest = "") const { return "/v1/teams/" + std::to_string(m_id) + rest; }
@@ -4120,12 +4252,43 @@ private:
         if (m_loading) return;
         m_loading = true;
         Ref<TeamPopup> self = this;
-        community::get(path("/messages") + (m_last > 0 ? "?after=" + std::to_string(m_last) : std::string()), [self](int status, matjson::Value const& body) {
+        community::get(path("/messages") + (m_chat.last > 0 ? "?after=" + std::to_string(m_chat.last) : std::string()), [self](int status, matjson::Value const& body) {
             self->m_loading = false;
-            if (status == 200 && addMessages(self->m_messages, self->m_last, body)) fillBubbles(self->m_chat, self->m_messages, true, self.data(), menu_selector(TeamPopup::onPicture));
+            const bool first = self->m_chat.last == 0;
+            if (status == 200 && updateChat(self->m_chat, body)) self->draw(first);
             self->m_note->setString(status == 404 ? "You're not in this team anymore"
-                                    : status != 200 && self->m_messages.empty() ? "Can't reach the community server"
-                                    : self->m_messages.empty() ? "No messages yet - say hi to the team!" : "");
+                                    : status != 200 && self->m_chat.messages.empty() ? "Can't reach the community server"
+                                    : self->m_chat.messages.empty() ? "No messages yet - say hi to the team!" : "");
+        });
+    }
+    void draw(bool toBottom) {
+        fillBubbles(m_list, m_chat, true, this, menu_selector(TeamPopup::onPicture), menu_selector(TeamPopup::onDelete), toBottom);
+    }
+    void older(float) {
+        if (!m_chat.more || m_chat.loadingOlder || m_chat.messages.empty() || m_list->fromTop() > 16.f) return;
+        m_chat.loadingOlder = true;
+        Ref<TeamPopup> self = this;
+        community::get(path("/messages?before=" + std::to_string(num(m_chat.messages.front(), "id"))), [self](int status, matjson::Value const& body) {
+            if (status == 200) {
+                addOlder(self->m_chat, body);
+                self->draw(false);
+            }
+            self->m_chat.loadingOlder = false;
+        });
+    }
+    void onDelete(CCObject* s) {
+        const auto i = static_cast<std::size_t>(static_cast<CCNode*>(s)->getTag());
+        if (i >= m_chat.messages.size()) return;
+        const auto id = num(m_chat.messages[i], "id");
+        Ref<TeamPopup> self = this;
+        community::send("DELETE", path("/messages/" + std::to_string(id)), matjson::Value::object(), [self, id](int status, matjson::Value const& res) {
+            if (status != 200) {
+                toast("Couldn't delete it", status == 0 ? "Can't reach the community server" : res["error"].asString().unwrapOr("Try again later"), ToastKind::Error);
+                self->poll(0.f);
+                return;
+            }
+            std::erase_if(self->m_chat.messages, [id](matjson::Value const& m) { return num(m, "id") == id; });
+            self->draw(false);
         });
     }
     void later() {
@@ -4143,7 +4306,7 @@ private:
     }
     void onPicture(CCObject* s) {
         const auto i = static_cast<std::size_t>(static_cast<CCNode*>(s)->getTag());
-        if (i < m_messages.size()) PicturePopup::open(m_messages[i]["image"], num(m_messages[i], "from") != static_cast<std::int64_t>(community::accountId()));
+        if (i < m_chat.messages.size()) PicturePopup::open(m_chat.messages[i]["image"], num(m_chat.messages[i], "from") != static_cast<std::int64_t>(community::accountId()));
     }
     void sendMessage(std::int64_t image) {
         if (m_busy || !m_input) return;
@@ -4236,7 +4399,7 @@ private:
                                     if (yes) self->removeMember(static_cast<std::int64_t>(community::accountId()), true);
                                 });
     }
-    void onReport(CCObject*) { reportMessage("team_message", m_messages); }
+    void onReport(CCObject*) { reportMessage("team_message", m_chat.messages); }
     void onRoom(CCObject*) {
         std::string code, level;
         if (!roomToShare(code, level)) return;
@@ -4683,8 +4846,7 @@ void showMessageNotice(matjson::Value const& from, std::int64_t n) {
     const matjson::Value avatar = from["avatar"];
     Toast t;
     t.title = name.empty() ? "A friend" : name;
-    const auto text = str(from, "text");
-    t.text = (n > 1 ? std::to_string(n) + " new messages" : std::string(text.empty() ? "New message" : "")) + (text.empty() ? "" : (n > 1 ? ": " : "") + text);
+    t.text = n > 1 ? std::to_string(n) + " new messages" : "New message";  // never the text: it can still be deleted
     t.kind = ToastKind::Chat;
     t.face = [name, avatar] { return playerAvatar(name, avatar, 8.5f); };
     t.actions.push_back({"Reply", [account, name, avatar] {
@@ -4698,7 +4860,7 @@ void showTeamNotice(matjson::Value const& team) {
     const auto id = num(team, "id");
     Toast t;
     t.title = str(team, "name");
-    t.text = str(team, "last").empty() ? "New message" : str(team, "last");
+    t.text = "New message in the team";
     t.kind = ToastKind::Chat;
     t.actions.push_back({"Reply", [id] {
                              if (auto* p = TeamPopup::create(id)) p->show();
@@ -5247,6 +5409,97 @@ void NexMenu::pollFriends() {
     loadFriends();
 }
 
+// ---------------------------------------------------------------- Friends > Chats: every chat, the newest first
+void NexMenu::buildChats() {
+    g_chatRows.clear();
+    for (auto const& c : listOf(g_chats, "conversations")) g_chatRows.push_back({false, num(c, "created"), c});
+    for (auto const& t : listOf(g_teams, "teams")) {
+        if (num(t, "last_id") > 0) g_chatRows.push_back({true, num(t, "last_at"), t});
+    }
+    std::stable_sort(g_chatRows.begin(), g_chatRows.end(), [](auto const& a, auto const& b) { return a.at > b.at; });
+    if (!m_chatQuery.empty()) {
+        auto low = [](std::string s) {
+            for (auto& ch : s) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+            return s;
+        };
+        std::erase_if(g_chatRows, [&](ChatRow const& r) { return low(str(r.v, r.team ? "name" : "username")).find(low(m_chatQuery)) == std::string::npos; });
+    }
+    if (g_chatRows.empty()) {
+        addText(!m_chatQuery.empty() ? "No chat with that name" : g_chats.isNull() ? "Loading..." : "No chats yet - open Friends and tap Chat next to someone", 8.5f, W / 2.f, 110.f,
+                kit::kMuted, 0, {.5f, .5f});
+        return;
+    }
+    std::map<std::int64_t, std::int64_t> unreadBy;  // fresher than the list
+    for (auto const& u : community::inbox().unread) unreadBy[num(u, "account_id")] = num(u, "n");
+    for (auto const& t : community::inbox().teams) unreadBy[-num(t, "id")] = num(t, "unread");
+    static float offset = 0.f;
+    auto* list = add(ScrollList::create({W - 26.f, 174.f}, &offset), 14.f, 9.f);
+    const float w = list->rowWidth();
+    constexpr float h = 32.f;
+    for (std::size_t i = 0; i < g_chatRows.size(); ++i) {
+        auto const& c = g_chatRows[i];
+        auto const& v = c.v;
+        const std::string name = str(v, c.team ? "name" : "username");
+        const auto unread = std::max(num(v, "unread"), unreadBy[c.team ? -num(v, "id") : num(v, "account_id")]);
+        auto r = list->row(h);
+        r.put(kit::card({w, h}, 8.f, kit::rgba(30, 34, 66, 1.f), kit::rgba(kit::kViolet, .3f), .6f), w / 2.f, h / 2.f);
+        r.put(HoverCard::create({w, h}, 8.f, list), w / 2.f, h / 2.f);
+        auto* face = c.team ? kit::avatar(name, nameColor(name), 10.5f) : playerAvatar(name, v["avatar"], 10.5f);
+        face->setAnchorPoint({.5f, .5f});
+        r.put(face, 20.f, h / 2.f);
+        if (!c.team && flag(v, "online")) {
+            auto* dot = CCDrawNode::create();
+            kit::fillCircle(dot, {0.f, 0.f}, 3.4f, kit::rgba(30, 34, 66, 1.f));
+            kit::fillCircle(dot, {0.f, 0.f}, 2.4f, kit::rgba(kit::kGood, 1.f));
+            r.put(dot, 28.f, 8.f);
+        }
+        const float room = w - 38.f - 62.f;
+        if (c.team) {
+            auto* title = r.text(name, 8.4f, 37.f, 21.f, kit::kText, 1, room - 30.f);
+            auto* chip = kit::chip("Team", kit::kTeal, 4.8f);
+            r.put(chip, 41.f + title->getContentSize().width * title->getScale() + chip->getContentSize().width / 2.f, 21.f);
+        } else {
+            r.put(nameRow(name, isDevAccount(v["badges"]), 8.4f, kit::kText, 150.f), 37.f, 21.f);
+        }
+        // unread ones aren't shown here: opening the chat is what makes them seen
+        const bool mine = flag(v, "last_from_me");
+        const std::string last = unread > 0 ? (unread == 1 ? std::string("New message") : std::to_string(unread) + " new messages") : (mine ? "You: " : "") + str(v, "last");
+        r.text(shorten(last, 90), 6.6f, 37.f, 9.5f, unread > 0 ? kit::kText : ccColor3B{165, 171, 211}, unread > 0 ? 1 : 0, room);
+        const auto day = dayOf(c.at);
+        std::string when = day == "Today" ? timeOf(c.at) : day;
+        if (const auto comma = when.find(", "); comma != std::string::npos) when = when.substr(comma + 2);  // "22 December"
+        r.text(when, 6.f, w - 9.f, 21.5f, unread > 0 ? kPink : kit::kMuted, 0, 58.f, {1.f, .5f});
+        if (unread > 0) {
+            auto* n = kit::text(unread > 99 ? "99+" : std::to_string(unread), 6.f, kit::kText, 1);
+            const CCSize size{std::max(11.f, n->getContentSize().width + 6.f), 11.f};
+            auto* badge = kit::pill(size, kit::rgba(kPink), kit::rgba(kPink), 0.f);
+            n->setPosition({size.width / 2.f, size.height / 2.f});
+            badge->addChild(n, 3);
+            r.put(badge, w - 9.f - size.width / 2.f, 9.5f);
+        } else if (mine) {
+            const bool seen = flag(v, "seen");
+            r.text(seen ? "Seen" : "Sent", 5.8f, w - 9.f, 9.5f, seen ? kit::kTeal : kit::kMuted, 1, 0.f, {1.f, .5f});
+        }
+        r.button(hitArea({w, h}, this, menu_selector(NexMenu::onOpenChat), static_cast<int>(i)), w / 2.f, h / 2.f);
+    }
+    list->finish();
+}
+
+void NexMenu::onOpenChat(CCObject* sender) {
+    const auto i = static_cast<std::size_t>(static_cast<CCNode*>(sender)->getTag());
+    if (i >= g_chatRows.size()) return;
+    const auto c = g_chatRows[i];
+    if (!c.team) openChat(num(c.v, "account_id"), str(c.v, "username"), c.v["avatar"]);
+    else if (auto* p = TeamPopup::create(num(c.v, "id"))) p->show();
+}
+void NexMenu::onFindChat(CCObject*) {
+    const std::string typed = m_peopleInput ? std::string(m_peopleInput->getString()) : "";
+    const bool clear = !m_chatQuery.empty() && (typed.empty() || typed == m_chatQuery);
+    m_chatQuery = clear ? std::string() : typed;
+    if (clear && m_peopleInput) m_peopleInput->setString("");
+    buildTab();
+}
+
 void NexMenu::buildFriends() {
     if (community::state() != community::State::LoggedIn) {
         addText("Friends", 12.f, W / 2.f, 140.f, kit::kText, 1, {.5f, .5f});
@@ -5262,17 +5515,31 @@ void NexMenu::buildFriends() {
 
     // what to show
     const bool searching = !m_peopleQuery.empty();
-    const std::string counts[] = {"Friends " + std::to_string(friends.size()), "Requests " + std::to_string(incoming.size() + teamInvites.size()),
+    // First time: the chats if there are any, otherwise the friends.
+    if (m_friendsView < 0 && !g_chats.isNull()) m_friendsView = listOf(g_chats, "conversations").empty() ? 1 : 0;
+    const int view = m_friendsView < 0 ? 1 : m_friendsView;
+    const std::string counts[] = {"Chats", "Friends " + std::to_string(friends.size()), "Requests " + std::to_string(incoming.size() + teamInvites.size()),
                                   "Teams " + std::to_string(teams.size())};
-    const ccColor3B colors[] = {kit::kViolet, kPink, kit::kTeal};
+    const ccColor3B colors[] = {kit::kViolet, kit::kTeal, kPink, kGold};
     float x = 16.f;
-    for (int i = 0; i < 3; ++i) {
-        auto* b = chipButton(counts[i], colors[i], !searching && m_friendsView == i, this, menu_selector(NexMenu::onFriendsView), i);
+    for (int i = 0; i < 4; ++i) {
+        auto* b = chipButton(counts[i], colors[i], !searching && view == i, this, menu_selector(NexMenu::onFriendsView), i);
         const float w = b->getContentSize().width;
         addButton(b, x + w / 2.f, kTop - 10.f);
         x += w + 4.f;
     }
-    if (m_friendsView == 2 && !searching) {
+    if (view == 0 && !searching) {
+        add(field({116.f, 17.f}), 344.f, kTop - 10.f);
+        Ref<NexMenu> self = this;
+        m_peopleInput = lineInput(106.f, "Find a chat...", 30, m_chatQuery, [self] {
+            if (self->getParent() && self->m_peopleInput) self->onFindChat(nullptr);
+        });
+        add(m_peopleInput, 344.f, kTop - 10.f);
+        addButton(kit::button(m_chatQuery.empty() ? "Find" : "Clear", {38.f, 17.f}, kit::Style::Secondary, this, menu_selector(NexMenu::onFindChat), 7.f), W - 35.f, kTop - 10.f);
+        buildChats();
+        return;
+    }
+    if (view == 3 && !searching) {
         addButton(kit::button("+ New team", {76.f, 17.f}, kit::Style::Primary, this, menu_selector(NexMenu::onNewTeam), 7.5f), W - 54.f, kTop - 10.f);
     } else {
         add(field({116.f, 17.f}), 268.f, kTop - 10.f);
@@ -5292,11 +5559,11 @@ void NexMenu::buildFriends() {
     };
     if (searching) {
         all(4, g_peopleFeed.items);
-    } else if (m_friendsView == 0) {
+    } else if (view == 1) {
         all(0, box.invites);
         all(3, friends);
         all(2, suggested);
-    } else if (m_friendsView == 1) {
+    } else if (view == 2) {
         all(1, incoming);
         all(5, teamInvites);
         all(2, suggested);
@@ -5307,8 +5574,8 @@ void NexMenu::buildFriends() {
         const std::string text = searching                ? (!g_peopleFeed.loaded ? "Searching..." : "Nobody with that name uses NexLevel yet")
                                  : !g_friendsFeed.error.empty() ? g_friendsFeed.error
                                  : !g_friendsFeed.loaded  ? "Loading..."
-                                 : m_friendsView == 0     ? "No friends yet - find people above, or bring your GD friends"
-                                 : m_friendsView == 1     ? "No requests right now"
+                                 : view == 1             ? "No friends yet - find people above, or bring your GD friends"
+                                 : view == 2             ? "No requests right now"
                                                           : "No teams yet - make one for the people you build with";
         addText(text, 8.5f, W / 2.f, 110.f, kit::kMuted, 0, {.5f, .5f});
         return;
@@ -5318,7 +5585,7 @@ void NexMenu::buildFriends() {
     for (auto const& t : box.teams) unreadBy[-num(t, "id")] = num(t, "unread");
 
     static float offsets[4] = {};
-    auto* list = add(ScrollList::create({W - 26.f, 174.f}, &offsets[searching ? 3 : m_friendsView]), 14.f, 9.f);
+    auto* list = add(ScrollList::create({W - 26.f, 174.f}, &offsets[searching ? 0 : view]), 14.f, 9.f);
     const float w = list->rowWidth(), mid = 13.5f;
     for (std::size_t i = 0; i < g_friendEntries.size(); ++i) {
         auto const& e = g_friendEntries[i];
@@ -5339,7 +5606,7 @@ void NexMenu::buildFriends() {
             case 3: sub = statusText(v, c); break;
             case 4: sub = flag(v, "self") ? "you" : flag(v, "friend") ? "friend" : "on NexLevel"; break;
             case 5: sub = str(v, "by") + " invites you to this team"; c = kit::kTeal; break;
-            default: sub = str(v, "last").empty() ? std::to_string(num(v, "members")) + " member(s)" : str(v, "last"); break;
+            default: sub = num(v, "unread") > 0 ? "New messages" : str(v, "last").empty() ? std::to_string(num(v, "members")) + " member(s)" : str(v, "last"); break;
         }
         if (e.kind == 3) {  // status on the picture
             auto* dot = CCDrawNode::create();
@@ -5396,6 +5663,7 @@ void NexMenu::buildFriends() {
 void NexMenu::onFriendsView(CCObject* sender) {
     m_friendsView = static_cast<CCNode*>(sender)->getTag();
     m_peopleQuery.clear();
+    m_chatQuery.clear();
     if (m_peopleInput) m_peopleInput->setString("");
     buildTab();
 }
