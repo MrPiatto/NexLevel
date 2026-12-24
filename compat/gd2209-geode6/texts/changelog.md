@@ -13,11 +13,16 @@
 - Pictures appear as soon as they are downloaded, and are tried again when the connection fails.
 - **Invite friends to your room without a code:** they get a notification with a Join button. Codes still work as before.
 - **New in-editor menu:** clearer Room, Players, Chat, History and Network tabs, room visibility (public, private, hidden) and a quick menu with Host room.
-- **Closing a room now takes everyone out of the level**, so nobody keeps editing a copy that is no longer shared.
+- **When a room ends for you, you leave its level**, whatever the reason (closed, kicked, host gone, connection lost), so nobody keeps a copy.
 - Press **Enter** to send in the chat and in forms.
 - **Automatic login with your GD account** (checked with Argon): nothing to sign up for, no password.
 - **Real level pictures:** NexLevel takes a small picture of your level in the editor (when you pause), used in Recruit, Showcase and your profile.
-- **Notifications:** new requests that match your skills, replies, applications, and notices from Forg3 Studios (for example before a server restart).
+- **New notifications:** one colour for each kind, the player's picture, Join / Reply / Open buttons right there and a bar with the time left. They stay while your mouse is on them.
+- **The bell**, in the NexLevel menu: all your notifications by day, with filters, Accept and Decline, and what you want to be told about.
+- **Don't disturb while playing:** nothing pops up while you play a level or test yours. You see what you missed when you're done (can be turned off).
+- **Your own keys:** open NexLevel (**F6**), Look here where your mouse is (**F7**) and the room chat (**T**). Change them in the mod's settings. If you had changed the chat key, set it again.
+- **Dates and pictures in private chats**, and pictures in the forum. The staff checks every picture before others see it.
+- **Community rules**, to read once before posting.
 - **Support NexLevel:** a "Buy us a coffee" button that explains what it pays for. Totally optional.
 - A short tour the first time, and a **?** on every community tab.
 - **Fixed duplicated objects (for real this time):** when another player changed an object, the old copy could stay visible on your screen next to the new one. NexLevel now always takes the old copy off the screen, and cleans up any leftover copy it finds instead of sending it to the room.

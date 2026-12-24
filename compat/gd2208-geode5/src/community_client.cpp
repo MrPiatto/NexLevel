@@ -280,10 +280,10 @@ private:
             auto list = body["notifications"].asArray();
             if (list.isErr()) return;
             std::int64_t newest = after;
-            std::vector<std::string> texts;
+            std::vector<matjson::Value> fresh;
             for (auto const& n : list.unwrap()) {
                 newest = std::max<std::int64_t>(newest, n["id"].asInt().unwrapOr(0));
-                texts.push_back(n["text"].asString().unwrapOr(""));
+                if (n["read"].asInt().unwrapOr(0) == 0) fresh.push_back(n);  // read in the bell already: no card
             }
             if (newest == after) return;
             Mod::get()->setSavedValue<std::int64_t>("seen-notification", newest);
@@ -293,9 +293,9 @@ private:
                 return;
             }
             // Newest first from the server: show at most 3, oldest of them first.
-            const std::size_t n = std::min<std::size_t>(texts.size(), 3);
-            for (std::size_t i = n; i-- > 0;) toast("NexLevel community", texts[i], ToastKind::Info);
-            if (texts.size() > 3) toast("NexLevel community", "+" + std::to_string(texts.size() - 3) + " more", ToastKind::Info);
+            const std::size_t n = std::min<std::size_t>(fresh.size(), 3);
+            for (std::size_t i = n; i-- > 0;) showNotice(fresh[i]);
+            if (fresh.size() > 3) toast("Notifications", "+" + std::to_string(fresh.size() - 3) + " more - see the bell in NexLevel", ToastKind::Info);
         });
     }
 
@@ -332,6 +332,10 @@ void startBackground() {
 }
 
 Inbox const& inbox() { return g_inbox; }
+void clearUnreadNotifications() {
+    g_inbox.notifications = 0;
+    ++g_version;
+}
 int unreadMessages() {
     int n = 0;
     for (auto const& u : g_inbox.unread) n += static_cast<int>(u["n"].asInt().unwrapOr(0));
@@ -361,19 +365,10 @@ bool joinFriendRoom(std::string const& code) {
 namespace {
 void announceInvite(matjson::Value const& inv) {
     const auto id = inv["id"].asInt().unwrapOr(0);
-    const std::string name = inv["username"].asString().unwrapOr("A friend");
     const std::string code = inv["code"].asString().unwrapOr("");
-    const std::string level = inv["level"].asString().unwrapOr("");
-    if (LevelEditorLayer::get() || PlayLayer::get()) {  // busy: a note, the invite waits in Friends
-        toast(name + " invited you", (level.empty() ? std::string("To their room") : level) + " - join from NexLevel > Friends", ToastKind::Info);
-        return;
-    }
-    ui::quickPopup((name + " invites you"),
-                            "Build together" + (level.empty() ? std::string(".") : " on <cy>" + level + "</c>.") + " Join their room now?", "Later",
-                            "Join", [id, code](FLAlertLayer*, bool join) {
-                                if (!join) return;
-                                if (joinFriendRoom(code)) dismissInvite(id);
-                            });
+    showInviteNotice(inv, [id, code] {
+        if (joinFriendRoom(code)) dismissInvite(id);
+    });
 }
 } // namespace
 
@@ -386,6 +381,7 @@ void refreshInbox() {
         if (auto list = body["unread"].asArray(); list.isOk()) box.unread = list.unwrap();
         if (auto list = body["teams"].asArray(); list.isOk()) box.teams = list.unwrap();
         box.teamInvites = static_cast<int>(body["team_invites"].asInt().unwrapOr(0));
+        box.notifications = static_cast<int>(body["notifications"].asInt().unwrapOr(0));
         box.friendRequests = static_cast<int>(body["friend_requests"].asInt().unwrapOr(0));
         const bool first = g_inboxFirst;
         g_inboxFirst = false;
@@ -400,8 +396,7 @@ void refreshInbox() {
             if (last > seen) {
                 if (who != g_openChat && !first) {
                     const auto n = u["n"].asInt().unwrapOr(1);
-                    toast(u["username"].asString().unwrapOr("A friend"), n > 1 ? std::to_string(n) + " new messages" : std::string("New message"),
-                          ToastKind::Chat);
+                    showMessageNotice(u, n);
                 }
                 seen = last;
             }
@@ -411,7 +406,7 @@ void refreshInbox() {
             const auto last = t["last_id"].asInt().unwrapOr(0);
             auto& seen = g_seenMessage[id];
             if (last > seen) {
-                if (id != g_openChat && !first) toast(t["name"].asString().unwrapOr("Team"), t["last"].asString().unwrapOr("New message"), ToastKind::Chat);
+                if (id != g_openChat && !first) showTeamNotice(t);
                 seen = last;
             }
         }

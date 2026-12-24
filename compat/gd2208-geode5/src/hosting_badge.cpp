@@ -1,6 +1,7 @@
 #include "hosting_badge.hpp"
 
 #include "session_manager.hpp"
+#include "toast.hpp"
 #include "ui_kit.hpp"
 
 #include <Geode/ui/OverlayManager.hpp>
@@ -45,7 +46,7 @@ CCNode* createBadge() {
 void updateHostingBadge() {
     auto* sm = SessionManager::get();
     // The editor has its own room label (ping HUD); the badge is for everywhere else.
-    const bool show = sm->hosting() && !LevelEditorLayer::get();
+    const bool show = sm->hosting() && !LevelEditorLayer::get() && !playingQuietly();
     auto* badge = findBadge();
     if (!show) {
         if (badge) badge->setVisible(false);

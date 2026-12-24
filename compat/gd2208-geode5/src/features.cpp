@@ -203,11 +203,15 @@ std::string SessionManager::creditsText() const {
 }
 
 // ---------------------------------------------------------------- markers
-void SessionManager::sendMarker() {
-    if (m_host) m_host->sendMarker(m_localX, m_localY);
-    else if (m_client) m_client->sendMarker(m_localX, m_localY);
+void SessionManager::sendMarker(bool atMouse) {
+    const auto now = std::chrono::steady_clock::now();
+    if (now - m_lastMarker < std::chrono::milliseconds(800)) return;  // a key is easy to press too often
+    m_lastMarker = now;
+    const auto [x, y] = atMouse && m_localCursor ? *m_localCursor : std::pair{m_localX, m_localY};
+    if (m_host) m_host->sendMarker(x, y);
+    else if (m_client) m_client->sendMarker(x, y);
     if (inSession()) {
-        m_markers.push_back({selfId().value_or(0), m_localX, m_localY, std::chrono::steady_clock::now()});
+        m_markers.push_back({selfId().value_or(0), x, y, now});
         notify("Marked this spot for everyone", NotificationIcon::Success);
     }
 }
@@ -258,6 +262,7 @@ void SessionManager::joinRequestsTick() {
         toast("Join request", r.name + " wants to join your room", ToastKind::Info);
         m_joinQueue.push_back(std::move(r));
     }
+    if (playingQuietly()) return;  // the question waits until the level is over
     if (m_joinPanelOpen || m_joinQueue.empty() || !CCDirector::sharedDirector()->getRunningScene()) return;
     auto req = std::move(m_joinQueue.front());
     m_joinQueue.pop_front();
@@ -334,7 +339,11 @@ void SessionManager::featuresTick() {
     const auto nowT = std::chrono::steady_clock::now();
     for (auto& mk : incoming) {
         m_markers.push_back({mk.peer, mk.x, mk.y, nowT});
-        toast(peerName(mk.peer), "marked a spot - look for the circle", ToastKind::Info);
+        Toast t;
+        t.title = peerName(mk.peer);
+        t.text = "marked a spot - look for the circle";
+        t.stale = true;
+        toast(std::move(t));
     }
     std::erase_if(m_markers, [&](auto& m) { return nowT - m.at > std::chrono::seconds(8); });
 

@@ -71,12 +71,32 @@
 			"description": "Plays a soft sound with NexLevel notifications (chat, players joining, warnings).",
 			"default": true
 		},
-		"chat-key": {
-			"type": "string",
-			"name": "Chat key",
-			"description": "Key that opens the room chat in the editor (one letter, e.g. T).",
+		"quiet-playing": {
+			"type": "bool",
+			"name": "Don't disturb while playing",
+			"description": "Notifications wait until you leave the level (or stop testing it), then you see them.",
+			"default": true
+		},
+		"key-menu": {
+			"type": "keybind",
+			"name": "Open NexLevel",
+			"description": "Opens the NexLevel menu in the main menu and in the editor. Press it again to close.",
+			"default": "F6",
+			"category": "universal"
+		},
+		"key-look": {
+			"type": "keybind",
+			"name": "Look here",
+			"description": "In a room: shows everyone the spot in the level where your mouse is.",
+			"default": "F7",
+			"category": "editor"
+		},
+		"key-chat": {
+			"type": "keybind",
+			"name": "Room chat",
+			"description": "In a room: opens the room chat in the editor.",
 			"default": "T",
-			"filter": "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+			"category": "editor"
 		},
 		"show-trails": {
 			"type": "bool",

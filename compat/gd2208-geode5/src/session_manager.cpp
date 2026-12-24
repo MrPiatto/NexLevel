@@ -30,7 +30,11 @@ void notify(const std::string& text, NotificationIcon icon) {
         case NotificationIcon::Error: kind = ToastKind::Error; break;
         default: break;
     }
-    toast(text, "", kind);
+    Toast t;
+    t.title = text;
+    t.kind = kind;
+    t.stale = kind == ToastKind::Info || kind == ToastKind::Success;  // "Bob joined": no use after a level
+    toast(std::move(t));
 }
 
 SessionManager* SessionManager::get() {
@@ -254,6 +258,7 @@ std::optional<sync::PeerId> SessionManager::selfId() const {
 void SessionManager::setLocalPresence(float x, float y, float zoom, std::optional<std::pair<float, float>> cursor) {
     m_localX = x;
     m_localY = y;
+    m_localCursor = cursor;
     if (m_host) m_host->setLocalPresence(x, y, zoom, cursor);
     else if (m_client) m_client->setLocalPresence(x, y, zoom, cursor);
 }
@@ -561,6 +566,7 @@ void SessionManager::tick(float dt) {
         updateHostingBadge();
         updateDiscordPresence();
     }
+    toastsTick();
     autosaveTick();
     featuresTick();
     collabTick();

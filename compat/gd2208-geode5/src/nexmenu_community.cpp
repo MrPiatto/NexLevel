@@ -9,6 +9,7 @@
 
 #include "community_client.hpp"
 #include "geode_compat.hpp"
+#include "intro_anim.hpp"
 #include "level_thumbs.hpp"
 #include "toast.hpp"
 #include "ui_common.hpp"
@@ -26,6 +27,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <ctime>
 #include <filesystem>
 #include <fstream>
@@ -4177,7 +4179,446 @@ std::string showcasePath(int sort) {
     return "/v1/showcase";
 }
 
+// ---------------------------------------------------------------- notifications
+// What a notification of the community server is about: its colour, icon and filter.
+struct NoticeLook {
+    const char* icon;
+    ccColor3B color;
+    int filter;  // 1 friends, 2 forum, 3 recruit, 4 staff
+    const char* about;
+};
+NoticeLook noticeLook(matjson::Value const& n) {
+    const auto kind = str(n, "kind");
+    if (kind == "friend") return {"players", kit::kTeal, 1, "Friends"};
+    if (kind == "team") return {"players", kit::kTeal, 1, "Team invite"};
+    if (kind == "like") return {"heart", kPink, 2, "Forum"};
+    if (kind == "reply") return {"chat", kPink, 2, "Forum"};
+    if (kind == "request") return {"star", kGold, 3, "Recruit"};
+    if (kind == "application") return {"players", kGold, 3, "Recruit"};
+    if (kind == "warning") return {"warning", kGold, 4, "Staff"};
+    if (kind == "picture") {
+        const bool good = str(n, "text").find("was approved") != std::string::npos;
+        return {good ? "check" : "error", good ? kit::kGood : kit::kDanger, 4, "Staff"};
+    }
+    return {"crown", kit::kViolet, 4, "Staff"};
+}
+// "Bob replied to "My level"" -> title "Bob replied to you"-style first line, what it's about below.
+std::pair<std::string, std::string> noticeLines(matjson::Value const& n) {
+    const auto text = str(n, "text");
+    for (const char* mark : {" \"", " - ", ": "}) {
+        const auto at = text.find(mark);
+        if (at == std::string::npos || at < 6) continue;
+        std::string rest = text.substr(at + std::strlen(mark));
+        if (mark[1] == '"' && !rest.empty() && rest.back() == '"') rest.pop_back();
+        std::string first = text.substr(0, at);
+        if (mark[1] == '"') {
+            if (first.ends_with(" in")) first.resize(first.size() - 3);
+            if (first.ends_with(" to")) first += " your post";
+            if (first.ends_with(" liked")) first += " your post";
+        }
+        if (!rest.empty()) return {first, rest};
+    }
+    return {text, noticeLook(n).about};
+}
+CCNode* noticeFace(matjson::Value const& n, float radius) {
+    if (n["who"].isObject()) return playerAvatar(str(n["who"], "username"), n["who"]["avatar"], radius);
+    const auto look = noticeLook(n);
+    auto* node = CCNode::create();
+    node->setContentSize({radius * 2.f, radius * 2.f});
+    auto* box = kit::card({radius * 2.f, radius * 2.f}, radius * .6f, kit::rgba(look.color, .16f), kit::rgba(look.color, 0.f), 0.f);
+    box->setPosition({radius, radius});
+    node->addChild(box);
+    if (auto* ic = kit::icon(look.icon, radius * 1.15f, look.color)) {
+        ic->setPosition({radius, radius});
+        node->addChild(ic);
+    }
+    return node;
+}
+
+// The main menu's NexLevel menu on that tab: the open one, or a new one.
+void showMenuTab(NexMenu::Tab tab) {
+    auto* scene = CCDirector::sharedDirector()->getRunningScene();
+    if (!scene || LevelEditorLayer::get() || PlayLayer::get()) return;
+    for (auto* child : CCArrayExt<CCNode*>(scene->getChildren())) {
+        if (auto* menu = typeinfo_cast<NexMenu*>(child)) {
+            menu->openTab(tab);
+            return;
+        }
+    }
+    if (auto* menu = NexMenu::create(false)) {
+        menu->show();
+        menu->openTab(tab);
+    }
+}
+// Recruit and Friends are tabs of the main menu's NexLevel: from the editor there is nowhere to go.
+bool canOpenNotice(matjson::Value const& n) {
+    const auto kind = str(n, "kind");
+    if (kind == "like" || kind == "reply") return num(n, "ref") > 0;
+    if (kind == "friend") return num(n, "ref") > 0;
+    if (kind == "team" || kind == "request" || kind == "application") return !LevelEditorLayer::get() && !PlayLayer::get();
+    return false;
+}
+void openNotice(matjson::Value const& n) {
+    const auto kind = str(n, "kind");
+    const auto ref = num(n, "ref");
+    if (!canOpenNotice(n)) return;
+    if (kind == "like" || kind == "reply") {
+        if (auto* p = ThreadPopup::create(ref)) p->show();
+    } else if (kind == "friend") {
+        if (auto* p = ProfileViewPopup::create(ref)) p->show();
+    } else if (kind == "team") {
+        showMenuTab(NexMenu::Tab::Friends);
+    } else {
+        showMenuTab(NexMenu::Tab::Recruit);
+    }
+}
+
+// What shows up as a notification: two settings of this PC, three of the community account.
+class NoticeSettingsPopup : public geode::Popup {
+public:
+    static void open() {
+        auto* ret = new NoticeSettingsPopup();
+        if (ret->init()) {
+            ret->autorelease();
+            ret->show();
+        } else {
+            delete ret;
+        }
+    }
+
+private:
+    static constexpr float kW = 320.f, kH = 236.f;
+    struct Option {
+        const char* key;
+        const char* title;
+        const char* text;
+        bool account;
+    };
+    static constexpr Option kOptions[] = {{"quiet-playing", "Don't disturb while playing", "They wait until you leave the level", false},
+                                          {"toast-sound", "Sound", "A soft sound with each one", false},
+                                          {"replies", "Replies and likes", "On what you wrote in the forum", true},
+                                          {"applications", "Applications", "Someone applies to your Recruit request", true},
+                                          {"requests", "Requests for my skills", "New Recruit requests that fit your profile", true}};
+    bool init() override {
+        if (!Popup::init(kW, kH, "square02b_001.png", {0, 0, 80, 80})) return false;
+        m_bgSprite->setVisible(false);
+        if (m_closeBtn) m_closeBtn->setVisible(false);
+        auto* panel = kit::card({kW, kH}, 14.f, kit::rgba(16, 18, 38, .98f), kit::rgba(kit::kViolet, 1.f), 1.f);
+        m_mainLayer->addChildAtPosition(panel, Anchor::Center);
+        panel->setZOrder(-10);
+        m_mainLayer->addChildAtPosition(kit::text("What to show", 12.f, kit::kText, 1), Anchor::Top, {0.f, -21.f});
+        m_buttonMenu->addChildAtPosition(kit::button("", {20.f, 16.f}, kit::Style::Ghost, this, menu_selector(NoticeSettingsPopup::onDone), 8.f, "close"),
+                                         Anchor::TopRight, {-21.f, -20.f});
+        float y = kH - 56.f;
+        const bool logged = community::state() == community::State::LoggedIn;
+        for (int i = 0; i < 5; ++i, y -= 37.f) {
+            auto const& o = kOptions[i];
+            m_mainLayer->addChildAtPosition(kit::card({kW - 28.f, 33.f}, 9.f, kit::rgba(30, 34, 66, .9f), kit::rgba(kit::kViolet, .3f), .6f), Anchor::BottomLeft, {kW / 2.f, y});
+            auto* title = kit::text(o.title, 8.5f, kit::kText, 1);
+            title->setAnchorPoint({0.f, .5f});
+            m_mainLayer->addChildAtPosition(title, Anchor::BottomLeft, {26.f, y + 6.f});
+            auto* text = kit::text(o.account && !logged ? "Log in to Geometry Dash first" : o.text, 6.5f, kit::kMuted);
+            text->setAnchorPoint({0.f, .5f});
+            m_mainLayer->addChildAtPosition(text, Anchor::BottomLeft, {26.f, y - 6.f});
+            if (o.account && !logged) continue;
+            auto* t = kit::Toggle::create(isOn(o));
+            auto* item = CCMenuItemSpriteExtra::create(t, this, menu_selector(NoticeSettingsPopup::onToggle));
+            item->setTag(i);
+            item->setUserObject("toggle"_spr, t);
+            m_buttonMenu->addChildAtPosition(item, Anchor::BottomLeft, {kW - 38.f, y});
+        }
+        return true;
+    }
+    static bool isOn(Option const& o) {
+        return o.account ? community::me()["notify"][o.key].asBool().unwrapOr(true) : Mod::get()->getSettingValue<bool>(o.key);
+    }
+    void onToggle(CCObject* sender) {
+        auto* item = static_cast<CCNode*>(sender);
+        auto const& o = kOptions[item->getTag()];
+        Ref<kit::Toggle> toggle = static_cast<kit::Toggle*>(item->getUserObject("toggle"_spr));
+        if (!toggle) return;
+        const bool on = !toggle->isOn();
+        toggle->setOn(on);
+        if (!o.account) {
+            Mod::get()->setSettingValue<bool>(o.key, on);
+            return;
+        }
+        // The three of the account go together: the others stay as they are shown.
+        auto notify = matjson::Value::object();
+        for (auto* child : CCArrayExt<CCNode*>(m_buttonMenu->getChildren())) {
+            auto* t = static_cast<kit::Toggle*>(child->getUserObject("toggle"_spr));
+            if (t && kOptions[child->getTag()].account) notify[kOptions[child->getTag()].key] = t->isOn();
+        }
+        community::send("PUT", "/v1/me", matjson::makeObject({{"notify", notify}}), [toggle, on](int status, matjson::Value const& res) {
+            if (status == 200) {
+                community::refreshMe();
+                return;
+            }
+            toggle->setOn(!on);
+            toast("Couldn't save", status == 0 ? "Can't reach the community server" : res["error"].asString().unwrapOr("Try again later"), ToastKind::Error);
+        });
+    }
+    void onDone(CCObject*) { this->onClose(nullptr); }
+};
+
+// The bell: every notification of the last weeks, by day.
+class NotificationsPopup : public geode::Popup {
+public:
+    static void open() {
+        auto* ret = new NotificationsPopup();
+        if (ret->init()) {
+            ret->autorelease();
+            ret->show();
+        } else {
+            delete ret;
+        }
+    }
+
+private:
+    static constexpr float kW = 460.f, kH = 290.f;
+    std::vector<matjson::Value> m_items;
+    int m_status = 0, m_filter = 0;
+    bool m_busy = false;
+    float m_scrollAt = 0.f;
+    std::vector<CCNode*> m_dyn;
+
+    bool init() override {
+        if (!Popup::init(kW, kH, "square02b_001.png", {0, 0, 80, 80})) return false;
+        m_bgSprite->setVisible(false);
+        if (m_closeBtn) m_closeBtn->setVisible(false);
+        auto* panel = kit::card({kW, kH}, 14.f, kit::rgba(16, 18, 38, .98f), kit::rgba(kit::kViolet, 1.f), 1.f);
+        m_mainLayer->addChildAtPosition(panel, Anchor::Center);
+        panel->setZOrder(-10);
+        if (auto* ic = kit::icon("bell", 14.f, kit::kViolet)) m_mainLayer->addChildAtPosition(ic, Anchor::TopLeft, {24.f, -22.f});
+        auto* title = kit::text("Notifications", 12.f, kit::kText, 1);
+        title->setAnchorPoint({0.f, .5f});
+        m_mainLayer->addChildAtPosition(title, Anchor::TopLeft, {36.f, -22.f});
+        m_buttonMenu->addChildAtPosition(kit::button("", {20.f, 16.f}, kit::Style::Secondary, this, menu_selector(NotificationsPopup::onDone), 8.f, "close"), Anchor::TopRight,
+                                         {-22.f, -22.f});
+        m_buttonMenu->addChildAtPosition(kit::button("What to show", {78.f, 16.f}, kit::Style::Secondary, this, menu_selector(NotificationsPopup::onSettings), 7.f, "settings"),
+                                         Anchor::TopRight, {-75.f, -22.f});
+        m_buttonMenu->addChildAtPosition(kit::button("Mark all as read", {88.f, 16.f}, kit::Style::Secondary, this, menu_selector(NotificationsPopup::onRead), 7.f, "check"),
+                                         Anchor::TopRight, {-162.f, -22.f});
+        load();
+        fill();
+        return true;
+    }
+    // Seen: next time they are not new any more.
+    void onExit() override {
+        if (unread() > 0) markRead();
+        Popup::onExit();
+    }
+    void load() {
+        if (community::state() != community::State::LoggedIn) return;
+        Ref<NotificationsPopup> self = this;
+        community::get("/v1/notifications", [self](int status, matjson::Value const& body) {
+            self->m_status = status == 0 ? -1 : status;
+            self->m_items = listOf(body, "notifications");
+            if (self->getParent()) self->fill();
+        });
+    }
+    static bool isNew(matjson::Value const& n) { return num(n, "read") == 0; }
+    int unread() const { return static_cast<int>(std::count_if(m_items.begin(), m_items.end(), isNew)); }
+    static void markRead() {
+        community::clearUnreadNotifications();
+        community::send("POST", "/v1/notifications/read", matjson::Value::object(), nullptr);
+    }
+    void put(CCNode* n, CCPoint at, bool button = false) {
+        if (button) m_buttonMenu->addChildAtPosition(n, Anchor::BottomLeft, at);
+        else m_mainLayer->addChildAtPosition(n, Anchor::BottomLeft, at);
+        m_dyn.push_back(n);
+    }
+    void later() {
+        Ref<NotificationsPopup> self = this;
+        queueInMainThread([self] {
+            if (self->getParent()) self->fill();
+        });
+    }
+    void fill() {
+        for (auto* n : m_dyn) n->removeFromParent();
+        m_dyn.clear();
+        if (const int n = unread(); n > 0) {
+            auto* chip = kit::chip(std::to_string(n) + " new", kPink, 6.5f);
+            put(chip, {120.f + chip->getContentSize().width / 2.f, kH - 22.f});
+        }
+        static const char* names[] = {"All", "Friends", "Forum", "Recruit", "Staff"};
+        const ccColor3B colors[] = {kit::kViolet, kit::kTeal, kPink, kGold, kit::kViolet};
+        float x = 16.f;
+        for (int i = 0; i < 5; ++i) {
+            auto* b = chipButton(names[i], colors[i], m_filter == i, this, menu_selector(NotificationsPopup::onFilter), i);
+            const float w = b->getContentSize().width;
+            put(b, {x + w / 2.f, kH - 45.f}, true);
+            x += w + 4.f;
+        }
+        std::vector<std::size_t> shown;
+        for (std::size_t i = 0; i < m_items.size(); ++i) {
+            if (m_filter == 0 || noticeLook(m_items[i]).filter == m_filter) shown.push_back(i);
+        }
+        if (shown.empty()) {
+            const char* text = community::state() != community::State::LoggedIn ? "Log in to Geometry Dash to get notifications"
+                               : m_status == 0                                 ? "Loading..."
+                               : m_status != 200                               ? "Can't reach the community server"
+                                                                               : "Nothing here yet";
+            put(kit::text(text, 8.5f, kit::kMuted), {kW / 2.f, kH / 2.f - 14.f});
+            return;
+        }
+        auto* list = ScrollList::create({kW - 28.f, kH - 76.f}, &m_scrollAt);
+        put(list, {15.f, 14.f});
+        const float w = list->rowWidth();
+        std::string day;
+        for (const auto i : shown) {
+            auto const& n = m_items[i];
+            if (const auto d = dayOf(num(n, "created")); d != day) {
+                day = d;
+                list->row(12.f, 2.f).text(d, 6.5f, 3.f, 5.f, kit::kMuted, 1);
+            }
+            constexpr float h = 28.f;
+            const auto look = noticeLook(n);
+            const bool fresh = isNew(n);
+            auto r = list->row(h);
+            r.put(kit::card({w, h}, 7.f, kit::rgba(30, 34, 66, 1.f), fresh ? kit::rgba(look.color, .9f) : kit::rgba(kit::kViolet, .3f), .6f), w / 2.f, h / 2.f);
+            auto* face = noticeFace(n, 8.5f);
+            face->setAnchorPoint({.5f, .5f});
+            r.put(face, 16.f, h / 2.f);
+            if (fresh) {
+                auto* dot = CCDrawNode::create();
+                kit::fillCircle(dot, {0.f, 0.f}, 2.2f, kit::rgba(kPink));
+                r.put(dot, w - 8.f, h / 2.f);
+            }
+            r.text(timeOf(num(n, "created")), 6.f, w - 15.f, h / 2.f, kit::kMuted, 0, 0.f, {1.f, .5f});
+            float right = w - 40.f;
+            const int tag = static_cast<int>(i) * 10;
+            auto button = [&](const char* s, float bw, kit::Style st, int action) {
+                auto* b = kit::button(s, {bw, 14.f}, st, this, menu_selector(NotificationsPopup::onRow), 6.5f);
+                b->setTag(tag + action);
+                r.button(b, right - bw / 2.f, h / 2.f);
+                right -= bw + 4.f;
+            };
+            const auto kind = str(n, "kind");
+            if (flag(n, "pending") && (kind == "friend" || kind == "team")) {
+                button("Decline", 40.f, kit::Style::Secondary, 2);
+                button("Accept", 40.f, kit::Style::Primary, 1);
+            } else if (canOpenNotice(n)) {
+                button(kind == "friend" ? "Profile" : "Open", 38.f, kit::Style::Secondary, 0);
+            }
+            const auto [title, about] = noticeLines(n);
+            const float room = right - 32.f;
+            r.text(shorten(title, 70), 7.5f, 29.f, h / 2.f + 5.f, kit::kText, 1, room);
+            r.text(shorten(about, 90), 6.f, 29.f, h / 2.f - 5.5f, kit::kMuted, 0, room);
+        }
+        list->finish();
+    }
+    void onFilter(CCObject* sender) {
+        m_filter = static_cast<CCNode*>(sender)->getTag();
+        m_scrollAt = 0.f;
+        later();
+    }
+    void onRow(CCObject* sender) {
+        const int tag = static_cast<CCNode*>(sender)->getTag();
+        const auto i = static_cast<std::size_t>(tag / 10);
+        if (i >= m_items.size() || m_busy) return;
+        const auto n = m_items[i];
+        if (tag % 10 == 0) {
+            const auto kind = str(n, "kind");
+            const bool tab = kind == "team" || kind == "request" || kind == "application";
+            if (tab) this->onClose(nullptr);  // the tab is behind this window
+            queueInMainThread([n] { openNotice(n); });
+            return;
+        }
+        const bool accept = tag % 10 == 1, team = str(n, "kind") == "team";
+        const auto ref = std::to_string(num(n, "ref"));
+        const std::string path = !team ? "/v1/friends/" + ref : "/v1/teams/" + ref + (accept ? "/join" : "/members/" + std::to_string(community::accountId()));
+        m_busy = true;
+        Ref<NotificationsPopup> self = this;
+        community::send(accept ? "POST" : "DELETE", path, matjson::Value::object(), [self, accept, team](int status, matjson::Value const& res) {
+            self->m_busy = false;
+            if (status != 200) {
+                toast("Notifications", status == 0 ? "Can't reach the community server" : res["error"].asString().unwrapOr("Try again later"), ToastKind::Error);
+                return;
+            }
+            if (accept) toast(team ? "You're in the team" : "You're friends now", "", ToastKind::Success);
+            community::refreshInbox();
+            self->load();
+        });
+    }
+    void onRead(CCObject*) {
+        if (unread() == 0) return;
+        markRead();
+        for (auto& n : m_items) n["read"] = 1;
+        later();
+    }
+    void onSettings(CCObject*) { NoticeSettingsPopup::open(); }
+    void onDone(CCObject*) { this->onClose(nullptr); }
+};
+
 } // namespace
+
+// ---------------------------------------------------------------- notifications that come as cards
+namespace community {
+
+void showNotice(matjson::Value const& n) {
+    const auto look = noticeLook(n);
+    const auto [title, about] = noticeLines(n);
+    Toast t;
+    t.title = title;
+    t.text = about;
+    t.kind = str(n, "kind") == "warning" ? ToastKind::Warning
+             : look.filter == 2          ? ToastKind::Chat
+             : str(n, "kind") == "picture" ? (std::string(look.icon) == "check" ? ToastKind::Success : ToastKind::Error)
+                                         : ToastKind::Info;
+    t.face = [n] { return noticeFace(n, 8.5f); };
+    if (canOpenNotice(n)) {
+        t.actions.push_back({"Open", [n] { openNotice(n); }});
+        t.actions.push_back({"Later", nullptr});
+    }
+    toast(std::move(t));
+}
+
+void showMessageNotice(matjson::Value const& from, std::int64_t n) {
+    const auto name = str(from, "username");
+    const auto account = num(from, "account_id");
+    const matjson::Value avatar = from["avatar"];
+    Toast t;
+    t.title = name.empty() ? "A friend" : name;
+    const auto text = str(from, "text");
+    t.text = (n > 1 ? std::to_string(n) + " new messages" : std::string(text.empty() ? "New message" : "")) + (text.empty() ? "" : (n > 1 ? ": " : "") + text);
+    t.kind = ToastKind::Chat;
+    t.face = [name, avatar] { return playerAvatar(name, avatar, 8.5f); };
+    t.actions.push_back({"Reply", [account, name, avatar] {
+                             if (auto* p = DmPopup::create(account, name, avatar)) p->show();
+                         }});
+    t.actions.push_back({"Later", nullptr});
+    toast(std::move(t));
+}
+
+void showTeamNotice(matjson::Value const& team) {
+    const auto id = num(team, "id");
+    Toast t;
+    t.title = str(team, "name");
+    t.text = str(team, "last").empty() ? "New message" : str(team, "last");
+    t.kind = ToastKind::Chat;
+    t.actions.push_back({"Reply", [id] {
+                             if (auto* p = TeamPopup::create(id)) p->show();
+                         }});
+    t.actions.push_back({"Later", nullptr});
+    toast(std::move(t));
+}
+
+void showInviteNotice(matjson::Value const& inv, std::function<void()> join) {
+    const auto name = str(inv, "username"), level = str(inv, "level");
+    const matjson::Value avatar = inv["avatar"];
+    Toast t;
+    t.title = (name.empty() ? std::string("A friend") : name) + " invites you";
+    t.text = level.empty() ? "Build together in their room" : "Build together on " + level;
+    t.face = [name, avatar] { return playerAvatar(name, avatar, 8.5f); };
+    if (LevelEditorLayer::get()) t.text += " - join from the main menu, in Friends";  // not from inside another level
+    else t.actions = {{"Join", std::move(join)}, {"Later", nullptr}};
+    toast(std::move(t));
+}
+
+} // namespace community
+
+void NexMenu::onNotifications(CCObject*) { NotificationsPopup::open(); }
 
 // ---------------------------------------------------------------- header
 
@@ -4187,6 +4628,17 @@ void NexMenu::buildCommunityHeader() {
     }
     const auto st = community::state();
     if (st == community::State::Off) return;
+    // the bell, with how many are new
+    addButton(kit::button("", {24.f, 20.f}, kit::Style::Ghost, this, menu_selector(NexMenu::onNotifications), 8.f, "bell"), 174.f, H - 25.f);
+    if (const int n = community::inbox().notifications; n > 0) {
+        const std::string count = n > 99 ? "99+" : std::to_string(n);
+        const float w = 7.f + 3.4f * static_cast<float>(count.size());
+        auto* badge = kit::pill({w, 10.f}, kit::rgba(kPink), kit::rgba(kPink), 0.f);
+        add(badge, 185.f, H - 16.f);
+        badge->setZOrder(20);
+        auto* label = addText(count, 6.f, 185.f, H - 16.f, kit::kText, 1, {.5f, .5f});
+        label->setZOrder(21);
+    }
     constexpr float cx = W - 150.f, cy = H - 25.f, cw = 104.f;
     add(kit::card({cw, 26.f}, 13.f, kit::rgba(30, 34, 66, .9f), kit::rgba(kit::kViolet, .5f), .7f), cx, cy);
     addButton(hitArea({cw, 26.f}, this, menu_selector(NexMenu::onOpenProfileTab)), cx, cy);
@@ -4551,11 +5003,18 @@ void NexMenu::onCommunityHelp(CCObject* sender) {
 
 // The tour, once: the first time NexLevel's menu opens from the main menu after the community update.
 void NexMenu::maybeShowCommunityIntro() {
-    if (Mod::get()->getSavedValue<bool>("community-intro-seen", false)) return;
-    Mod::get()->setSavedValue<bool>("community-intro-seen", true);
-    queueInMainThread([] {
+    // The tour is about the main menu's tabs: from the editor only the animation plays.
+    auto tour = [fromEditor = m_fromEditor] {
+        if (fromEditor || Mod::get()->getSavedValue<bool>("community-tour-seen", false)) return;
+        Mod::get()->setSavedValue<bool>("community-tour-seen", true);
         if (auto* p = IntroPopup::create(0, true)) p->show();
-    });
+    };
+    if (Mod::get()->getSavedValue<bool>("menu-intro-seen", false)) {
+        queueInMainThread(tour);
+        return;
+    }
+    Mod::get()->setSavedValue<bool>("menu-intro-seen", true);
+    playMenuIntro(this, m_mainLayer, m_fitScale, tour);
 }
 
 // ---------------------------------------------------------------- Friends tab

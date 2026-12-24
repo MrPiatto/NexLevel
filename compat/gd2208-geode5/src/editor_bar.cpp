@@ -602,17 +602,9 @@ void updateEditorBar(EditorUI* ui, bool playtesting) {
     bar->refreshBar(playtesting);
 }
 
-bool editorBarKey(enumKeyCodes key) {
-    auto setting = Mod::get()->getSettingValue<std::string>("chat-key");
-    if (setting.empty()) return false;
-    const char letter = static_cast<char>(std::toupper(static_cast<unsigned char>(setting[0])));
-    if (letter < 'A' || letter > 'Z' || static_cast<int>(key) != static_cast<int>(letter)) return false;
-    if (auto* kb = CCKeyboardDispatcher::get(); kb && (kb->getControlKeyPressed() || kb->getAltKeyPressed() || kb->getShiftKeyPressed())) {
-        return false;  // Ctrl/Alt/Shift + letter stay GD's shortcuts
-    }
-    auto* sm = SessionManager::get();
-    if (!sm->inSession()) return false;  // the key does what it normally does outside a room
-    openMenu(NexMenu::Tab::Chat);
+bool editorOpenMenu(bool chat) {
+    if (popupOpen()) return false;
+    openMenu(chat ? NexMenu::Tab::Chat : NexMenu::Tab::Room);
     return true;
 }
 

@@ -8,7 +8,9 @@
 - **New in-editor menu**, and closing a room now takes everyone out of the level.
 - **Automatic login** with your GD account, checked with Argon. Nothing to sign up for.
 - **Real pictures of the levels**, taken in the editor.
-- **Notifications** for requests that match your skills, replies, applications and server notices.
+- **New notifications** with pictures and buttons, a **bell** with all of them, and nothing pops up while you play a level.
+- **Your own keys** for the NexLevel menu (F6), Look here (F7) and the room chat (T).
+- **Dates and pictures in private chats**, pictures in the forum (checked by the staff) and community rules.
 - **Support NexLevel** button (optional).
 - **Fixed duplicated objects:** leftover copies are cleaned up and never sent to the room.
 

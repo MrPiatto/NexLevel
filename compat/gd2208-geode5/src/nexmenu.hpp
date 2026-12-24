@@ -125,6 +125,7 @@ protected:
     void onShowWork(cocos2d::CCObject*);
     void onEditProfile(cocos2d::CCObject*);
     void onSupport(cocos2d::CCObject*);
+    void onNotifications(cocos2d::CCObject*);         // the bell
     void onAdminNotice(cocos2d::CCObject*);
     void onOpenProfileTab(cocos2d::CCObject*);
     void onCommunityHelp(cocos2d::CCObject* sender);
@@ -143,7 +144,7 @@ protected:
     int m_friendsView = 0;
     std::string m_peopleQuery;
     geode::TextInput* m_peopleInput = nullptr;
-    void maybeShowCommunityIntro();                    // the tour, the first time
+    void maybeShowCommunityIntro();                    // old menu -> new menu, then the tour, the first time
     int m_communityPage = 0;
     int m_recruitRole = 0;     // 0 all, 1 decorator, 2 layout, 3 playtester
     int m_forumCategory = 0;   // 0 all, 1 help, 2 feedback, 3 showoff, 4 offtopic

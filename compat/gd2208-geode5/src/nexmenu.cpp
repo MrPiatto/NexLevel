@@ -100,7 +100,6 @@ bool NexMenu::init() {
         SessionManager::get()->refreshPublicRooms();
         onCommunityRetry(nullptr);  // fresh Recruit / Forum / Showcase lists
         community::refreshMe();
-        maybeShowCommunityIntro();
     }
     buildTab();
     // Creators: a scrolling column on the right of the menu. Menu and column are moved left together
@@ -126,6 +125,7 @@ void NexMenu::show() {
         m_mainLayer->stopAllActions();
         m_mainLayer->setScale(m_fitScale);
     }
+    maybeShowCommunityIntro();
 }
 
 void NexMenu::keyBackClicked() { this->onClose(nullptr); }
@@ -144,6 +144,7 @@ std::string NexMenu::structure() const {
     for (auto& p : sm->peers()) s += "|" + std::to_string(p.id) + p.name + (p.viewOnly ? "v" : "");
     if (m_tab == Tab::History) s += "|h" + std::to_string(sm->historyCount());
     if (m_tab == Tab::Players) s += "|" + std::to_string(sm->presences().size()) + "|f" + std::to_string(sm->following().value_or(0));
+    s += "|n" + std::to_string(community::inbox().notifications);  // the bell
     if (!m_fromEditor) {
         s += "|pr" + std::to_string(sm->publicRooms().size()) + (sm->publicRoomsLoading() ? "l" : "");
         // Community: new data from the server, login state, page and filters.

@@ -60,10 +60,17 @@ struct Inbox {
     std::vector<matjson::Value> teams;    // teams with new messages: {id, name, unread, last, last_id}
     int friendRequests = 0;
     int teamInvites = 0;
+    int notifications = 0;                // not read yet (the bell)
 };
 Inbox const& inbox();
 int unreadMessages();
 void refreshInbox();
+void clearUnreadNotifications();  // the bell's number, right away
+// Cards for what comes from the server (nexmenu_community.cpp: they need the pictures and the chats).
+void showNotice(matjson::Value const& notification);
+void showMessageNotice(matjson::Value const& from, std::int64_t messages);
+void showTeamNotice(matjson::Value const& team);
+void showInviteNotice(matjson::Value const& invite, std::function<void()> join);
 void dismissInvite(std::int64_t id);
 // Joins a friend's room from the main menu (false + a message when not possible right now).
 bool joinFriendRoom(std::string const& code);

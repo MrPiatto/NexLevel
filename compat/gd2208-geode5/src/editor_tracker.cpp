@@ -1159,13 +1159,6 @@ class $modify(NLEditorUI, EditorUI) {
         nexlevel::mod::updateEditorBar(this, m_editorLayer && m_editorLayer->m_playbackMode != PlaybackMode::Not);
     }
 
-    // The chat key opens the room chat (only in a room, not while playtesting).
-    void keyDown(enumKeyCodes key, double timestamp) {
-        const bool playing = m_editorLayer && m_editorLayer->m_playbackMode != PlaybackMode::Not;
-        if (!playing && nexlevel::mod::editorBarKey(key)) return;
-        EditorUI::keyDown(key, timestamp);
-    }
-
     void onDeleteSelected(CCObject* sender) {
         if (g_tracker) forEachObject(this->getSelectedObjects(), [](GameObject* o) { g_tracker->maybeRemoved(o); });
         if (g_tracker && m_selectedObject) g_tracker->maybeRemoved(m_selectedObject);

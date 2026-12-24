@@ -726,7 +726,16 @@ class Community:
     def notifications(self, me: int, params):
         after = int(params.get("after", 0) or 0)
         rows = self.q("SELECT * FROM notifications WHERE account_id=? AND id>? ORDER BY id DESC LIMIT 50", me, after)
-        return {"notifications": [dict(r) for r in rows],
+        out = []
+        for r in rows:
+            n = dict(r)
+            if r["kind"] == "friend" and r["ref"]:
+                n["who"] = self.card(r["ref"])
+                n["pending"] = bool(self.one("SELECT 1 FROM friend_requests WHERE from_id=? AND to_id=?", r["ref"], me))
+            elif r["kind"] == "team" and r["ref"]:
+                n["pending"] = bool(self.one("SELECT 1 FROM team_members WHERE team_id=? AND account_id=? AND joined=0", r["ref"], me))
+            out.append(n)
+        return {"notifications": out,
                 "unread": self.one("SELECT COUNT(*) AS n FROM notifications WHERE account_id=? AND read=0", me)["n"]}
 
     def notifications_read(self, me: int):
@@ -1300,11 +1309,12 @@ class Community:
         rows = self.q("SELECT * FROM invites WHERE to_id=? AND dismissed=0 AND created>? ORDER BY id DESC LIMIT 10", me, now() - 15 * 60)
         invites = [dict(self.card(r["from_id"]), id=r["id"], code=r["code"], level=r["level"], created=r["created"]) for r in rows
                    if self.are_friends(me, r["from_id"]) or self.teammates(me, r["from_id"])]
-        unread = [dict(self.card(r["from_id"]), n=r["n"], last=r["last"]) for r in
+        unread = [dict(self.card(r["from_id"]), n=r["n"], last=r["last"], text=self.one("SELECT body FROM messages WHERE id=?", r["last"])["body"][:80] or "Picture") for r in
                   self.q("""SELECT from_id, COUNT(*) AS n, MAX(id) AS last FROM messages WHERE to_id=? AND read=0 AND hidden=0
                             GROUP BY from_id""", me)]
         requests = self.one("SELECT COUNT(*) AS n FROM friend_requests WHERE to_id=?", me)["n"]
         return {"invites": invites, "unread": unread, "friend_requests": requests,
+                "notifications": self.one("SELECT COUNT(*) AS n FROM notifications WHERE account_id=? AND read=0", me)["n"],
                 "teams": [t for t in self.teams(me)["teams"] if t["unread"]],
                 "team_invites": self.one("SELECT COUNT(*) AS n FROM team_members WHERE account_id=? AND joined=0", me)["n"]}
 

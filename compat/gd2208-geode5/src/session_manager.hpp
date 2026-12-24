@@ -182,7 +182,7 @@ public:
     std::string creditsText() const;
 
     // "Look here" markers and following another player's view.
-    void sendMarker();
+    void sendMarker(bool atMouse = false);  // atMouse: where the mouse is, not the middle of the screen
     struct MarkerShown {
         sync::PeerId peer = 0;
         float x = 0, y = 0;
@@ -294,6 +294,8 @@ private:
     bool m_askPending = false;
     void joinRequestsTick();
     float m_localX = 0, m_localY = 0;
+    std::optional<std::pair<float, float>> m_localCursor;
+    std::chrono::steady_clock::time_point m_lastMarker{};
     std::vector<MarkerShown> m_markers;
     std::optional<sync::PeerId> m_follow;
     std::vector<PublicRoomEntry> m_publicRooms;
