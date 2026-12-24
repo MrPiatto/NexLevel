@@ -151,8 +151,7 @@ std::string NexMenu::structure() const {
     if (!m_fromEditor) {
         s += "|pr" + std::to_string(sm->publicRooms().size()) + (sm->publicRoomsLoading() ? "l" : "");
         // Community: new data from the server, login state, page and filters.
-        s += "|cv" + std::to_string(community::dataVersion()) + "|cs" + std::to_string(static_cast<int>(community::state())) + "|p" +
-             std::to_string(m_communityPage) + "|f" + std::to_string(m_recruitRole) + std::to_string(m_forumCategory) +
+        s += "|cv" + std::to_string(community::dataVersion()) + "|cs" + std::to_string(static_cast<int>(community::state())) + "|f" + std::to_string(m_recruitRole) + std::to_string(m_forumCategory) + std::to_string(m_forumSort) +
              std::to_string(m_showcaseSort) + m_forumQuery + "|q" + m_peopleQuery;
     }
     return s;
@@ -773,7 +772,6 @@ void NexMenu::updateLive() {
 // ---------------------------------------------------------------- actions
 void NexMenu::onTab(CCObject* sender) {
     m_tab = static_cast<Tab>(static_cast<CCNode*>(sender)->getTag());
-    m_communityPage = 0;
     buildTab();
 }
 

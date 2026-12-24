@@ -254,6 +254,15 @@ class CommunityTest(unittest.TestCase):
         self.a.call("POST", "/v1/recruit", {"level_name": "Other", "roles": ["decorator"], "description": "x"})
         self.assertEqual(self.b.call("GET", "/v1/notifications")[1]["unread"], 1)
 
+    def test_forum_order_and_liked(self):
+        first = self.a.call("POST", "/v1/forum", {"category": "help", "title": "one", "body": "x"})[1]["id"]
+        self.a.call("POST", "/v1/forum", {"category": "help", "title": "two", "body": "x"})
+        self.b.call("POST", f"/v1/forum/{first}/like")
+        titles = lambda who, q: [(p["title"], p["liked"]) for p in who.call("GET", "/v1/forum" + q)[1]["posts"]]
+        self.assertEqual(titles(self.b, ""), [("two", False), ("one", True)])
+        self.assertEqual(titles(self.b, "?category=help&sort=top"), [("one", True), ("two", False)])
+        self.assertEqual(titles(self.a, "?sort=top"), [("one", False), ("two", False)])
+
     def test_verifier(self):
         self.assertEqual(self.b.call("PUT", "/v1/me", {"skills": {"verifying": 4}})[0], 200)
         self.assertEqual(self.a.call("POST", "/v1/recruit", {"level_name": "Hard one", "roles": ["verifier"], "description": "d"})[0], 200)

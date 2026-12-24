@@ -59,6 +59,8 @@ cocos2d::CCNode* barBackground(cocos2d::CCSize size);
 cocos2d::CCSprite* picture(const char* file, float width);
 // White icon from resources/icon_<name>.png, tinted, `size` points wide (nullptr if missing).
 cocos2d::CCSprite* icon(const std::string& name, float size, cocos2d::ccColor3B color);
+// The look of a card under the mouse (nullptr if the texture is missing).
+cocos2d::CCNode* highlight(cocos2d::CCSize size, float radius);
 // Background of a notification card (textured, violet outline and glow).
 cocos2d::CCNode* toastBackground(cocos2d::CCSize size);
 // Smooth pill (fully rounded ends), always drawn in exactly these colours (no texture skin).

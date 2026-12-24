@@ -5,6 +5,7 @@
 - **Teams:** a group chat for the people you build with, and one button to bring them all to your room.
 - **New notifications** with pictures and buttons, a **bell** with all of them, and nothing pops up while you play a level.
 - **Your own keys** for the NexLevel menu (F6), Look here (F7) and the room chat (T).
+- **Forum:** a new page, with replies shown in full and "Most liked".
 - **Recruit:** a new page, and a new role: **Verifier**.
 - **Profile pages** with stats, a Play button in Showcase, dates and pictures in private chats, pictures in the forum (checked by the staff) and community rules.
 - **When a room ends for you, you leave its level**, whatever the reason.

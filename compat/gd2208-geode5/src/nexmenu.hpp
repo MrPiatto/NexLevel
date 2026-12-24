@@ -114,14 +114,15 @@ protected:
     void buildShowcase();
     void buildProfile();
     bool communityGate(const char* what);  // false (and a hint) when not logged in
-    void addPager(std::size_t total, std::size_t perPage);
     void onCommunityFilter(cocos2d::CCObject* sender);
-    void onCommunityPage(cocos2d::CCObject* sender);
     void onCommunityRetry(cocos2d::CCObject*);
     void onRecruitApply(cocos2d::CCObject* sender);
     void onRecruitManage(cocos2d::CCObject* sender);
     void onNewRequest(cocos2d::CCObject*);
     void onForumOpen(cocos2d::CCObject* sender);
+    void onForumLike(cocos2d::CCObject* sender);
+    void onForumSort(cocos2d::CCObject* sender);
+    int m_forumSort = 0;       // 0 newest, 1 most liked
     void onForumSearch(cocos2d::CCObject*);
     void onNewPost(cocos2d::CCObject*);
     void onShowcaseLike(cocos2d::CCObject* sender);
@@ -149,7 +150,6 @@ protected:
     std::string m_peopleQuery;
     geode::TextInput* m_peopleInput = nullptr;
     void maybeShowCommunityIntro();                    // old menu -> new menu, then the tour, the first time
-    int m_communityPage = 0;
     int m_recruitRole = 0;     // 0 all, 1 decorator, 2 layout, 3 playtester
     int m_forumCategory = 0;   // 0 all, 1 help, 2 feedback, 3 showoff, 4 offtopic
     int m_showcaseSort = 0;    // 0 new, 1 top this week, 2 made with NexLevel

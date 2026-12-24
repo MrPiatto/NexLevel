@@ -621,7 +621,7 @@ class Community:
                 "likes": self.one("SELECT COUNT(*) AS n FROM post_likes WHERE post_id=?", r["id"])["n"],
                 "image": self.image_view(r["image_id"], viewer)}
 
-    def forum_list(self, params):
+    def forum_list(self, params, headers=None):
         cat = params.get("category")
         search = (params.get("q") or "").strip()[:60]
         sql, args = "SELECT * FROM posts WHERE parent IS NULL AND hidden=0", []
@@ -631,8 +631,15 @@ class Community:
         if search:
             sql += " AND (title LIKE ? OR body LIKE ?)"
             args += [f"%{search}%"] * 2
-        sql += " ORDER BY pinned DESC, id DESC LIMIT 50"
-        return {"posts": [self.post_view(r) for r in self.q(sql, *args)]}
+        likes = "(SELECT COUNT(*) FROM post_likes WHERE post_id=posts.id) DESC, " if params.get("sort") == "top" else ""
+        sql += f" ORDER BY pinned DESC, {likes}id DESC LIMIT 50"
+        liked, viewer = set(), 0
+        try:  # which ones the viewer liked (when logged in)
+            viewer = self.who(headers or {})
+            liked = {r["post_id"] for r in self.q("SELECT post_id FROM post_likes WHERE account_id=?", viewer)}
+        except ApiError:
+            pass
+        return {"posts": [dict(self.post_view(r, viewer), liked=r["id"] in liked) for r in self.q(sql, *args)]}
 
     def forum_thread(self, pid: int, headers=None):
         root = self.one("SELECT * FROM posts WHERE id=? AND parent IS NULL AND hidden=0", pid)
@@ -1546,7 +1553,7 @@ class Community:
             ("POST", r"/v1/showcase", lambda m, b, p, h: self.showcase_create(need(h), b)),
             ("POST", r"/v1/showcase/(\d+)/like", lambda m, b, p, h: self.showcase_like(need(h), int(m[1]), True)),
             ("DELETE", r"/v1/showcase/(\d+)/like", lambda m, b, p, h: self.showcase_like(need(h), int(m[1]), False)),
-            ("GET", r"/v1/forum", lambda m, b, p, h: self.forum_list(p)),
+            ("GET", r"/v1/forum", lambda m, b, p, h: self.forum_list(p, h)),
             ("POST", r"/v1/forum", lambda m, b, p, h: self.forum_post(need(h), b)),
             ("GET", r"/v1/forum/(\d+)", lambda m, b, p, h: self.forum_thread(int(m[1]), h)),
             ("POST", r"/v1/forum/(\d+)/like", lambda m, b, p, h: self.forum_like(need(h), int(m[1]), True)),

@@ -185,6 +185,7 @@ constexpr Skin kPanelSkin{"panel.png", 16.f, 10.f, 60.f, 60.f};
 constexpr Skin kGoldPanelSkin{"panel_gold.png", 16.f, 10.f, 60.f, 60.f};
 constexpr Skin kGoldCardSkin{"card_gold.png", 10.f, 0.f, 28.f, 28.f};
 constexpr Skin kCardSkin{"card.png", 10.f, 0.f, 28.f, 28.f};
+constexpr Skin kHoverSkin{"card_hover.png", 10.f, 0.f, 28.f, 28.f};
 constexpr Skin kFieldSkin{"field.png", 8.f, 0.f, 24.f, 24.f};
 constexpr Skin kToastSkin{"toast.png", 8.f, 6.f, 36.f, 36.f};
 constexpr Skin kPillSkin{nullptr, 16.f, 4.f, 72.f, 40.f};
@@ -250,6 +251,8 @@ CCSprite* picture(const char* file, float width) {
     if (s && s->getContentSize().width > 0.f) s->setScale(width / s->getContentSize().width);
     return s;
 }
+
+CCNode* highlight(CCSize size, float radius) { return skinned(kHoverSkin, kHoverSkin.file, size, radius); }
 
 CCNode* toastBackground(CCSize size) {
     auto* node = sized(size);

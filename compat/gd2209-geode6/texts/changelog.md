@@ -15,6 +15,8 @@
 - **Don't disturb while playing:** nothing pops up while you play a level or test yours. You see what you missed when you're done (can be turned off).
 - **Your own keys:** open NexLevel (**F6**), Look here where your mouse is (**F7**) and the room chat (**T**). Change them in NexLevel > Settings > Hotkeys. If you had changed the chat key, set it again.
 - **Recruit:** a new page with bigger pictures, who posted it and when, roles with icons, a scrolling list and "Applied" on the ones you already answered. New role: **Verifier** (also as a skill in your profile).
+- **Forum:** a new page. Replies are shown in full, posts show their picture and first line, like a post from the list, and sort by newest or most liked.
+- Cards you can open light up under the mouse (Forum, Showcase).
 - **Players tab:** everyone's profile picture, and their NexLevel profile with a tap.
 - **Showcase:** a Play button opens the level's page, and likes are real buttons.
 - **Profile pages:** tap a name or a picture to see someone's stats, skills and work.
