@@ -28,7 +28,7 @@ bool anyPopup(CCNode* scene) {
 // The scene if keys may do something now: not between two scenes, not while a level is played.
 CCScene* usableScene() {
     auto* scene = CCDirector::sharedDirector()->getRunningScene();
-    if (!scene || typeinfo_cast<CCTransitionScene*>(scene) || PlayLayer::get()) return nullptr;
+    if (!scene || typeinfo_cast<CCTransitionScene*>(scene) || PlayLayer::get() || pickingKey()) return nullptr;
     if (auto* editor = LevelEditorLayer::get(); editor && editor->m_playbackMode != PlaybackMode::Not) return nullptr;
     return scene;
 }

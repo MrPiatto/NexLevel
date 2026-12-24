@@ -24,14 +24,6 @@ namespace nexlevel::mod {
 
 inline constexpr std::uint16_t kDefaultPort = 47777;
 
-// The v1.0.8 collaboration features (mouse pointers, "editing" outlines, locks, co-hosts, spectators,
-// room name, timelapse) are only in the GD 2.2091 build; the GD 2.2081 build stays as it was.
-#if NEXLEVEL_TARGET == 3
-inline constexpr bool kCollabFeatures = true;
-#else
-inline constexpr bool kCollabFeatures = false;
-#endif
-
 enum class Role { None, Host, Client };
 
 // Implemented by the editor adapter of the active editor.
@@ -86,7 +78,6 @@ public:
 
     // Ping and connection details (Collab menu, Info screen, editor ping label).
     std::optional<int> pingOf(sync::PeerId peer) const;  // ms to the host; nullopt = not measured yet
-    std::uint32_t accountOf(sync::PeerId peer) const;     // GD account id, 0 = none
     struct ConnectionInfo {
         std::string role;          // "Host" / "Player"
         std::string via;           // "Relay" / "Direct" / "Local network" / "Router (UPnP)"
@@ -144,7 +135,6 @@ public:
     enum class Visibility { Hidden = 0, Private = 1, Public = 2 };
     void setVisibility(Visibility v);
     Visibility visibility() const { return m_visibility; }
-    bool isPublic() const { return m_visibility == Visibility::Public; }
     void setSettingsLocked(bool on);
     bool settingsLocked() const;
     void setMaxPlayers(int n);
@@ -207,7 +197,6 @@ public:
     std::string codeFor(const PublicRoomEntry& room) const;
     // Private room: ask its host through the relay; joins by itself when accepted (notices otherwise).
     void askToJoin(const PublicRoomEntry& room, bool fromEditor);
-    bool askPending() const { return m_askPending; }
 
     // Permissions (host: turn editing off for a player; everyone: see who is view-only).
     void setViewOnly(sync::PeerId peer, bool on);
@@ -229,6 +218,8 @@ public:
     // Object locks: locked objects can only be changed by whoever locked them (and the host).
     void lockObjects(const std::vector<sync::NetId>& ids, bool lock);
     std::optional<sync::PeerId> lockOwner(sync::NetId id) const;
+    // The locked object this player tried to change a moment ago (the overlay says who locked it).
+    std::optional<sync::NetId> lockTried() const;
     bool lockedForMe(sync::NetId id) const;  // locked by someone else (always false for the host)
     std::vector<std::pair<sync::NetId, sync::PeerId>> locksList() const;
     // Roles: co-hosts can turn editing off, kick and ban players; spectators only watch.
@@ -264,6 +255,8 @@ private:
     std::optional<std::vector<sync::NetId>> m_pendingSelection;
     std::vector<sync::NetId> m_sentSelection;
     std::chrono::steady_clock::time_point m_lastSelectionSent{};
+    std::optional<sync::NetId> m_lockTried;
+    std::chrono::steady_clock::time_point m_lockTriedAt{};
     std::vector<sync::NetId> m_revert;  // local edits to objects locked by others, undone next tick
     std::chrono::steady_clock::time_point m_lastLockNotice{};
     void autosaveTick();

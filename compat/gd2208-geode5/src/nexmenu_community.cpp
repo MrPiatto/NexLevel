@@ -4619,6 +4619,7 @@ void showInviteNotice(matjson::Value const& inv, std::function<void()> join) {
 } // namespace community
 
 void NexMenu::onNotifications(CCObject*) { NotificationsPopup::open(); }
+void NexMenu::onNoticeSettings(CCObject*) { NoticeSettingsPopup::open(); }
 
 // ---------------------------------------------------------------- header
 

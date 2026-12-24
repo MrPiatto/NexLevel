@@ -10,6 +10,7 @@
 - **Real pictures of the levels**, taken in the editor.
 - **New notifications** with pictures and buttons, a **bell** with all of them, and nothing pops up while you play a level.
 - **Your own keys** for the NexLevel menu (F6), Look here (F7) and the room chat (T).
+- **New look in the editor** for selections, locks, views, mouse pointers and Look here.
 - **Dates and pictures in private chats**, pictures in the forum (checked by the staff) and community rules.
 - **Support NexLevel** button (optional).
 - **Fixed duplicated objects:** leftover copies are cleaned up and never sent to the room.

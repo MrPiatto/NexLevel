@@ -20,7 +20,9 @@
 - **New notifications:** one colour for each kind, the player's picture, Join / Reply / Open buttons right there and a bar with the time left. They stay while your mouse is on them.
 - **The bell**, in the NexLevel menu: all your notifications by day, with filters, Accept and Decline, and what you want to be told about.
 - **Don't disturb while playing:** nothing pops up while you play a level or test yours. You see what you missed when you're done (can be turned off).
-- **Your own keys:** open NexLevel (**F6**), Look here where your mouse is (**F7**) and the room chat (**T**). Change them in the mod's settings. If you had changed the chat key, set it again.
+- **Your own keys:** open NexLevel (**F6**), Look here where your mouse is (**F7**) and the room chat (**T**). Change them in NexLevel > Settings > Hotkeys. If you had changed the chat key, set it again.
+- **New look in the editor:** what others select has a soft fill and one frame with their name, locked objects have stripes and one padlock for the whole group (and it says who locked them when you try to change them), other players' views are just corners with a light dotted line, and mouse pointers are bigger with the name on a label.
+- **New Look here:** a pin with a beam of light, and a bubble at the edge of the screen that points to it when it's far away.
 - **Dates and pictures in private chats**, and pictures in the forum. The staff checks every picture before others see it.
 - **Community rules**, to read once before posting.
 - **Support NexLevel:** a "Buy us a coffee" button that explains what it pays for. Totally optional.

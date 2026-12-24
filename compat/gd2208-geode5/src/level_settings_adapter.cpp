@@ -1,4 +1,4 @@
-// GD 2.2081 / Geode v5. Fields and functions from geode-sdk/bindings 2.2081/GeometryDash.bro:
+// GD 2.2091 / Geode v6. Fields and functions from geode-sdk/bindings 2.2091/GeometryDash.bro:
 // LevelSettingsObject (getSaveString, the "// property kXX" fields, m_effectManager, m_level),
 // GJEffectManager::getColorAction / setColorAction, ColorAction::create / setupFromString,
 // GJGameLevel m_audioTrack / m_songID / m_songIDs / m_sfxIDs,

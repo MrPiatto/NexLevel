@@ -336,12 +336,6 @@ void clearUnreadNotifications() {
     g_inbox.notifications = 0;
     ++g_version;
 }
-int unreadMessages() {
-    int n = 0;
-    for (auto const& u : g_inbox.unread) n += static_cast<int>(u["n"].asInt().unwrapOr(0));
-    for (auto const& t : g_inbox.teams) n += static_cast<int>(t["unread"].asInt().unwrapOr(0));
-    return n;
-}
 void setOpenChat(std::int64_t account) { g_openChat = account; }
 void dismissInvite(std::int64_t id) {
     std::erase_if(g_inbox.invites, [id](matjson::Value const& v) { return v["id"].asInt().unwrapOr(0) == id; });

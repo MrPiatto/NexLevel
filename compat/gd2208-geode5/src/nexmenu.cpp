@@ -343,15 +343,13 @@ void NexMenu::buildRoom() {
         addButton(kit::button("Paste", {60.f, 22.f}, kit::Style::Secondary, this, menu_selector(NexMenu::onPaste), 8.f), 286.f, 100.f);
         addButton(kit::button("Join", {100.f, 22.f}, kit::Style::Primary, this, menu_selector(NexMenu::onJoin), 9.f), 380.f, 100.f);
         // Join only to watch: no player slot, never edits.
-        if (kCollabFeatures) {
-            addText("Join as spectator", 8.f, 252.f, 76.f, kit::kText, 1);
-            addText("Watch only, doesn't take a slot", 6.f, 252.f, 66.f, kit::kMuted);
-            auto* spec = CCMenuItemSpriteExtra::create(kit::Toggle::create(SessionManager::joinAsSpectator()), this,
-                                                       menu_selector(NexMenu::onToggleSpectator));
-            addButton(spec, 416.f, 72.f);
-        }
-        if (m_fromEditor) addText("Joining replaces the level open in your editor", 6.8f, 238.f + 103.f, kCollabFeatures ? 48.f : 66.f, kit::kDanger, 0, {.5f, .5f});
-        else addText("Opens the room in a new level - your levels are safe", 6.8f, 238.f + 103.f, kCollabFeatures ? 48.f : 66.f, kit::kGood, 0, {.5f, .5f});
+        addText("Join as spectator", 8.f, 252.f, 76.f, kit::kText, 1);
+        addText("Watch only, doesn't take a slot", 6.f, 252.f, 66.f, kit::kMuted);
+        auto* spec = CCMenuItemSpriteExtra::create(kit::Toggle::create(SessionManager::joinAsSpectator()), this,
+                                                   menu_selector(NexMenu::onToggleSpectator));
+        addButton(spec, 416.f, 72.f);
+        if (m_fromEditor) addText("Joining replaces the level open in your editor", 6.8f, 238.f + 103.f, 48.f, kit::kDanger, 0, {.5f, .5f});
+        else addText("Opens the room in a new level - your levels are safe", 6.8f, 238.f + 103.f, 48.f, kit::kGood, 0, {.5f, .5f});
         if (m_fromEditor) {
             addText("Everyone needs the same Geometry Dash version", 7.f, W / 2.f, 12.f, kit::kMuted, 0, {.5f, .5f});
         } else {
@@ -391,9 +389,9 @@ void NexMenu::buildRoom() {
     }
 
     // Bottom card: room name + who can join (host), and the buttons.
-    const float cardH = host && kCollabFeatures ? 68.f : 40.f;
+    const float cardH = host ? 68.f : 40.f;
     add(kit::card({428.f, cardH}, 12.f, glass, edge, .8f), W / 2.f, 10.f + cardH / 2.f);
-    if (host && kCollabFeatures) {
+    if (host) {
         addText("ROOM NAME", 6.f, 30.f, 68.f, kit::kMuted, 1);
         add(kit::card({178.f, 18.f}, 7.f, kit::rgba(12, 14, 30, 1.f), kit::rgba(kit::kTeal, .5f), .6f), 30.f + 89.f, 53.f);
         m_roomNameInput = TextInput::create(168.f, "Level name", "chatFont.fnt");
@@ -553,29 +551,179 @@ void NexMenu::buildNetwork() {
 }
 
 // ---------------------------------------------------------------- Settings
+// ---------------------------------------------------------------- settings
+namespace {
+
+struct SettingRow {
+    const char* key;
+    const char* title;
+    const char* desc;
+};
+// Switches of the Settings tab; onToggleSetting finds them by index.
+constexpr SettingRow kSwitches[] = {
+    {"show-ping", "Ping in the editor", "Your ping, shown at the top while you are in a room"},
+    {"show-frames", "Players' view", "Coloured corners with each player's name where they work"},
+    {"show-trails", "Watch playtests", "See others play in your editor and the trail they leave, in their colour"},
+    {"quiet-playing", "Don't disturb while playing", "Notifications wait until you leave the level, then you see them"},
+    {"toast-sound", "Notification sound", "A soft sound with each notification"},
+};
+constexpr SettingRow kKeys[] = {
+    {"key-menu", "Open NexLevel", "In the main menu and in the editor. Press it again to close"},
+    {"key-look", "Look here", "Shows everyone in the room the spot where your mouse is"},
+    {"key-chat", "Room chat", "In the editor, while you are in a room"},
+};
+
+std::vector<Keybind> keysOf(const char* setting) {
+    auto s = cast::typeinfo_pointer_cast<KeybindSettingV3>(Mod::get()->getSetting(setting));
+    return s ? s->getValue() : std::vector<Keybind>{};
+}
+void setKeys(const char* setting, std::vector<Keybind> keys) {
+    if (auto s = cast::typeinfo_pointer_cast<KeybindSettingV3>(Mod::get()->getSetting(setting))) s->setValue(std::move(keys));
+}
+
+bool g_pickingKey = false;
+
+// "Press a key": the next key (with Ctrl, Shift or Alt) becomes the hotkey. Esc: no change.
+class PickKeyPopup : public geode::Popup {
+public:
+    static void open(int index, std::function<void()> done) {
+        auto* ret = new PickKeyPopup();
+        ret->m_index = index;
+        ret->m_done = std::move(done);
+        if (ret->init()) {
+            ret->autorelease();
+            ret->show();
+        } else {
+            delete ret;
+        }
+    }
+
+private:
+    int m_index = 0;
+    std::function<void()> m_done;
+    bool init() override {
+        constexpr float w = 260.f, h = 116.f;
+        if (!Popup::init(w, h, "square02b_001.png", {0, 0, 80, 80})) return false;
+        m_bgSprite->setVisible(false);
+        if (m_closeBtn) m_closeBtn->setVisible(false);
+        auto* panel = kit::card({w, h}, 14.f, kit::rgba(16, 18, 38, .98f), kit::rgba(kit::kViolet, 1.f), 1.f);
+        m_mainLayer->addChildAtPosition(panel, Anchor::Center);
+        panel->setZOrder(-10);
+        m_mainLayer->addChildAtPosition(kit::text(kKeys[m_index].title, 8.f, kit::kTeal, 1), Anchor::Top, {0.f, -20.f});
+        m_mainLayer->addChildAtPosition(kit::text("Press a key", 14.f, kit::kText, 1), Anchor::Top, {0.f, -42.f});
+        m_mainLayer->addChildAtPosition(kit::text("You can hold Ctrl, Shift or Alt. Esc: no change", 6.8f, kit::kMuted), Anchor::Top, {0.f, -60.f});
+        m_buttonMenu->addChildAtPosition(kit::button("No key", {74.f, 18.f}, kit::Style::Secondary, this, menu_selector(PickKeyPopup::onNone), 7.5f), Anchor::Bottom, {-42.f, 24.f});
+        m_buttonMenu->addChildAtPosition(kit::button("Default", {74.f, 18.f}, kit::Style::Secondary, this, menu_selector(PickKeyPopup::onDefault), 7.5f), Anchor::Bottom, {42.f, 24.f});
+        return true;
+    }
+    void onEnter() override {
+        Popup::onEnter();
+        g_pickingKey = true;
+    }
+    void onExit() override {
+        g_pickingKey = false;
+        Popup::onExit();
+    }
+    void finish(std::vector<Keybind> keys) {
+        setKeys(kKeys[m_index].key, std::move(keys));
+        auto done = std::exchange(m_done, nullptr);
+        this->onClose(nullptr);
+        if (done) queueInMainThread(done);
+    }
+    void keyDown(enumKeyCodes key, double timestamp) override {
+        if (key == enumKeyCodes::KEY_Escape) {
+            this->onClose(nullptr);
+            return;
+        }
+        switch (key) {  // held together with another key
+            case enumKeyCodes::KEY_Shift: case enumKeyCodes::KEY_LeftShift: case enumKeyCodes::KEY_RightShift:
+            case enumKeyCodes::KEY_Control: case enumKeyCodes::KEY_LeftControl: case enumKeyCodes::KEY_RightControl:
+            case enumKeyCodes::KEY_Alt: case enumKeyCodes::KEY_None: return;
+            default: break;
+        }
+        std::uint8_t mods = KeyboardModifier::None;
+        if (auto* kb = CCKeyboardDispatcher::get()) {
+            if (kb->getControlKeyPressed()) mods |= KeyboardModifier::Control;
+            if (kb->getShiftKeyPressed()) mods |= KeyboardModifier::Shift;
+            if (kb->getAltKeyPressed()) mods |= KeyboardModifier::Alt;
+        }
+        finish({Keybind(key, KeyboardModifier(mods))});
+    }
+    void onNone(CCObject*) { finish({}); }
+    void onDefault(CCObject*) {
+        auto s = cast::typeinfo_pointer_cast<KeybindSettingV3>(Mod::get()->getSetting(kKeys[m_index].key));
+        finish(s ? s->getDefaultValue() : std::vector<Keybind>{});
+    }
+};
+
+// A key as it looks on a keyboard.
+CCNode* keyCap(const std::string& s) {
+    auto* label = kit::text(s, 7.5f, kit::kText, 1);
+    const CCSize size{std::max(18.f, label->getContentSize().width + 11.f), 17.f};
+    auto* node = kit::card(size, 5.f, kit::rgba(12, 14, 30, 1.f), kit::rgba(kit::kTeal, .4f), .7f);
+    label->setPosition({size.width / 2.f, size.height / 2.f});
+    node->addChild(label, 3);
+    return node;
+}
+
+} // namespace
+
+bool pickingKey() { return g_pickingKey; }
+
 void NexMenu::buildSettings() {
     const auto glass = kit::rgba(30, 34, 66, .85f);
     const auto edge = kit::rgba(kit::kViolet, .25f);
-    struct Row {
-        const char* key;
-        const char* title;
-        const char* desc;
-    } rows[] = {
-        {"show-ping", "Ping in the editor", "Your ping, shown at the top while you are in a room"},
-        {"show-frames", "Players' view", "A coloured frame with each player's name where they work"},
-        {"show-trails", "Watch playtests", "See others play in your editor and the trail they leave, in their colour"},
-    };
-    float y = kContentTop - 18.f;
-    for (int i = 0; i < 3; ++i, y -= 37.f) {
-        add(kit::card({428.f, 32.f}, 10.f, glass, edge, .6f), W / 2.f, y);
-        addText(rows[i].title, 9.f, 32.f, y + 6.f, kit::kText, 1);
-        addText(rows[i].desc, 6.8f, 32.f, y - 6.f, kit::kMuted);
-        auto* toggle = kit::Toggle::create(Mod::get()->getSettingValue<bool>(rows[i].key));
-        auto* item = CCMenuItemSpriteExtra::create(toggle, this, menu_selector(NexMenu::onToggleSetting));
-        item->m_scaleMultiplier = 1.05f;
-        item->setTag(i);
-        addButton(item, W - 44.f, y);
+    const char* pages[] = {"General", "Hotkeys", "Notifications"};
+    float x = 16.f;
+    for (int i = 0; i < 3; ++i) {
+        auto* b = kit::button(pages[i], {i == 2 ? 78.f : 60.f, 17.f}, m_settingsPage == i ? kit::Style::Primary : kit::Style::Secondary, this,
+                              menu_selector(NexMenu::onSettingsPage), 7.5f);
+        const float w = b->getContentSize().width;
+        b->setTag(i);
+        addButton(b, x + w / 2.f, kContentTop - 6.f);
+        x += w + 5.f;
     }
+    float y = kContentTop - 35.f;
+    auto row = [&](const char* title, const char* desc) {
+        add(kit::card({428.f, 31.f}, 10.f, glass, edge, .6f), W / 2.f, y);
+        addText(title, 8.8f, 32.f, y + 6.f, kit::kText, 1);
+        addText(desc, 6.6f, 32.f, y - 6.f, kit::kMuted);
+    };
+    auto switches = [&](int from, int to) {
+        for (int i = from; i < to; ++i, y -= 34.f) {
+            row(kSwitches[i].title, kSwitches[i].desc);
+            auto* item = CCMenuItemSpriteExtra::create(kit::Toggle::create(Mod::get()->getSettingValue<bool>(kSwitches[i].key)), this,
+                                                       menu_selector(NexMenu::onToggleSetting));
+            item->m_scaleMultiplier = 1.05f;
+            item->setTag(i);
+            addButton(item, W - 44.f, y);
+        }
+    };
+    auto version = [&] {
+        addText("NexLevel " + Mod::get()->getVersion().toVString() + "  -  protocol v" + std::to_string(kProtocolVersion), 6.5f, W / 2.f, 11.f, kit::kMuted, 0, {.5f, .5f});
+    };
+
+    if (m_settingsPage == 1) {
+        for (int i = 0; i < 3; ++i, y -= 34.f) {
+            row(kKeys[i].title, kKeys[i].desc);
+            auto* change = kit::button("Change", {52.f, 16.f}, kit::Style::Secondary, this, menu_selector(NexMenu::onChangeKey), 7.f);
+            change->setTag(i);
+            addButton(change, W - 54.f, y);
+            const auto keys = keysOf(kKeys[i].key);
+            auto* cap = keyCap(keys.empty() ? std::string("None") : keys.front().toString());
+            add(cap, W - 86.f - cap->getContentSize().width / 2.f, y);
+        }
+        version();
+        return;
+    }
+    if (m_settingsPage == 2) {
+        switches(3, 5);
+        row("What to show", "Replies and likes, applications, requests that fit your skills");
+        addButton(kit::button("Choose", {52.f, 16.f}, kit::Style::Secondary, this, menu_selector(NexMenu::onNoticeSettings), 7.f), W - 54.f, y);
+        version();
+        return;
+    }
+    switches(0, 3);
     if (SessionManager::get()->role() == Role::Host) {
         // Room settings (host): public listing, level settings lock, max players.
         auto* sm = SessionManager::get();
@@ -600,8 +748,7 @@ void NexMenu::buildSettings() {
         auto* plus = kit::button("+", {16.f, 16.f}, kit::Style::Secondary, this, menu_selector(NexMenu::onMaxPlayers), 9.f);
         plus->setTag(1);
         addButton(plus, 426.f, y - 8.f);
-        addText("NexLevel " + Mod::get()->getVersion().toVString() + "  -  protocol v" + std::to_string(kProtocolVersion), 6.5f, W / 2.f, 12.f,
-                kit::kMuted, 0, {.5f, .5f});
+        version();
         return;
     }
     // Private relay
@@ -617,8 +764,7 @@ void NexMenu::buildSettings() {
     m_relayInput->setString(Mod::get()->getSettingValue<std::string>("relay-server"));
     add(m_relayInput, 32.f + 125.f, y - 22.f);
     addButton(kit::button("Save", {60.f, 18.f}, kit::Style::Primary, this, menu_selector(NexMenu::onSaveRelay), 8.f), 330.f, y - 22.f);
-    addText("NexLevel " + Mod::get()->getVersion().toVString() + "  -  protocol v" + std::to_string(kProtocolVersion), 6.5f, W / 2.f, 12.f,
-            kit::kMuted, 0, {.5f, .5f});
+    version();
 }
 
 // ---------------------------------------------------------------- live values
@@ -865,7 +1011,7 @@ void NexMenu::buildHistory() {
     auto* sm = SessionManager::get();
     if (!sm->inSession()) {
         buildEmptyRoomState("history", "History", "Who placed, deleted and edited what, and the host's restore points.");
-        if (kCollabFeatures && !sm->timeline().empty()) {  // the last session can still be replayed
+        if (!sm->timeline().empty()) {  // the last session can still be replayed
             addButton(kit::button("Last session's timelapse", {150.f, 22.f}, kit::Style::Secondary, this, menu_selector(NexMenu::onTimelapse), 8.f),
                       W / 2.f, 40.f);
         }
@@ -876,7 +1022,7 @@ void NexMenu::buildHistory() {
     const float listX = 16.f + listW / 2.f;
     add(kit::card({listW, 194.f}, 12.f, kit::rgba(30, 34, 66, .85f), kit::rgba(kit::kViolet, .3f), .8f), listX, kContentTop - 97.f);
     addText("WHO DID WHAT", 6.5f, 30.f, kContentTop - 12.f, kit::kMuted, 1);
-    if (kCollabFeatures && !host) {
+    if (!host) {
         addButton(kit::button("Session timelapse", {96.f, 15.f}, kit::Style::Ghost, this, menu_selector(NexMenu::onTimelapse), 6.5f),
                   16.f + listW - 56.f, kContentTop - 12.f);
     }
@@ -917,9 +1063,7 @@ void NexMenu::buildHistory() {
         b->setTag(static_cast<int>(i));
         addButton(b, rx + rw / 2.f - 30.f, ry);
     }
-    if (kCollabFeatures) {
-        addButton(kit::button("Session timelapse", {rw - 20.f, 18.f}, kit::Style::Secondary, this, menu_selector(NexMenu::onTimelapse), 7.5f), rx, 24.f);
-    }
+    addButton(kit::button("Session timelapse", {rw - 20.f, 18.f}, kit::Style::Secondary, this, menu_selector(NexMenu::onTimelapse), 7.5f), rx, 24.f);
 }
 
 void NexMenu::buildEmptyRoomState(const char* icon, const char* title, const char* text) {
@@ -1143,16 +1287,10 @@ void NexMenu::onManage(CCObject* sender) {
     }
     const bool coHost = sm->isCoHost(peer);
     ui::quickPopup(("Manage " + name),
-        kCollabFeatures ? std::string("<cy>Permissions</c>: editing on/off, co-host.\n<cr>Remove...</c>: undo their work, kick or ban.")
-                        : std::string(viewOnly ? "<cy>Allow editing</c>: let them build again." : "<cy>View only</c>: they can watch but not edit.") +
-                              "\n<cr>Remove...</c>: undo their work, kick or ban.",
-        kCollabFeatures ? "Permissions" : (viewOnly ? "Allow editing" : "View only"), "Remove...",
+        "<cy>Permissions</c>: editing on/off, co-host.\n<cr>Remove...</c>: undo their work, kick or ban.",
+        "Permissions", "Remove...",
         [peer, name, viewOnly, coHost, spectator, refresh, toggleViewOnly, kickBan](FLAlertLayer*, bool remove) {
             if (!remove) {
-                if (!kCollabFeatures) {  // GD 2.2081 build: no co-hosts, just editing on/off
-                    toggleViewOnly();
-                    return;
-                }
                 if (spectator) {  // spectators never edit: only removing makes sense
                     notify(name + " is a spectator - they only watch", NotificationIcon::Info);
                     return;
@@ -1204,13 +1342,26 @@ void NexMenu::onToggleIp(CCObject*) {
 }
 
 void NexMenu::onToggleSetting(CCObject* sender) {
-    static const char* keys[] = {"show-ping", "show-frames", "show-trails"};
     auto* item = static_cast<CCMenuItemSpriteExtra*>(sender);
     const int i = item->getTag();
-    if (i < 0 || i > 2) return;
-    const bool on = !Mod::get()->getSettingValue<bool>(keys[i]);
-    Mod::get()->setSettingValue<bool>(keys[i], on);
+    if (i < 0 || i >= static_cast<int>(std::size(kSwitches))) return;
+    const bool on = !Mod::get()->getSettingValue<bool>(kSwitches[i].key);
+    Mod::get()->setSettingValue<bool>(kSwitches[i].key, on);
     if (auto* t = typeinfo_cast<kit::Toggle*>(item->getNormalImage())) t->setOn(on);
+}
+
+void NexMenu::onSettingsPage(CCObject* sender) {
+    m_settingsPage = static_cast<CCNode*>(sender)->getTag();
+    Ref<NexMenu> self = this;
+    queueInMainThread([self] {
+        if (self->getParent()) self->buildTab();
+    });
+}
+void NexMenu::onChangeKey(CCObject* sender) {
+    Ref<NexMenu> self = this;
+    PickKeyPopup::open(std::clamp(static_cast<CCNode*>(sender)->getTag(), 0, 2), [self] {
+        if (self->getParent()) self->buildTab();
+    });
 }
 
 void NexMenu::onSaveRelay(CCObject*) {
@@ -1269,12 +1420,6 @@ class $modify(NLEditorPauseLayer, EditorPauseLayer) {
         sm->sendAlert(nexlevel::session::AlertKind::CopyAttempt);
         return true;
     }
-#if NEXLEVEL_GEODE_MAJOR < 6  // inlined in GD 2.2091 (not hookable): the Save buttons below cover it
-    void saveLevel() {
-        if (blocked()) return;
-        EditorPauseLayer::saveLevel();
-    }
-#endif
     // Players don't even see Save / Save and Play / Save and Exit: only Resume and Exit, centred,
     // with a line saying why. (Found by their labels, which are the same in every GD version.)
     bool init(LevelEditorLayer* layer) {

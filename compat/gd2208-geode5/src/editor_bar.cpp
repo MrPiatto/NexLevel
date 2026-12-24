@@ -426,7 +426,7 @@ private:
             menu->addChild(code);
         }
         // Buttons: 3 x 2.
-        const bool canLock = kCollabFeatures && self && !sm->isViewOnly(*self);
+        const bool canLock = self && !sm->isViewOnly(*self);
         CCMenuItemSpriteExtra* tiles[6] = {
             tile("players", "Players", menu_selector(EditorBar::onPlayers), true),
             tile("chat", "Chat", menu_selector(EditorBar::onChat), true, sm->chatUnread()),

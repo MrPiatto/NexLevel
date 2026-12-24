@@ -308,13 +308,6 @@ std::optional<int> SessionManager::pingOf(sync::PeerId peer) const {
     return std::nullopt;
 }
 
-std::uint32_t SessionManager::accountOf(sync::PeerId peer) const {
-    for (auto& p : peers()) {
-        if (p.id == peer) return p.accountId;
-    }
-    return 0;
-}
-
 SessionManager::ConnectionInfo SessionManager::connectionInfo() const {
     ConnectionInfo info;
     info.localIp = net::primaryLocalIPv4().value_or("-");

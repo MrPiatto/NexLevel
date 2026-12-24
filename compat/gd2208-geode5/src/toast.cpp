@@ -1,6 +1,6 @@
 // cocos2d APIs: CCLabelTTF (wrapped text), CCDrawNode, CCMenu, CCLayerColor, CCMoveTo/CCSequence actions.
 // Geode: OverlayManager (a node drawn above every scene), queueInMainThread, cocos::getMousePos.
-// GD (bindings 2.2081): FMODAudioEngine::playEffect(path, speed, unknown, volume).
+// GD (bindings 2.2091): FMODAudioEngine::playEffect(path, speed, unknown, volume).
 #include "toast.hpp"
 
 #include "session_manager.hpp"

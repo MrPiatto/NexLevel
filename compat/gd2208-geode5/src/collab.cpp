@@ -18,6 +18,7 @@ void SessionManager::resetCollab() {
     m_pendingSelection.reset();
     m_sentSelection.clear();
     m_revert.clear();
+    m_lockTried.reset();
     m_wasCoHost = false;
 }
 
@@ -59,6 +60,11 @@ bool SessionManager::lockedForMe(sync::NetId id) const {
     if (m_host || !m_client) return false;  // the host may change anything
     auto owner = lockOwner(id);
     return owner && owner != m_client->peerId();
+}
+
+std::optional<sync::NetId> SessionManager::lockTried() const {
+    if (std::chrono::steady_clock::now() - m_lockTriedAt > std::chrono::milliseconds(2500)) return std::nullopt;
+    return m_lockTried;
 }
 
 std::vector<std::pair<sync::NetId, sync::PeerId>> SessionManager::locksList() const {
@@ -153,6 +159,8 @@ void SessionManager::collabTick() {
         std::sort(m_revert.begin(), m_revert.end(), [](auto a, auto b) { return a.value < b.value; });
         m_revert.erase(std::unique(m_revert.begin(), m_revert.end()), m_revert.end());
         auto owner = lockOwner(m_revert.front());
+        m_lockTried = m_revert.front();
+        m_lockTriedAt = now;
         if (m_editor) m_editor->applyRemote(m_revert);
         m_revert.clear();
         if (now - m_lastLockNotice > std::chrono::seconds(3)) {

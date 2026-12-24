@@ -1,7 +1,7 @@
-// GD 2.2081 / Geode v5 - editor adapter.
+// GD 2.2091 / Geode v6 - editor adapter.
 // Detects local edits and, while in a NexLevel session, turns them into ops;
 // applies remote changes to GD objects without re-sending them (m_applyingRemote guard).
-// Signatures copied from geode-sdk/bindings 2.2081/GeometryDash.bro.
+// Signatures copied from geode-sdk/bindings 2.2091/GeometryDash.bro.
 // Windows-inline (not hookable): EditorUI::deleteObject, LevelEditorLayer::undoLastAction/redoLastAction,
 // so deletion is confirmed at end of frame and undo/redo is caught at LevelEditorLayer::handleAction.
 #include <Geode/Geode.hpp>
@@ -409,7 +409,7 @@ public:
             }
             nexlevel::mod::setSelectionCreator(creator);
             // Shown to the others as "editing" outlines.
-            if (nexlevel::mod::kCollabFeatures && linked() && !m_paused) SessionManager::get()->setLocalSelection(selectedIds(selected, single));
+            if (linked() && !m_paused) SessionManager::get()->setLocalSelection(selectedIds(selected, single));
         }
         // Following another player's view: the camera stays on them until you touch the editor.
         if (auto follow = SessionManager::get()->following(); follow && linked() && !m_paused) {
@@ -1186,19 +1186,11 @@ class $modify(NLEditorUI, EditorUI) {
         if (g_tracker) g_tracker->markDirty(object);
     }
 
-#if NEXLEVEL_GEODE_MAJOR >= 6
     void rotateObjects(CCArray* objects, float rotation, CCPoint pivotPoint, bool lock) {
         if (g_tracker) forEachObject(objects, [](GameObject* o) { g_tracker->snapshotIfUnknown(o); });
         EditorUI::rotateObjects(objects, rotation, pivotPoint, lock);
         if (g_tracker) forEachObject(objects, [](GameObject* o) { g_tracker->markDirty(o); });
     }
-#else
-    void rotateObjects(CCArray* objects, float rotation, CCPoint pivotPoint) {
-        if (g_tracker) forEachObject(objects, [](GameObject* o) { g_tracker->snapshotIfUnknown(o); });
-        EditorUI::rotateObjects(objects, rotation, pivotPoint);
-        if (g_tracker) forEachObject(objects, [](GameObject* o) { g_tracker->markDirty(o); });
-    }
-#endif
 
     void scaleObjects(CCArray* objects, float scaleX, float scaleY, CCPoint pivotPoint, ObjectScaleType type, bool lockMove) {
         if (g_tracker) forEachObject(objects, [](GameObject* o) { g_tracker->snapshotIfUnknown(o); });

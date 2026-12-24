@@ -96,6 +96,10 @@ protected:
     void onProfile(cocos2d::CCObject* sender);
     void onToggleIp(cocos2d::CCObject*);
     void onToggleSetting(cocos2d::CCObject* sender);
+    void onSettingsPage(cocos2d::CCObject* sender);  // general, hotkeys, notifications
+    void onChangeKey(cocos2d::CCObject* sender);
+    void onNoticeSettings(cocos2d::CCObject*);
+    int m_settingsPage = 0;
     void onSaveRelay(cocos2d::CCObject*);
     void onSendChat(cocos2d::CCObject*);
     void onGoTo(cocos2d::CCObject* sender);
@@ -192,5 +196,8 @@ protected:
     cocos2d::CCLabelTTF* m_ipText = nullptr;
     cocos2d::CCLabelTTF* m_portText = nullptr;
 };
+
+// A new hotkey is being picked: the hotkeys themselves do nothing meanwhile.
+bool pickingKey();
 
 } // namespace nexlevel::mod

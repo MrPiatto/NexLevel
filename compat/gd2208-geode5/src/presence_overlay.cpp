@@ -1,6 +1,6 @@
-// cocos2d APIs used: CCDrawNode::create/clear/drawPolygon/drawSegment, CCLabelBMFont,
+// cocos2d APIs used: CCDrawNode::create/clear/drawPolygon/drawSegment, CCSprite, CCLabelTTF,
 // CCNode::convertToNodeSpace, CCDirector::getWinSize.
-// GD (bindings 2.2081): GJBaseGameLayer::m_objectLayer, SimplePlayer::create / updatePlayerFrame / setColor.
+// GD (bindings 2.2091): GJBaseGameLayer::m_objectLayer, SimplePlayer::create / updatePlayerFrame / setColor.
 #include "presence_overlay.hpp"
 
 #include "session_manager.hpp"
@@ -22,22 +22,171 @@ namespace {
 constexpr int kOverlayTag = 0x4E584C;  // "NXL"
 
 ccColor3B colorFor(sync::PeerId peer) { return ui::peerColor(peer); }
+ccColor4F tint(ccColor3B c, float a) { return {c.r / 255.f, c.g / 255.f, c.b / 255.f, a}; }
+
+CCSprite* part(const char* file, ccColor3B color = {255, 255, 255}) {
+    auto* s = CCSprite::create((std::string(GEODE_MOD_ID) + "/" + file).c_str());
+    if (s) s->setColor(color);
+    return s;
+}
+
+// A dark label with a coloured edge: the player's letter, their name and what they are doing.
+// Its size is in screen points; the caller scales it by 1/zoom so it stays readable.
+CCNode* nameTag(const std::string& name, const std::string& doing, ccColor3B color) {
+    constexpr float h = 12.f;
+    auto* label = kit::text(name, 6.3f, kit::kText, 1);
+    auto* extra = doing.empty() ? nullptr : kit::text(doing, 6.f, color, 1);
+    const float nameW = label->getContentSize().width;
+    const float w = 13.5f + nameW + (extra ? 3.f + extra->getContentSize().width : 0.f) + 5.f;
+    auto* node = kit::pill({w, h}, kit::rgba(16, 18, 38, .97f), kit::rgba(color, 1.f), .8f);
+    auto* face = kit::avatar(name, color, 4.3f);
+    face->setAnchorPoint({.5f, .5f});
+    face->setPosition({6.4f, h / 2.f});
+    node->addChild(face, 3);
+    label->setAnchorPoint({0.f, .5f});
+    label->setPosition({13.f, h / 2.f});
+    node->addChild(label, 3);
+    if (extra) {
+        extra->setAnchorPoint({0.f, .5f});
+        extra->setPosition({16.f + nameW, h / 2.f});
+        node->addChild(extra, 3);
+    }
+    return node;
+}
+
+// A label kept from frame to frame, made again only when its text or colour changes.
+struct Tag {
+    CCNode* node = nullptr;
+    std::string key;
+    bool used = false;
+    void show(CCNode* parent, int z, const std::string& name, const std::string& doing, ccColor3B color, CCPoint at, CCPoint anchor, float scale) {
+        std::string now = name + "\n" + doing + "\n" + std::to_string(color.r * 65536 + color.g * 256 + color.b);
+        if (!node || key != now) {
+            if (node) node->removeFromParent();
+            node = nameTag(name, doing, color);
+            parent->addChild(node, z);
+            key = std::move(now);
+        }
+        used = true;
+        node->setVisible(true);
+        node->setAnchorPoint(anchor);
+        node->setScale(scale);
+        node->setPosition(at);
+    }
+};
+
+// Four rounded corners around an area.
+struct Corners {
+    CCSprite* at[4] = {};
+    bool make(CCNode* parent, int z) {
+        for (auto*& s : at) {
+            if (s) continue;
+            s = part("ov_corner.png");
+            if (!s) return false;
+            s->setAnchorPoint({2.4f / 16.f, 1.f - 2.4f / 16.f});  // the bend of the line, not the picture's edge
+            parent->addChild(s, z);
+        }
+        return true;
+    }
+    void place(const CCRect& r, ccColor3B color, float size) {
+        const CCPoint p[4] = {{r.getMinX(), r.getMaxY()}, {r.getMaxX(), r.getMaxY()}, {r.getMaxX(), r.getMinY()}, {r.getMinX(), r.getMinY()}};
+        for (int i = 0; i < 4; ++i) {
+            const float s = size / std::max(1.f, at[i]->getContentSize().width);
+            at[i]->setVisible(true);
+            at[i]->setColor(color);
+            at[i]->setPosition(p[i]);
+            at[i]->setScaleX(i == 1 || i == 2 ? -s : s);
+            at[i]->setScaleY(i >= 2 ? -s : s);
+        }
+    }
+    void hide() {
+        for (auto* s : at) if (s) s->setVisible(false);
+    }
+};
+// Things drawn a different number of times each frame: taken in order, the rest hidden.
+template <class T>
+struct Pool {
+    std::vector<T> items;
+    std::size_t used = 0;
+};
+
+struct Pointer {
+    CCNode* node = nullptr;
+};
+struct Pin {
+    CCNode* node = nullptr;   // the pin itself, tip at (0, 0)
+    CCSprite* ring[3] = {};
+    CCSprite* beam = nullptr;
+    CCNode* bubble = nullptr;  // at the edge of the screen while the spot is out of view
+    CCNode* bubbleArrow = nullptr;
+};
+
+// Rectangles close to each other become one group (a player can lock things in different places).
+struct Group {
+    CCRect box;
+    std::size_t count = 0;
+};
+CCRect unite(const CCRect& a, const CCRect& b) {
+    const float x = std::min(a.getMinX(), b.getMinX()), y = std::min(a.getMinY(), b.getMinY());
+    return {x, y, std::max(a.getMaxX(), b.getMaxX()) - x, std::max(a.getMaxY(), b.getMaxY()) - y};
+}
+void addToGroups(std::vector<Group>& groups, CCRect r) {
+    constexpr float kNear = 32.f;  // about one block
+    Group g{r, 1};
+    for (bool again = true; again;) {  // the bigger group may now reach others
+        again = false;
+        for (std::size_t i = 0; i < groups.size(); ++i) {
+            const CCRect wide{g.box.origin.x - kNear, g.box.origin.y - kNear, g.box.size.width + kNear * 2.f, g.box.size.height + kNear * 2.f};
+            if (!wide.intersectsRect(groups[i].box)) continue;
+            g.box = unite(g.box, groups[i].box);
+            g.count += groups[i].count;
+            groups.erase(groups.begin() + static_cast<std::ptrdiff_t>(i));
+            again = true;
+            break;
+        }
+    }
+    groups.push_back(g);
+}
+
+// Diagonal stripes over a rectangle, lined up from one object to the next.
+void drawStripes(CCDrawNode* draw, const CCRect& r, ccColor4F color) {
+    float step = 7.f;
+    const float across = r.size.width + r.size.height;
+    if (across / step > 26.f) step = across / 26.f;  // huge objects: wider stripes instead of hundreds
+    const float thick = step * .4f;
+    const float lo = r.getMinX() - r.getMaxY(), hi = r.getMaxX() - r.getMinY();  // x - y over the rectangle
+    for (float c = std::floor(lo / step) * step; c < hi; c += step) {
+        // the part of the rectangle between x - y = c and x - y = c + thick
+        std::vector<CCPoint> poly{{r.getMinX(), r.getMinY()}, {r.getMaxX(), r.getMinY()}, {r.getMaxX(), r.getMaxY()}, {r.getMinX(), r.getMaxY()}};
+        auto clip = [&](float limit, float sign) {
+            std::vector<CCPoint> out;
+            for (std::size_t i = 0; i < poly.size(); ++i) {
+                const CCPoint a = poly[i], b = poly[(i + 1) % poly.size()];
+                const float da = sign * (a.x - a.y - limit), db = sign * (b.x - b.y - limit);
+                if (da >= 0.f) out.push_back(a);
+                if ((da > 0.f && db < 0.f) || (da < 0.f && db > 0.f)) {
+                    const float t = da / (da - db);
+                    out.push_back({a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t});
+                }
+            }
+            poly = std::move(out);
+        };
+        clip(c, 1.f);
+        if (poly.size() >= 3) clip(c + thick, -1.f);
+        if (poly.size() >= 3) draw->drawPolygon(poly.data(), static_cast<unsigned int>(poly.size()), color, 0.f, color);
+    }
+}
 
 // One playtesting player as seen from the editor: their trail and their icon(s).
 struct TrailView {
     CCDrawNode* draw = nullptr;
     SimplePlayer* icon1 = nullptr;
     SimplePlayer* icon2 = nullptr;
-    CCLabelBMFont* name = nullptr;
+    CCNode* name = nullptr;
     std::uint16_t session = 0xFFFF;
     std::size_t drawn1 = 0, drawn2 = 0;
     int mode1 = -1, mode2 = -1;
     int icon1Id = -1, icon2Id = -1;
-};
-
-struct Shown {
-    float x = 0, y = 0, zoom = 1;
-    bool init = false;
 };
 
 class PresenceOverlay : public CCNode {
@@ -64,121 +213,289 @@ public:
         this->addChild(m_collabLayer, 2);
         m_collabDraw = CCDrawNode::create();
         m_collabLayer->addChild(m_collabDraw, 0);
+        m_markerLayer = CCNode::create();
+        this->addChild(m_markerLayer, 3);
         return true;
     }
 
-    // Others' selections ("editing" outlines), object locks and mouse pointers.
+    // What this player can see, in level coordinates (with a margin in screen points).
+    CCRect visibleArea(float margin) {
+        const auto win = CCDirector::sharedDirector()->getWinSize();
+        const auto a = this->convertToNodeSpace(CCPoint{-margin, -margin});
+        const auto b = this->convertToNodeSpace(CCPoint{win.width + margin, win.height + margin});
+        return {std::min(a.x, b.x), std::min(a.y, b.y), std::abs(b.x - a.x), std::abs(b.y - a.y)};
+    }
+
+    void fillRect(const CCRect& r, ccColor4F fill, ccColor4F line, float width) {
+        CCPoint v[4] = {{r.getMinX(), r.getMinY()}, {r.getMaxX(), r.getMinY()}, {r.getMaxX(), r.getMaxY()}, {r.getMinX(), r.getMaxY()}};
+        m_collabDraw->drawPolygon(v, 4, fill, width, line);
+    }
+    // Corners around a group of objects, a little outside of it.
+    CCRect frameGroup(const CCRect& box, ccColor3B color, float px) {
+        const float out = 3.f * px;
+        const CCRect r{box.origin.x - out, box.origin.y - out, box.size.width + out * 2.f, box.size.height + out * 2.f};
+        if (m_frames.used == m_frames.items.size()) m_frames.items.emplace_back();
+        auto& f = m_frames.items[m_frames.used++];
+        // corners never meet: on tiny groups they get smaller
+        if (f.make(m_collabLayer, 2)) f.place(r, color, std::min(13.f * px, std::min(r.size.width, r.size.height) * .62f));
+        return r;
+    }
+
+    // Others' selections, object locks and mouse pointers.
     void redrawCollab(float myZoom, bool showCursors) {
         auto* sm = SessionManager::get();
+        const auto now = std::chrono::steady_clock::now();
+        const float px = 1.f / myZoom;  // one screen point in the level
+        const CCRect view = visibleArea(60.f);
         m_collabDraw->clear();
-        const auto win = CCDirector::sharedDirector()->getWinSize();
-        // What this player can see, in level coordinates (generous margin).
-        CCRect view;
-        if (auto* parent = this->getParent()) {
-            auto a = this->convertToNodeSpace(CCPoint{-60.f, -60.f});
-            auto b = this->convertToNodeSpace(CCPoint{win.width + 60.f, win.height + 60.f});
-            view = CCRect(std::min(a.x, b.x), std::min(a.y, b.y), std::abs(b.x - a.x), std::abs(b.y - a.y));
-            (void)parent;
-        }
-        const float px = 1.f / myZoom;
-        auto rgba = [](ccColor3B c, float a) { return ccColor4F{c.r / 255.f, c.g / 255.f, c.b / 255.f, a}; };
-        auto drawRect = [&](const CCRect& r, ccColor4F fill, ccColor4F line, float width) {
-            CCPoint v[4] = {{r.getMinX(), r.getMinY()}, {r.getMaxX(), r.getMinY()}, {r.getMaxX(), r.getMaxY()}, {r.getMinX(), r.getMaxY()}};
-            m_collabDraw->drawPolygon(v, 4, fill, width, line);
-        };
+        m_frames.used = 0;
+        for (auto& [_, tag] : m_editTags) tag.used = false;
 
-        // Selections: an outline in the player's colour, their name over the first object.
-        std::map<sync::PeerId, bool> labelled;
+        // Selections: a soft fill on each object, one frame around them all and who it is.
         for (const auto& [peer, ids] : sm->selections()) {
             const auto c = colorFor(peer);
-            std::optional<CCRect> first;
+            std::optional<CCRect> box;
+            std::size_t filled = 0;
             for (auto id : ids) {
                 auto r = objectRectOf(id);
-                if (!r || !view.intersectsRect(*r)) continue;
-                const CCRect grown(r->origin.x - 1.5f * px, r->origin.y - 1.5f * px, r->size.width + 3.f * px, r->size.height + 3.f * px);
-                drawRect(grown, rgba(c, .10f), rgba(c, .95f), 1.f * px);
-                if (!first) first = grown;
+                if (!r) continue;
+                box = box ? unite(*box, *r) : *r;
+                if (filled < 300 && view.intersectsRect(*r)) {
+                    fillRect(*r, tint(c, .22f), tint(c, .6f), .5f * px);
+                    ++filled;
+                }
             }
-            if (!first) continue;
-            labelled[peer] = true;
-            auto*& label = m_editLabels[peer];
-            if (!label) {
-                label = CCLabelBMFont::create((sm->peerName(peer) + " editing").c_str(), "bigFont.fnt");
-                label->setAnchorPoint({0.f, 0.f});
-                label->setColor(c);
-                m_collabLayer->addChild(label, 2);
-            }
-            label->setVisible(true);
-            label->setScale(.26f * px);
-            label->setPosition({first->getMinX(), first->getMaxY() + 1.f * px});
+            if (!box || !view.intersectsRect(*box)) continue;
+            const CCRect r = frameGroup(*box, c, px);
+            m_editTags[peer].show(m_collabLayer, 5, sm->peerName(peer), "editing " + std::to_string(ids.size()), c, {r.getMinX(), r.getMaxY() + 2.f * px}, {0.f, 0.f},
+                                  px);
         }
-        for (auto& [peer, label] : m_editLabels) {
-            if (!labelled.contains(peer)) label->setVisible(false);
+        for (auto it = m_editTags.begin(); it != m_editTags.end();) {
+            if (it->second.used) {
+                ++it;
+                continue;
+            }
+            if (it->second.node) it->second.node->removeFromParent();
+            it = m_editTags.erase(it);
         }
 
-        // Locks: a dimmed box in the owner's colour and a padlock (only on screen, at most 120).
-        std::size_t lockShown = 0;
+        // Locks: stripes on the objects, one frame and one padlock for each group (only on screen,
+        // at most 120 objects). Red for a moment when this player tried to change one.
         const auto self = sm->selfId();
+        const auto tried = sm->lockTried();
+        std::map<sync::PeerId, std::vector<Group>> groups;
+        std::optional<CCRect> triedBox;
+        sync::PeerId triedOwner = 0;
+        std::size_t shown = 0;
         for (const auto& [id, owner] : sm->locksList()) {
-            if (lockShown >= 120) break;
+            if (shown >= 120) break;
             auto r = objectRectOf(id);
             if (!r || !view.intersectsRect(*r)) continue;
+            ++shown;
             const auto c = colorFor(owner);
             const bool mine = self && owner == *self;
-            drawRect(*r, rgba(c, mine ? .08f : .22f), rgba(c, .7f), .7f * px);
-            if (lockShown >= m_lockIcons.size()) {
-                auto* icon = kit::icon("lock", 8.f, {255, 255, 255});
-                if (!icon) break;
-                m_collabLayer->addChild(icon, 3);
-                m_lockIcons.push_back(icon);
+            if (!mine) fillRect(*r, {.04f, .05f, .13f, .5f}, tint(c, 0.f), 0.f);
+            if (px < 2.5f) drawStripes(m_collabDraw, *r, tint(c, mine ? .22f : .42f));
+            else fillRect(*r, tint(c, .25f), tint(c, 0.f), 0.f);  // zoomed far out: stripes would only flicker
+            addToGroups(groups[owner], *r);
+            if (!mine && tried && *tried == id) {
+                triedBox = *r;
+                triedOwner = owner;
             }
-            auto* icon = m_lockIcons[lockShown++];
-            icon->setVisible(true);
-            icon->setColor(c);
-            if (icon->getContentSize().width > 0.f) icon->setScale(7.f * px / icon->getContentSize().width);
-            icon->setPosition({r->getMaxX(), r->getMaxY()});
         }
-        for (std::size_t i = lockShown; i < m_lockIcons.size(); ++i) m_lockIcons[i]->setVisible(false);
+        std::size_t icons = 0;
+        bool told = false;
+        for (auto& [owner, list] : groups) {
+            for (auto& g : list) {
+                const bool red = !told && triedBox && owner == triedOwner && g.box.intersectsRect(*triedBox);
+                const ccColor3B c = red ? ccColor3B{255, 75, 99} : colorFor(owner);
+                const CCRect r = frameGroup(g.box, c, px);
+                if (icons == m_lockIcons.size()) {
+                    auto* badge = kit::pill({14.f, 14.f}, kit::rgba(16, 18, 38, 1.f), kit::rgba(255, 255, 255, 1.f), 1.f);
+                    auto* icon = kit::icon("lock", 7.6f, {255, 255, 255});
+                    if (!icon) break;
+                    icon->setPosition({7.f, 7.f});
+                    badge->addChild(icon, 3);
+                    m_collabLayer->addChild(badge, 4);
+                    m_lockIcons.push_back({badge, icon});
+                }
+                auto& [badge, icon] = m_lockIcons[icons++];
+                badge->setVisible(true);
+                icon->setColor(c);
+                badge->setScale(px);
+                badge->setPosition({r.getMaxX(), r.getMaxY()});
+                if (red) {
+                    told = true;
+                    m_lockTag.show(m_collabLayer, 6, sm->peerName(owner), "locked this", c, {r.getMidX(), r.getMinY() - 3.f * px}, {.5f, 1.f}, px);
+                }
+            }
+        }
+        for (std::size_t i = icons; i < m_lockIcons.size(); ++i) m_lockIcons[i].first->setVisible(false);
+        if (!told && m_lockTag.node) m_lockTag.node->setVisible(false);
+        for (std::size_t i = m_frames.used; i < m_frames.items.size(); ++i) m_frames.items[i].hide();
 
-        // Mouse pointers: a small arrow in the player's colour with their name.
+        // Mouse pointers: an arrow in the player's colour with a white edge, their name on a label.
         std::map<sync::PeerId, bool> pointed;
         if (showCursors) {
             const auto& trails = sm->playTrails();
-            const auto now = std::chrono::steady_clock::now();
             for (const auto& p : sm->presences()) {
                 if (!p.cursor) continue;
-                if (auto t = trails.find(p.peer); t != trails.end() && t->second.last.playing() &&
-                                                  now - t->second.updated < std::chrono::milliseconds(1500)) {
-                    continue;
-                }
-                auto& s = m_cursorShown[p.peer];
-                s = {p.cx, p.cy, 1.f, true};  // exactly where it was sent, no easing
-                if (!view.containsPoint({s.x, s.y})) continue;
+                if (auto t = trails.find(p.peer); t != trails.end() && t->second.last.playing() && now - t->second.updated < std::chrono::milliseconds(1500)) continue;
+                if (!view.containsPoint({p.cx, p.cy})) continue;
+                auto& ptr = m_pointers[p.peer];
+                if (!ptr.node) ptr.node = makePointer(sm->peerName(p.peer), colorFor(p.peer));
+                if (!ptr.node) continue;
                 pointed[p.peer] = true;
-                const auto c = colorFor(p.peer);
-                // A quarter of a block (30 units) in the level: grows and shrinks with the zoom,
-                // never smaller than a few pixels. The tip is the exact point.
-                const float k = std::max(7.5f, 5.f * px);
-                CCPoint arrow[4] = {{s.x, s.y}, {s.x + .30f * k, s.y - 1.f * k}, {s.x + .48f * k, s.y - .58f * k}, {s.x + .9f * k, s.y - .52f * k}};
-                m_collabDraw->drawPolygon(arrow, 4, rgba(c, 1.f), std::min(.6f * px, k * .08f), ccColor4F{0.f, 0.f, 0.f, .85f});
-                auto*& label = m_cursorLabels[p.peer];
-                if (!label) {
-                    label = CCLabelBMFont::create(sm->peerName(p.peer).c_str(), "bigFont.fnt");
-                    label->setAnchorPoint({0.f, 1.f});
-                    label->setColor(c);
-                    m_collabLayer->addChild(label, 4);
-                }
-                label->setVisible(true);
-                label->setScale(std::min(.22f * px, k * .05f));
-                label->setPosition({s.x + .8f * k, s.y - .9f * k});
+                ptr.node->setVisible(true);
+                // Exactly where it was sent. It grows a little with the zoom, and is never tiny.
+                ptr.node->setPosition({p.cx, p.cy});
+                ptr.node->setScale(std::max(.75f, px));
             }
         }
-        for (auto it = m_cursorLabels.begin(); it != m_cursorLabels.end(); ++it) {
-            if (!pointed.contains(it->first)) it->second->setVisible(false);
+        for (auto it = m_pointers.begin(); it != m_pointers.end();) {
+            if (pointed.contains(it->first)) {
+                ++it;
+                continue;
+            }
+            if (it->second.node) it->second.node->removeFromParent();
+            it = m_pointers.erase(it);
         }
-        for (auto it = m_cursorShown.begin(); it != m_cursorShown.end();) {
-            it = pointed.contains(it->first) ? std::next(it) : m_cursorShown.erase(it);
+    }
+
+    // The tip of the arrow is at (0, 0).
+    CCNode* makePointer(const std::string& name, ccColor3B color) {
+        auto* node = CCNode::create();
+        constexpr float size = 14.f, tip = 2.f / 16.f;
+        for (const char* file : {"ov_cursor.png", "ov_cursor_edge.png"}) {
+            auto* s = part(file, std::string(file) == "ov_cursor.png" ? color : ccColor3B{255, 255, 255});
+            if (!s) return nullptr;
+            s->setAnchorPoint({tip, 1.f - tip});
+            s->setScale(size / std::max(1.f, s->getContentSize().width));
+            node->addChild(s);
         }
+        auto* label = kit::text(name, 5.8f, {16, 18, 43}, 1);
+        const CCSize box{label->getContentSize().width + 8.f, 9.f};
+        auto* back = kit::pill(box, kit::rgba(color, 1.f), kit::rgba(color, 1.f), 0.f);
+        back->setAnchorPoint({0.f, 1.f});
+        back->setPosition({8.5f, -11.f});
+        label->setPosition({box.width / 2.f, box.height / 2.f});
+        back->addChild(label, 3);
+        node->addChild(back);
+        m_collabLayer->addChild(node, 7);
+        return node;
+    }
+
+    // "Look here": a pin with the player's letter, a beam of light and rings on the ground. While
+    // the spot is off the screen, a bubble at the edge points to it.
+    void redrawMarkers(float myZoom) {
+        auto* sm = SessionManager::get();
+        const auto now = std::chrono::steady_clock::now();
+        const float px = 1.f / myZoom;
+        const auto win = CCDirector::sharedDirector()->getWinSize();
+        const auto self = sm->selfId();
+        std::map<std::pair<sync::PeerId, std::int64_t>, bool> alive;
+        float bubbleY = 0.f;
+        for (const auto& mk : sm->markers()) {
+            const auto key = std::pair{mk.peer, static_cast<std::int64_t>(mk.at.time_since_epoch().count())};
+            const float age = std::chrono::duration<float>(now - mk.at).count();
+            if (age >= 8.f) continue;
+            auto& pin = m_pins[key];
+            const auto c = colorFor(mk.peer);
+            if (!pin.node && !makePin(pin, sm->peerName(mk.peer), c)) {
+                m_pins.erase(key);
+                continue;
+            }
+            alive[key] = true;
+            // drops in with a small bounce, fades at the end
+            const float in = std::clamp(age / .35f, 0.f, 1.f), out = std::clamp((8.f - age) / .8f, 0.f, 1.f);
+            const float bounce = 1.f + .12f * std::sin(in * 3.14159f) * (1.f - in * .3f);
+            pin.node->setPosition({mk.x, mk.y + (1.f - in) * 40.f * px + std::sin(age * 3.f) * 1.2f * px});
+            pin.node->setScale(std::max(.01f, px * in * bounce * out));
+            pin.beam->setPosition({mk.x, mk.y});
+            pin.beam->setScaleX(px * 24.f / std::max(1.f, pin.beam->getContentSize().width));
+            pin.beam->setScaleY(px * 120.f / std::max(1.f, pin.beam->getContentSize().height));
+            pin.beam->setOpacity(static_cast<GLubyte>(200.f * in * out));
+            for (int i = 0; i < 3; ++i) {
+                const float phase = std::fmod(age * .55f + static_cast<float>(i) / 3.f, 1.f);
+                pin.ring[i]->setPosition({mk.x, mk.y});
+                pin.ring[i]->setScale(px * (14.f + 48.f * phase) / std::max(1.f, pin.ring[i]->getContentSize().width));
+                pin.ring[i]->setOpacity(static_cast<GLubyte>(255.f * (1.f - phase) * in * out));
+            }
+
+            // the bubble (not for this player's own spot)
+            const auto screen = this->convertToWorldSpace({mk.x, mk.y});
+            const bool off = screen.x < 0.f || screen.x > win.width || screen.y < 95.f || screen.y > win.height;  // 95: the editor's toolbar
+            pin.bubble->setVisible(off && !(self && mk.peer == *self));
+            if (!pin.bubble->isVisible()) continue;
+            const CCPoint centre{win.width / 2.f, (win.height + 95.f) / 2.f};
+            const float hw = win.width / 2.f - pin.bubble->getContentSize().width / 2.f - 8.f, hh = (win.height - 95.f) / 2.f - 46.f;
+            const float dx = screen.x - centre.x, dy = screen.y - centre.y;
+            const float k = 1.f / std::max({std::abs(dx) / hw, std::abs(dy) / hh, 1.f});
+            const CCPoint at{centre.x + dx * k, centre.y + dy * k + bubbleY};
+            bubbleY -= 24.f;  // two spots at once: one under the other
+            pin.bubble->setPosition(this->convertToNodeSpace(at));
+            pin.bubble->setScale(px * (.96f + .04f * std::sin(age * 7.f)) * std::max(.01f, out));
+            pin.bubbleArrow->setRotation(-std::atan2(dy, dx) * 57.29578f);
+        }
+        for (auto it = m_pins.begin(); it != m_pins.end();) {
+            if (alive.contains(it->first)) {
+                ++it;
+                continue;
+            }
+            for (CCNode* n : {it->second.node, static_cast<CCNode*>(it->second.beam), static_cast<CCNode*>(it->second.ring[0]), static_cast<CCNode*>(it->second.ring[1]),
+                              static_cast<CCNode*>(it->second.ring[2]), it->second.bubble}) {
+                if (n) n->removeFromParent();
+            }
+            it = m_pins.erase(it);
+        }
+    }
+    bool makePin(Pin& pin, const std::string& name, ccColor3B color) {
+        auto *fill = part("ov_pin.png", color), *edge = part("ov_pin_edge.png");
+        pin.beam = part("ov_beam.png", color);
+        for (auto*& r : pin.ring) r = part("ov_ring.png", color);
+        if (!fill || !edge || !pin.beam || !pin.ring[0] || !pin.ring[1] || !pin.ring[2]) return false;
+        pin.beam->setAnchorPoint({.5f, 0.f});
+        pin.beam->setBlendFunc({GL_SRC_ALPHA, GL_ONE});
+        m_markerLayer->addChild(pin.beam, 0);
+        for (auto* r : pin.ring) m_markerLayer->addChild(r, 1);
+        // 32 x 44 with the tip 2 points above the bottom
+        pin.node = CCNode::create();
+        constexpr float w = 30.f, k = w / 32.f;
+        for (auto* s : {fill, edge}) {
+            s->setAnchorPoint({.5f, 2.f / 44.f});
+            s->setScale(w / std::max(1.f, s->getContentSize().width));
+            pin.node->addChild(s);
+        }
+        auto* face = kit::avatar(name, color, 9.f);
+        face->setAnchorPoint({.5f, .5f});
+        face->setPosition({0.f, 26.4f * k});
+        pin.node->addChild(face, 2);
+        auto* text = kit::text("Look here!", 7.f, kit::kText, 1);
+        const CCSize box{text->getContentSize().width + 12.f, 13.f};
+        auto* label = kit::pill(box, kit::rgba(16, 18, 38, .97f), kit::rgba(color, 1.f), .9f);
+        text->setPosition({box.width / 2.f, box.height / 2.f});
+        label->addChild(text, 3);
+        label->setPosition({0.f, 51.f});
+        pin.node->addChild(label, 2);
+        m_markerLayer->addChild(pin.node, 2);
+
+        auto* say = kit::text("Look here!", 7.f, kit::kText, 1);
+        const CCSize size{say->getContentSize().width + 39.f, 20.f};
+        pin.bubble = kit::pill(size, kit::rgba(16, 18, 38, .97f), kit::rgba(color, 1.f), 1.f);
+        pin.bubble->setAnchorPoint({.5f, .5f});
+        auto* who = kit::avatar(name, color, 7.6f);
+        who->setAnchorPoint({.5f, .5f});
+        who->setPosition({10.f, 10.f});
+        pin.bubble->addChild(who, 3);
+        say->setAnchorPoint({0.f, .5f});
+        say->setPosition({20.5f, 10.f});
+        pin.bubble->addChild(say, 3);
+        pin.bubbleArrow = kit::icon("play", 9.f, color);
+        if (!pin.bubbleArrow) pin.bubbleArrow = CCNode::create();
+        pin.bubbleArrow->setPosition({size.width - 10.f, 10.f});
+        pin.bubble->addChild(pin.bubbleArrow, 3);
+        m_markerLayer->addChild(pin.bubble, 5);
+        return true;
     }
 
     void showFrames(bool on) { m_frameLayer->setVisible(on); }
@@ -195,8 +512,7 @@ public:
             if (!v.draw) {
                 v.draw = CCDrawNode::create();
                 m_trailLayer->addChild(v.draw, 0);
-                v.name = CCLabelBMFont::create(sm->peerName(peer).c_str(), "bigFont.fnt");
-                v.name->setColor(c);
+                v.name = nameTag(sm->peerName(peer), "testing", c);
                 v.name->setAnchorPoint({.5f, 0.f});
                 m_trailLayer->addChild(v.name, 2);
             }
@@ -256,25 +572,9 @@ public:
                       t.last.rot2, t.last.scale2, t.last.flags & PS::UpsideDown2);
             // Small name just above the icon's head.
             v.name->setVisible(live);
-            v.name->setScale(.28f / myZoom);
+            v.name->setScale(1.f / myZoom);
             const float iconScale = t.last.scale1 > 0.05f ? t.last.scale1 : 1.f;
             v.name->setPosition({t.last.x1, t.last.y1 + 17.f * iconScale + 2.f / myZoom});
-        }
-        // "Look here" markers: a pulsing ring in the player's colour, with their name.
-        const auto nowM = std::chrono::steady_clock::now();
-        for (const auto& mk : sm->markers()) {
-            const float age = std::chrono::duration<float>(nowM - mk.at).count();
-            const float pulse = 1.f + 0.25f * std::sin(age * 6.f);
-            const float radius = 28.f * pulse / myZoom;
-            const auto c = colorFor(mk.peer);
-            CCPoint ring[40];
-            for (int i = 0; i < 40; ++i) {
-                const float a = static_cast<float>(i) / 40.f * 6.2831853f;
-                ring[i] = CCPoint(mk.x + std::cos(a) * radius, mk.y + std::sin(a) * radius);
-            }
-            const float alpha = std::max(0.f, 1.f - age / 8.f);
-            m_draw->drawPolygon(ring, 40, ccColor4F{c.r / 255.f, c.g / 255.f, c.b / 255.f, .12f * alpha}, 2.f / myZoom,
-                                ccColor4F{c.r / 255.f, c.g / 255.f, c.b / 255.f, alpha});
         }
         // Players who left.
         for (auto it = m_trails.begin(); it != m_trails.end();) {
@@ -290,70 +590,86 @@ public:
         }
     }
 
+    // Other players' views: rounded corners, a light dotted line between them and who it is.
     void redraw(float myZoom) {
         auto* sm = SessionManager::get();
-        auto list = sm->presences();
         m_draw->clear();
         std::map<sync::PeerId, bool> seen;
+        const float px = 1.f / myZoom;
         const auto win = CCDirector::sharedDirector()->getWinSize();
         const auto& trails = sm->playTrails();
         const auto now = std::chrono::steady_clock::now();
-        for (auto& p : list) {
+        for (auto& p : sm->presences()) {
             // A player who is playtesting isn't looking at the editor: no frame until they stop.
             if (auto t = trails.find(p.peer); t != trails.end() && t->second.last.playing() &&
                                               now - t->second.updated < std::chrono::milliseconds(1500)) {
                 continue;
             }
             seen[p.peer] = true;
-            auto& s = m_shown[p.peer];
-            if (!s.init) { s = {p.x, p.y, p.zoom, true}; }
-            // Ease towards the latest position so movement looks smooth at 10 updates per second.
-            s.x += (p.x - s.x) * .35f;
-            s.y += (p.y - s.y) * .35f;
-            s.zoom += (p.zoom - s.zoom) * .35f;
-
-            const float hw = win.width / 2.f / s.zoom, hh = win.height / 2.f / s.zoom;
-            CCPoint verts[4] = {{s.x - hw, s.y - hh}, {s.x + hw, s.y - hh}, {s.x + hw, s.y + hh}, {s.x - hw, s.y + hh}};
-            const auto c = colorFor(p.peer);
-            ccColor4F border{c.r / 255.f, c.g / 255.f, c.b / 255.f, .9f};
-            ccColor4F fill{0.f, 0.f, 0.f, 0.f};  // outline only: the view itself stays clear
-            m_draw->drawPolygon(verts, 4, fill, 0.6f / myZoom, border);  // thin outline
-
-            auto*& label = m_labels[p.peer];
-            if (!label) {
-                label = CCLabelBMFont::create(sm->peerName(p.peer).c_str(), "bigFont.fnt");
-                label->setAnchorPoint({0.f, 0.f});
-                label->setColor(c);
-                m_frameLayer->addChild(label);
+            auto& v = m_views[p.peer];
+            if (!v.init) {
+                v.x = p.x;
+                v.y = p.y;
+                v.zoom = p.zoom;
+                v.init = true;
             }
-            label->setScale(.45f / myZoom);
-            label->setPosition({s.x - hw + 4.f / myZoom, s.y + hh + 2.f / myZoom});
+            // Ease towards the latest position so movement looks smooth at 10 updates per second.
+            v.x += (p.x - v.x) * .35f;
+            v.y += (p.y - v.y) * .35f;
+            v.zoom += (p.zoom - v.zoom) * .35f;
+
+            const float hw = win.width / 2.f / v.zoom, hh = win.height / 2.f / v.zoom;
+            const CCRect r{v.x - hw, v.y - hh, hw * 2.f, hh * 2.f};
+            const auto c = colorFor(p.peer);
+            // dots: at most 60 on each side, however far the view is zoomed out
+            const CCPoint corner[5] = {{r.getMinX(), r.getMinY()}, {r.getMaxX(), r.getMinY()}, {r.getMaxX(), r.getMaxY()}, {r.getMinX(), r.getMaxY()}, {r.getMinX(), r.getMinY()}};
+            for (int side = 0; side < 4; ++side) {
+                const CCPoint a = corner[side], b = corner[side + 1];
+                const float len = std::abs(b.x - a.x) + std::abs(b.y - a.y);
+                const int n = std::clamp(static_cast<int>(len / (7.f * px)), 1, 60);
+                const float dash = std::min(2.f * px, len / static_cast<float>(n) * .4f) / len;
+                for (int i = 1; i < n; ++i) {
+                    const float t0 = static_cast<float>(i) / static_cast<float>(n);
+                    m_draw->drawSegment({a.x + (b.x - a.x) * t0, a.y + (b.y - a.y) * t0}, {a.x + (b.x - a.x) * (t0 + dash), a.y + (b.y - a.y) * (t0 + dash)}, .35f * px,
+                                        tint(c, .55f));
+                }
+            }
+            if (v.corners.make(m_frameLayer, 1)) v.corners.place(r, c, std::min(22.f * px, hh * .7f));
+            v.tag.show(m_frameLayer, 2, sm->peerName(p.peer), "view", c, {r.getMinX() + 9.f * px, r.getMaxY()}, {0.f, .5f}, px);
         }
         // Players who left.
-        for (auto it = m_labels.begin(); it != m_labels.end();) {
-            if (!seen.contains(it->first)) {
-                it->second->removeFromParent();
-                m_shown.erase(it->first);
-                it = m_labels.erase(it);
-            } else {
+        for (auto it = m_views.begin(); it != m_views.end();) {
+            if (seen.contains(it->first)) {
                 ++it;
+                continue;
             }
+            for (auto* s : it->second.corners.at) if (s) s->removeFromParent();
+            if (it->second.tag.node) it->second.tag.node->removeFromParent();
+            it = m_views.erase(it);
         }
     }
 
 private:
+    struct View {
+        float x = 0, y = 0, zoom = 1;
+        bool init = false;
+        Corners corners;
+        Tag tag;
+    };
     CCNode* m_trailLayer = nullptr;
     CCNode* m_frameLayer = nullptr;
-    std::map<sync::PeerId, TrailView> m_trails;
-    CCDrawNode* m_draw = nullptr;
     CCNode* m_collabLayer = nullptr;
+    CCNode* m_markerLayer = nullptr;
+    CCDrawNode* m_draw = nullptr;
     CCDrawNode* m_collabDraw = nullptr;
-    std::map<sync::PeerId, CCLabelBMFont*> m_editLabels;
-    std::map<sync::PeerId, CCLabelBMFont*> m_cursorLabels;
-    std::map<sync::PeerId, Shown> m_cursorShown;
-    std::vector<CCSprite*> m_lockIcons;
-    std::map<sync::PeerId, CCLabelBMFont*> m_labels;
-    std::map<sync::PeerId, Shown> m_shown;
+    std::map<sync::PeerId, TrailView> m_trails;
+    std::map<sync::PeerId, View> m_views;
+    std::map<sync::PeerId, Tag> m_editTags;
+    Tag m_lockTag;
+    std::map<sync::PeerId, Pointer> m_pointers;
+    Pool<Corners> m_frames;
+    std::vector<std::pair<CCNode*, CCSprite*>> m_lockIcons;
+    std::map<std::pair<sync::PeerId, std::int64_t>, Pin> m_pins;
 };
 
 } // namespace
@@ -426,7 +742,7 @@ void updatePresence(LevelEditorLayer* layer, bool paused, bool linked) {
         const auto mouse = editorTouchPoint().value_or(CCPoint{-1.f, -1.f});
 #endif
         const float toolbar = layer->m_editorUI ? layer->m_editorUI->m_toolbarHeight : 0.f;
-        if (kCollabFeatures && mouse.x >= 0.f && mouse.y > toolbar && mouse.x <= win.width && mouse.y <= win.height) {
+        if (mouse.x >= 0.f && mouse.y > toolbar && mouse.x <= win.width && mouse.y <= win.height) {
             auto at = objectLayer->convertToNodeSpace(mouse);
             cursor = std::pair{at.x, at.y};
         }
@@ -447,7 +763,8 @@ void updatePresence(LevelEditorLayer* layer, bool paused, bool linked) {
     overlay->showFrames(showFrames);
     overlay->showTrails(showTrails);
     if (showFrames) overlay->redraw(z);
-    if constexpr (kCollabFeatures) overlay->redrawCollab(z, Mod::get()->getSettingValue<bool>("show-cursors"));
+    overlay->redrawCollab(z, Mod::get()->getSettingValue<bool>("show-cursors"));
+    overlay->redrawMarkers(z);
     overlay->redrawPlaytests(z);  // keeps trails complete even while hidden
 }
 

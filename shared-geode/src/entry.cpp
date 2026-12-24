@@ -1,5 +1,4 @@
-// Built once per target. Must compile against Geode v4, v5 and v6:
-// use only APIs present in all three, or guard with NEXLEVEL_GEODE_MAJOR.
+// Startup: logs the versions and checks the network.
 #include <Geode/Geode.hpp>
 
 #include <nexlevel/core/net/loopback_probe.hpp>

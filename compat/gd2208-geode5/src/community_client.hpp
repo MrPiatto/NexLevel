@@ -63,7 +63,6 @@ struct Inbox {
     int notifications = 0;                // not read yet (the bell)
 };
 Inbox const& inbox();
-int unreadMessages();
 void refreshInbox();
 void clearUnreadNotifications();  // the bell's number, right away
 // Cards for what comes from the server (nexmenu_community.cpp: they need the pictures and the chats).

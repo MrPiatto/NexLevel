@@ -1,8 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
-# NexLevel build for GD 2.2091 (Geode v6). The code, resources, texts and settings are the ones of
-# compat/gd2208-geode5 (one source for both games); the Geode/GD versions differ, and this build
-# also has the v1.0.8 collaboration features (kCollabFeatures, with its own texts/ and settings). At configure
-# time this folder gets a copy of them, with mod.json rewritten for Geode v6 / GD 2.2091.
+# NexLevel build for GD 2.2091 (Geode v6). The code, resources and settings are in compat/gd2208-geode5;
+# at configure time this folder gets a copy of them, with mod.json written for Geode v6 / GD 2.2091.
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 if ("${CMAKE_SYSTEM_NAME}" STREQUAL "iOS" OR IOS)
@@ -22,11 +20,11 @@ set(NEXLEVEL_MOD ${NEXLEVEL_ROOT}/compat/gd2208-geode5)
 set(NEXLEVEL_GEODE_VERSION "6.1.0")
 set(NEXLEVEL_GD_VERSION "2.2091")
 
-# mod.json: the 2.2081 one with this target's Geode and GD versions.
+# mod.json: the sources' one with this target's Geode and GD versions.
 file(READ ${NEXLEVEL_MOD}/mod.json NEXLEVEL_MOD_JSON)
 string(REGEX REPLACE "\"geode\": \"[^\"]*\"" "\"geode\": \"${NEXLEVEL_GEODE_VERSION}\"" NEXLEVEL_MOD_JSON "${NEXLEVEL_MOD_JSON}")
 string(REGEX REPLACE "\"win\": \"[^\"]*\"" "\"win\": \"${NEXLEVEL_GD_VERSION}\",\n\t\t\"android\": \"${NEXLEVEL_GD_VERSION}\"" NEXLEVEL_MOD_JSON "${NEXLEVEL_MOD_JSON}")
-# Settings only this build has (its features are not in the GD 2.2081 build).
+# A setting that is only written here.
 string(REPLACE "\"settings\": {" "\"settings\": {
 		\"show-cursors\": {
 			\"type\": \"bool\",
@@ -35,7 +33,7 @@ string(REPLACE "\"settings\": {" "\"settings\": {
 			\"default\": true
 		}," NEXLEVEL_MOD_JSON "${NEXLEVEL_MOD_JSON}")
 file(WRITE ${CMAKE_CURRENT_SOURCE_DIR}/mod.json "${NEXLEVEL_MOD_JSON}")
-# Logo from the 2.2081 build; mod page and changelog of its own (texts/), since it has more features.
+# Logo from the sources; mod page and changelog from texts/.
 configure_file(${NEXLEVEL_MOD}/logo.png ${CMAKE_CURRENT_SOURCE_DIR}/logo.png COPYONLY)
 foreach(item about.md changelog.md)
     configure_file(${CMAKE_CURRENT_SOURCE_DIR}/texts/${item} ${CMAKE_CURRENT_SOURCE_DIR}/${item} COPYONLY)
