@@ -205,7 +205,8 @@ public:
         // In a room every object is known. One that isn't is either a leftover on this screen only
         // (it goes: moving it used to send it to everyone as a new object) or really new.
         if (linked() && m_armed && !localOnly(o)) {
-            if (m_buried.contains(o) || isLeftoverCopy(o)) addGhost(o);
+            if (m_new.contains(o)) onCreated(o, "selection");  // made in this same frame (a paste): never a leftover
+            else if (m_buried.contains(o) || isLeftoverCopy(o)) addGhost(o);
             else onCreated(o, "selection");
             return;
         }
@@ -244,6 +245,32 @@ public:
     }
     void cancelRemoval(GameObject* o) {
         if (!ignoring()) m_pendingRemoval.erase(o);
+    }
+
+    // GD or another mod just made this object. Whether it is part of the level is only known at the end
+    // of the frame: other mods also make objects to draw them in their own menus and take them out of
+    // the level at once (Object Workshop's previews: thousands each time a page opens). Those are not
+    // edits: they used to be sent, deleted again, and then pulled out of that mod's menu.
+    void onMade(GameObject* o) {
+        if (!o || ignoring() || !m_armed || m_cache.contains(o) || isUnderEditorUI(o)) return;
+        if (m_buried.contains(o)) {
+            addGhost(o);
+            return;
+        }
+        if (m_new.insert(o).second) {
+            o->retain();
+            m_newOrder.push_back(o);
+        }
+    }
+    void publishMade() {
+        if (m_newOrder.empty()) return;
+        auto list = std::exchange(m_newOrder, {});
+        std::unordered_set<GameObject*> live;
+        if (m_layer->m_objects) for (auto* x : CCArrayExt<GameObject*>(m_layer->m_objects)) live.insert(x);
+        for (auto* o : list) {
+            if (m_new.erase(o) && live.contains(o)) onCreated(o, "made");
+            o->release();
+        }
     }
 
     // Idempotent: createObject also goes through addToSection, so a known object is ignored.
@@ -297,6 +324,7 @@ public:
         if (!o || ignoring() || !m_armed) return;
         // removeObject and the end-of-frame section check can both report the same removal.
         if (!m_removedThisFrame.insert(o).second) return;
+        if (m_new.erase(o) && !m_cache.contains(o)) return;  // made and taken out in one frame: never was in the room
         if (m_removedLogged++ < kMaxLogLinesPerKind) {
             // The object may already be freed: log from the cache, never dereference it.
             auto c = m_cache.find(o);
@@ -420,6 +448,7 @@ public:
         playtestTick();  // rate limited to ~30/s inside
         if (!ignoring()) {
             reconcileRemovals();
+            publishMade();
             sortSectioned();
             removeGhosts();
             if (selected) {
@@ -767,6 +796,7 @@ public:
     // replaced or deleted is taken out again (never sent), and removals it made are confirmed now.
     void afterUndoRedo() {
         reconcileRemovals();
+        publishMade();
         sortSectioned();
         removeGhosts();
     }
@@ -810,6 +840,9 @@ private:
         m_ghosts.clear();
         for (auto* o : m_sectioned) o->release();
         m_sectioned.clear();
+        for (auto* o : m_newOrder) o->release();
+        m_newOrder.clear();
+        m_new.clear();
         m_leftovers.clear();
         m_odd.clear();
         m_hopeless.clear();
@@ -862,6 +895,14 @@ private:
         if (dropped) log::debug("NexLevel: dropped {} undo/redo step(s) about objects changed by others", dropped);
     }
 
+    // Drawn inside the editor's level, not in a menu on top of it.
+    bool underLayer(GameObject* o) const {
+        for (CCNode* n = o->getParent(); n; n = n->getParent()) {
+            if (n == m_layer) return true;
+            if (typeinfo_cast<EditorUI*>(n) || typeinfo_cast<FLAlertLayer*>(n)) return false;
+        }
+        return false;
+    }
     // In GD's list of the level's objects.
     bool inLevel(GameObject* o) const {
         return o && m_layer->m_objects && m_layer->m_objects->containsObject(o);
@@ -887,6 +928,8 @@ private:
         if (!o) return;
         const bool listed = inLevel(o);
         const bool sectioned = inOwnSection(o);
+        // Out of the level already, and shown somewhere else: it belongs to another mod's menu now.
+        if (!listed && !sectioned && !underLayer(o)) return;
         if (listed && (sectioned || (o->m_outerSectionIndex >= 0 && o->m_middleSectionIndex >= 0 && o->m_innerSectionIndex >= 0))) {
             m_layer->removeObject(o, true);  // GD's full removal (groups, sections, screen)
             return;
@@ -896,7 +939,7 @@ private:
         if (listed) m_layer->m_objects->removeObject(o, false);
         if (o->getParent()) o->removeFromParentAndCleanup(false);
         o->release();
-        log::warn("NexLevel: object {} removed by hand (in list: {}, in section: {})", o->m_objectID, listed, sectioned);
+        if (m_byHandLogged++ < 50) log::warn("NexLevel: object {} removed by hand (in list: {}, in section: {})", o->m_objectID, listed, sectioned);
     }
 
     // Exact copy (same save string) of an object this editor tracks for the room.
@@ -1215,6 +1258,9 @@ private:
     std::unordered_map<GameObject*, nls::NetId> m_objToId;
     std::unordered_map<nls::NetId, GameObject*, nls::NetIdHash> m_idToObj;
     std::unordered_set<GameObject*> m_dirty;
+    std::unordered_set<GameObject*> m_new;   // made in this frame, not sorted out yet: see onMade()
+    std::vector<GameObject*> m_newOrder;     // the same in order (one reference each)
+    std::size_t m_byHandLogged = 0;
     std::unordered_set<GameObject*> m_pendingRemoval;
     std::unordered_set<GameObject*> m_removedThisFrame;
     std::unordered_set<nls::NetId, nls::NetIdHash> m_deferred;
@@ -1376,13 +1422,13 @@ class $modify(NLLevelEditorLayer, LevelEditorLayer) {
 
     GameObject* createObject(int key, CCPoint position, bool noUndo) {
         auto obj = LevelEditorLayer::createObject(key, position, noUndo);
-        if (g_tracker) g_tracker->onCreated(obj, "createObject");
+        if (g_tracker) g_tracker->onMade(obj);
         return obj;
     }
 
     CCArray* createObjectsFromString(nexlevel::mod::compat::GdString const& str, bool noUndo, bool noLimit) {
         auto objs = LevelEditorLayer::createObjectsFromString(str, noUndo, noLimit);
-        if (g_tracker) forEachObject(objs, [](GameObject* o) { g_tracker->onCreated(o, "createObjectsFromString"); });
+        if (g_tracker) forEachObject(objs, [](GameObject* o) { g_tracker->onMade(o); });
         return objs;
     }
 

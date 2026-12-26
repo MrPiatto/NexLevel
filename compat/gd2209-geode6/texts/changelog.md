@@ -1,3 +1,7 @@
+# v2.2.1
+- **Fixed heavy lag and empty previews with Object Workshop** (and other mods that show objects in their own menus) while in a room: opening a page sent every preview to everyone as real objects, and then took them out of the menu.
+- The mouse pointers of the other players move smoothly.
+
 # v2.2.0
 - **Fixed duplicated objects**, above all after a long time in a room:
   - Changes that arrived at the very moment the connection dropped were never shown, so old objects stayed on your screen after "Reconnected".

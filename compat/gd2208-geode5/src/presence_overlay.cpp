@@ -113,6 +113,8 @@ struct Pool {
 
 struct Pointer {
     CCNode* node = nullptr;
+    CCPoint at;
+    std::chrono::steady_clock::time_point moved{};
 };
 struct Pin {
     CCNode* node = nullptr;   // the pin itself, tip at (0, 0)
@@ -351,8 +353,13 @@ public:
                 if (!ptr.node) continue;
                 pointed[p.peer] = true;
                 ptr.node->setVisible(true);
-                // Exactly where it was sent. It grows a little with the zoom, and is never tiny.
-                ptr.node->setPosition({p.cx, p.cy});
+                // Positions come about 16 times a second: it glides to the newest one (within a tenth of a
+                // second), and jumps when it is new or far away. It grows a little with the zoom, never tiny.
+                const CCPoint to{p.cx, p.cy};
+                const float gone = std::chrono::duration<float>(now - ptr.moved).count();
+                ptr.at = gone > .5f || to.getDistance(ptr.at) > 600.f ? to : ptr.at + (to - ptr.at) * (1.f - std::exp(-gone * 22.f));
+                ptr.moved = now;
+                ptr.node->setPosition(ptr.at);
                 ptr.node->setScale(std::max(.75f, px));
             }
         }
