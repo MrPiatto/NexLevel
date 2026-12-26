@@ -1,4 +1,6 @@
 # v2.2.1
+- **Fixed duplicated objects that disappeared when selected:** when someone else changed an object, its old version could stay on your screen.
+- NexLevel no longer replaces objects when Geometry Dash only renumbers them by itself (this happened on every save, and made more of those copies).
 - **Fixed heavy lag and empty previews with Object Workshop** (and other mods that show objects in their own menus) while in a room: opening a page sent every preview to everyone as real objects, and then took them out of the menu.
 - The mouse pointers of the other players move smoothly.
 

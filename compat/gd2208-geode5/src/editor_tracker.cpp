@@ -273,6 +273,19 @@ public:
         }
     }
 
+    // GD renumbers key 155 by itself, on many objects at once (each time the level is saved): alone it
+    // is not an edit. Sending it made the others replace those objects for nothing.
+    static constexpr int kOrderKey = 155;
+    static bool onlyOrder(const nls::PropDiff& d) {
+        return std::all_of(d.changed.begin(), d.changed.end(), [](auto const& c) { return c.first == kOrderKey; }) &&
+               std::all_of(d.removed.begin(), d.removed.end(), [](int k) { return k == kOrderKey; });
+    }
+    static nls::PropMap withoutOrder(nls::PropMap p) {
+        p.erase(kOrderKey);
+        return p;
+    }
+    static std::string contentOf(nls::PropMap const& p) { return nls::toSaveString(withoutOrder(p)); }
+
     // Idempotent: createObject also goes through addToSection, so a known object is ignored.
     void onCreated(GameObject* o, const char* via) {
         if (!o || ignoring() || !m_armed || m_cache.contains(o) || isUnderEditorUI(o)) return;
@@ -468,7 +481,10 @@ public:
                 if (it == m_cache.end()) continue;
                 auto now = read(o);
                 auto d = nls::diffProps(it->second, now);
-                if (d.empty()) continue;
+                if (onlyOrder(d)) {
+                    it->second = std::move(now);
+                    continue;
+                }
                 ++changedTotal;
                 if (changedLogged++ < kMaxLogLinesPerKind) {
                     log::debug("NexLevel diff: changed uid={} id={}: {}", o->m_uniqueID, o->m_objectID, nls::describe(d));
@@ -564,7 +580,10 @@ public:
             }
             auto now = read(o);
             auto d = nls::diffProps(it->second, now);
-            if (d.empty()) continue;
+            if (onlyOrder(d)) {
+                it->second = std::move(now);
+                continue;
+            }
             log::debug("NexLevel diff: sweep found a change uid={} id={}: {}", o->m_uniqueID, o->m_objectID, nls::describe(d));
             publishChange(o, now, d);
             it->second = std::move(now);
@@ -606,13 +625,7 @@ public:
             if (spawnable(state.props) && !skipIncoming(state.props)) check(id);  // in the room, not here
         }
         m_odd = std::move(odd);
-        // Replaced or deleted objects GD still shows in a section.
-        for (auto& [o, _] : m_graveyard) {
-            if (inOwnSection(o)) addGhost(o);
-        }
-        for (auto& [o, _] : m_gone) {
-            if (!m_cache.contains(o) && inOwnSection(o)) addGhost(o);
-        }
+        findStrays();
         if (fix.empty()) return;
         log::warn("NexLevel: {} object(s) didn't match the room, putting them right", fix.size());
         applyRemote(fix);
@@ -676,7 +689,7 @@ public:
         byContent.reserve(view->objects().size());
         for (const auto& [id, state] : view->objects()) {
             if (nls::isLevelSettings(id) || !spawnable(state.props) || skipIncoming(state.props)) continue;
-            byContent[nls::toSaveString(state.props)].push_back(id);
+            byContent[contentOf(state.props)].push_back(id);
         }
         std::vector<GameObject*> extras;
         std::size_t matched = 0;
@@ -686,7 +699,7 @@ public:
                 cachePut(o, std::move(props));
                 return;
             }
-            auto it = byContent.find(nls::toSaveString(props));
+            auto it = byContent.find(contentOf(props));
             if (it == byContent.end() || it->second.empty()) {
                 extras.push_back(o);
                 return;
@@ -777,7 +790,7 @@ public:
                 continue;
             }
             auto cached = m_cache.find(obj);
-            if (cached != m_cache.end() && cached->second == state->props) continue;  // already up to date
+            if (cached != m_cache.end() && onlyOrder(nls::diffProps(cached->second, state->props))) continue;  // already up to date
             if (obj->m_isSelected) {  // don't yank an object out from under the local user
                 m_deferred.insert(id);
                 continue;
@@ -812,7 +825,7 @@ public:
             }
             o->release();
         }
-        log::info("NexLevel: took {} replaced object(s) back out after undo/redo", ghosts.size());
+        log::info("NexLevel: took {} replaced or deleted object(s) back out", ghosts.size());
     }
 
 private:
@@ -921,13 +934,54 @@ private:
         const int count = (*sizes[a])[b];
         return vec && c < count && static_cast<std::size_t>(c) < vec->size() && (*vec)[c] == o;
     }
+    // Where the object really is in GD's sections, wherever its own indexes point (they can be reset
+    // while a section still holds it). Only compares pointers. False: in none.
+    bool fixSectionIndex(GameObject* o) {
+        const auto& secs = m_layer->m_sections;
+        const auto& sizes = m_layer->m_sectionSizes;
+        for (std::size_t a = 0; a < secs.size() && a < sizes.size(); ++a) {
+            if (!secs[a] || !sizes[a]) continue;
+            for (std::size_t b = 0; b < secs[a]->size() && b < sizes[a]->size(); ++b) {
+                auto* vec = (*secs[a])[b];
+                if (!vec) continue;
+                const std::size_t count = std::min(vec->size(), static_cast<std::size_t>(std::max(0, (*sizes[a])[b])));
+                for (std::size_t c = 0; c < count; ++c) {
+                    if ((*vec)[c] != o) continue;
+                    o->m_outerSectionIndex = static_cast<int>(a);
+                    o->m_middleSectionIndex = static_cast<int>(b);
+                    o->m_innerSectionIndex = static_cast<int>(c);
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+    // Replaced or deleted objects that a section still holds: GD draws them again (a duplicate on this
+    // screen only, gone as soon as it is touched).
+    void findStrays() {
+        if (m_buried.empty() && m_gone.empty()) return;
+        const auto& secs = m_layer->m_sections;
+        const auto& sizes = m_layer->m_sectionSizes;
+        for (std::size_t a = 0; a < secs.size() && a < sizes.size(); ++a) {
+            if (!secs[a] || !sizes[a]) continue;
+            for (std::size_t b = 0; b < secs[a]->size() && b < sizes[a]->size(); ++b) {
+                auto* vec = (*secs[a])[b];
+                if (!vec) continue;
+                const std::size_t count = std::min(vec->size(), static_cast<std::size_t>(std::max(0, (*sizes[a])[b])));
+                for (std::size_t c = 0; c < count; ++c) {
+                    auto* o = (*vec)[c];
+                    if (o && !m_cache.contains(o) && (m_buried.contains(o) || m_gone.contains(o))) addGhost(o);
+                }
+            }
+        }
+    }
     // Takes an object out of the level and off the screen, whatever state GD left it in. An object
     // GD had already taken out of the level list but left in a section stayed visible (a duplicate
     // on this screen) and GD kept adding it back every frame.
     void removeFromLevel(GameObject* o) {
         if (!o) return;
         const bool listed = inLevel(o);
-        const bool sectioned = inOwnSection(o);
+        const bool sectioned = inOwnSection(o) || fixSectionIndex(o);
         // Out of the level already, and shown somewhere else: it belongs to another mod's menu now.
         if (!listed && !sectioned && !underLayer(o)) return;
         if (listed && (sectioned || (o->m_outerSectionIndex >= 0 && o->m_middleSectionIndex >= 0 && o->m_innerSectionIndex >= 0))) {
@@ -947,10 +1001,10 @@ private:
         if (!linked() || localOnly(o)) return false;
         if (m_cacheStrings.empty() && !m_cache.empty()) {
             for (const auto& [obj, props] : m_cache) {
-                if (m_objToId.contains(obj)) m_cacheStrings.insert(nls::toSaveString(props));
+                if (m_objToId.contains(obj)) m_cacheStrings.insert(contentOf(props));
             }
         }
-        return m_cacheStrings.contains(nls::toSaveString(read(o)));
+        return m_cacheStrings.contains(contentOf(read(o)));
     }
     void removeLeftovers() {
         if (m_leftovers.empty()) return;
@@ -990,7 +1044,8 @@ private:
 
     // Only the position changed (the most common remote edit): the object is moved where it is,
     // like GD's own move, instead of being deleted and created again.
-    bool moveInPlace(GameObject* o, const nls::PropMap& before, const nls::PropMap& after) {
+    bool moveInPlace(GameObject* o, const nls::PropMap& was, const nls::PropMap& is) {
+        const auto before = withoutOrder(was), after = withoutOrder(is);
         if (before.size() != after.size()) return false;
         for (auto b = before.begin(), a = after.begin(); b != before.end(); ++b, ++a) {
             if (b->first != a->first) return false;

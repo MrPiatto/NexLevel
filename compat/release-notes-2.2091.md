@@ -1,6 +1,6 @@
 # NexLevel 2.2 (Geometry Dash 2.2091)
 
-**v2.2.1:** fixed heavy lag and empty previews when Object Workshop (or another mod that shows objects in its menus) is used in a room, and smoother mouse pointers. New in 2.2:
+**v2.2.1:** fixed duplicated objects that disappeared when selected, fixed heavy lag and empty previews when Object Workshop (or another mod that shows objects in its menus) is used in a room, and smoother mouse pointers. New in 2.2:
 
 - **Fixed duplicated objects** after a long time in a room, a lost connection, undo, or deleting while others edit. NexLevel now keeps comparing your editor with the room and puts right anything that differs.
 - **New look for the whole mod and for the editor:** selections, locks, views, mouse pointers and Look here.
