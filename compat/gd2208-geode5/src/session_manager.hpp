@@ -100,6 +100,7 @@ public:
     bool isAttached(const IEditorBridge* bridge) const { return bridge && bridge == m_editor && inSession(); }
     void detachEditor(IEditorBridge* bridge);
     bool isRoomLevel(GJGameLevel* level) const;  // host: the level the room was opened from
+    GJGameLevel* roomLevel() const { return m_roomLevel; }  // the same level (null: not hosting)
     // Called by LevelEditorLayer::init before GD reads the level: the host's room level gets the
     // latest room state written into it, so the editor opens it directly (fast) and only pairs objects.
     void beforeEditorLoads(GJGameLevel* level);

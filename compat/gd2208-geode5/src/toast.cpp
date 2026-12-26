@@ -3,6 +3,7 @@
 // GD (bindings 2.2091): FMODAudioEngine::playEffect(path, speed, unknown, volume).
 #include "toast.hpp"
 #include "community_client.hpp"
+#include "hosting_badge.hpp"
 
 #include "session_manager.hpp"
 
@@ -225,7 +226,7 @@ public:
             m_cards.back()->removeFromParent();
             m_cards.pop_back();
         }
-        card->setPosition({win.width + 4.f, win.height - kMargin - card->getContentSize().height});
+        card->setPosition({win.width + 4.f, win.height - kMargin - m_space - card->getContentSize().height});
         layout();
 
         if (sound && Mod::get()->getSettingValue<bool>("toast-sound")) {
@@ -235,10 +236,15 @@ public:
 
 private:
     std::vector<ToastCard*> m_cards;  // newest first; owned as children
+    float m_space = 0.f;              // taken by the Hosting card, above them
 
     void step(float dt) {
         setVisible(!playingQuietly());  // cards already up when a level starts wait too
         if (!isVisible()) return;
+        if (const float space = hostingCardSpace(); space != m_space) {
+            m_space = space;
+            layout();
+        }
         std::vector<ToastCard*> gone;
         for (auto* c : m_cards) {
             if (c->step(dt)) gone.push_back(c);
@@ -248,7 +254,7 @@ private:
 
     void layout() {
         const auto win = CCDirector::sharedDirector()->getWinSize();
-        float y = win.height - kMargin;
+        float y = win.height - kMargin - m_space;
         for (auto* card : m_cards) {
             const auto size = card->getContentSize();
             card->stopActionByTag(7);

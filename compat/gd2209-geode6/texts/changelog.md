@@ -1,3 +1,6 @@
+# v2.3.0
+- **Hosting card:** when you leave the editor and your room is still open, a card in the top-right corner shows who is inside, the room code, and buttons to go back to the editor or close the room. Tap "-" to make it small. It is never there while you play a level.
+
 # v2.2.1
 - **Fixed duplicated objects that disappeared when selected:** when someone else changed an object, its old version could stay on your screen.
 - NexLevel no longer replaces objects when Geometry Dash only renumbers them by itself (this happened on every save, and made more of those copies).
