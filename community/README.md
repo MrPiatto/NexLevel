@@ -26,6 +26,8 @@ star (`"badges": ["dev"]`).
 | GET / POST | /v1/forum | POST | `?category=`, `?q=` / new post |
 | GET | /v1/forum/{id} | - | post + replies |
 | POST | /v1/forum/{id}/reply | yes | reply |
+| GET | /v1/site | - | what the website shows (`{"open": false}` while it is off) |
+| GET, PUT | /v1/admin/site | owner | website: `open`, `title`, `line`, `banner`, `video` (YouTube), `online`, `levels` |
 | POST | /v1/report | yes | `{kind: post\|recruit\|showcase\|profile, target, reason}` |
 | GET | /v1/notifications, POST /v1/notifications/read | yes | |
 | GET, POST | /v1/admin/staff; DELETE /v1/admin/staff/{id} | staff (changes: owner) | staff list, roles (`helper`, `moderator`, `admin`) and `perms` |
@@ -65,6 +67,13 @@ community.forg3studios.online {
 
 systemd: see `nexlevel-community.service`. `install.sh <domain>` sets up all of it on Ubuntu
 (python3, Caddy, the service user, the service).
+
+## Website
+
+`site/` is the website (plain files, no build step). Caddy serves it at `nexlevel.forg3studios.online`
+and passes only `GET /v1/site` and `GET /v1/image/{id}` to this server. The owner turns it on and
+changes it in the game: Staff panel > Website. Room links look like `/join#CODE`: what comes after
+`#` stays in the browser, so room codes never reach the server.
 
 ## Tests
 

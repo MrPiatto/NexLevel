@@ -79,6 +79,7 @@ protected:
     void onJoin(cocos2d::CCObject*);
     void onPaste(cocos2d::CCObject*);
     void onCopy(cocos2d::CCObject*);
+    void onCopyLink(cocos2d::CCObject*);
     void onLeave(cocos2d::CCObject*);
     void onKick(cocos2d::CCObject* sender);
     void onManage(cocos2d::CCObject* sender);

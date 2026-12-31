@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NexLevel - build Geometry Dash levels together</title>
+<meta name="description" content="Free Geometry Dash mod. Open a room, send a code, and your friends are in your editor.">
+<meta property="og:title" content="NexLevel - build Geometry Dash levels together">
+<meta property="og:description" content="Free mod. Open a room, send a code, and your friends are in your editor.">
+<meta property="og:image" content="https://nexlevel.forg3studios.online/img/card.jpg">
+<meta property="og:type" content="website">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#4b14c9">
+<link rel="icon" href="/img/icon.png">
+<link rel="preload" href="/fonts/chakra-petch-latin-700-italic.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/style.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#install">Skip to install</a>
+
+<p class="banner" id="banner" hidden></p>
+
+<div id="home">
+<header class="hero" id="hero">
+  <canvas id="stage" aria-hidden="true"></canvas>
+  <nav class="top" aria-label="Main">
+    <img src="/img/wordmark.webp" width="840" height="263" alt="NexLevel by Forg3 Studios">
+    <ul>
+      <li><a href="#install">Install</a></li>
+      <li data-when="levels" hidden><a href="#levels">Levels</a></li>
+      <li><a href="#news">What's new</a></li>
+      <li data-when="discord" hidden><a data-discord rel="noopener">Discord</a></li>
+    </ul>
+  </nav>
+  <div class="pitch">
+    <h1 id="title">Build the same level, at the same time.</h1>
+    <p id="line">NexLevel is a free Geometry Dash mod. Open a room, send a code, and your friends are in your editor.</p>
+    <div class="actions">
+      <a class="btn main" data-download>Download for Windows</a>
+      <a class="btn" href="/join">I have a room code</a>
+    </div>
+    <p class="online" id="online" hidden></p>
+  </div>
+  <p class="hint" id="hint">Click the grid. You're in the room too.</p>
+</header>
+
+<main>
+<section class="video" id="video" hidden>
+  <button type="button" id="play"><span>Play the video</span></button>
+</section>
+
+<section id="install" class="wrap">
+  <h2>Install it in three steps</h2>
+  <ol class="steps">
+    <li>
+      <h3>Get Geode</h3>
+      <p>It's the mod loader for Geometry Dash. You need Geode v6 and Geometry Dash 2.2091, the version on Steam.</p>
+      <a class="btn" href="https://geode-sdk.org/install" rel="noopener">Get Geode</a>
+    </li>
+    <li>
+      <h3>Download NexLevel</h3>
+      <p>One small file that ends in <code>.geode</code>. Don't open it, you only have to move it.</p>
+      <a class="btn" data-download>Download for Windows</a>
+    </li>
+    <li>
+      <h3>Put it in the mods folder</h3>
+      <p>In Steam, right-click Geometry Dash, then Manage, Browse local files. Move the file into this folder and restart the game.</p>
+      <code class="path">Geometry Dash\geode\mods</code>
+    </li>
+  </ol>
+  <p class="after">Then open the main menu: the NexLevel logo is at the top right. Everyone in a room needs the mod.</p>
+</section>
+
+<section class="room">
+  <div class="wrap">
+  <h2>What you can do in a room</h2>
+  <dl>
+    <div><dt>See everyone work</dt><dd>Each player has a colour, a pointer with their name and an outline around what they select.</dd></div>
+    <div><dt>Share everything</dt><dd>Objects, triggers, groups, colours, song and level settings stay the same for all of you.</dd></div>
+    <div><dt>Lock your part</dt><dd>Only you and the host can change the objects you lock.</dd></div>
+    <div><dt>Watch a playtest live</dt><dd>When someone tests the level, their icon runs through your editor.</dd></div>
+    <div><dt>Keep control</dt><dd>The host can kick, ban, or let someone only watch. The level stays with the host.</dd></div>
+    <div><dt>Undo a disaster</dt><dd>See who changed what, and go back to a restore point.</dd></div>
+  </dl>
+  <p class="also">No friends online? Find decorators, layout builders and playtesters in Recruit, inside the mod.</p>
+  </div>
+</section>
+
+<section id="levels" class="wrap" data-when="levels" hidden>
+  <h2>Levels from the community</h2>
+  <ul class="levels" id="levelList"></ul>
+</section>
+
+<section id="creators" class="wrap creators">
+  <h2 id="creatorsLine">They make videos about NexLevel</h2>
+  <ul id="creatorList"></ul>
+  <p id="creatorsInvite">Made a video about NexLevel? You can be here too. <a data-when="discord" data-discord hidden rel="noopener">Tell us on Discord</a></p>
+</section>
+
+<section id="news" class="wrap news">
+  <h2>What's new</h2>
+  <div id="newsList"><p>The full list of changes is on <a href="https://github.com/MrPiatto/NexLevel/releases" rel="noopener">GitHub</a>.</p></div>
+</section>
+
+<section class="wrap faq">
+  <h2>Before you download</h2>
+  <details><summary>Is it really free?</summary><p>Yes. Hosting and joining are both free.</p></details>
+  <details><summary>Can the people I invite steal my level?</summary><p>The level is saved only by the host. When the room closes, everyone else leaves it. Still, only send the code to people you trust.</p></details>
+  <details><summary>Do I have to open ports or share my IP address?</summary><p>No. The code is all your friends need, and it works on home internet and mobile data.</p></details>
+  <details><summary>Does it work on Mac, Android or iPhone?</summary><p>Not yet. NexLevel is only for Windows for now.</p></details>
+  <details><summary>How do I know it's safe?</summary><p>The code is public, so anyone can read it on <a href="https://github.com/MrPiatto/NexLevel" rel="noopener">GitHub</a>. Only download NexLevel from there or from this page.</p></details>
+</section>
+</main>
+</div>
+
+<main id="join" class="join" hidden>
+  <a href="/"><img src="/img/wordmark.webp" width="840" height="263" alt="NexLevel home page"></a>
+  <div id="joinCode" hidden>
+    <h1>You're invited to build</h1>
+    <p>This is the code of the room. Copy it, you'll paste it in the game.</p>
+    <output id="code"></output>
+    <button type="button" class="btn main" id="copy">Copy code</button>
+    <div class="ways">
+      <section>
+        <h2>You have NexLevel</h2>
+        <p>In Geometry Dash, tap the NexLevel logo at the top right of the main menu. Paste the code and press Join.</p>
+      </section>
+      <section>
+        <h2>You don't have it yet</h2>
+        <p>It's a free mod for Windows and takes a couple of minutes. Keep this page open for the code.</p>
+        <a class="btn" href="/#install" target="_blank">Show me how to install it</a>
+      </section>
+    </div>
+  </div>
+  <form id="joinForm" hidden>
+    <h1>Enter a room code</h1>
+    <p>The host finds it in the NexLevel menu.</p>
+    <label for="codeInput">Room code</label>
+    <input id="codeInput" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="120" placeholder="ABCDE-12345">
+    <p class="error" id="codeError" role="alert"></p>
+    <button class="btn main">Continue</button>
+  </form>
+</main>
+
+<main id="closed" class="join" hidden>
+  <img src="/img/wordmark.webp" width="840" height="263" alt="NexLevel">
+  <h1>The website is closed for now</h1>
+  <p>NexLevel still works. You can download it from GitHub.</p>
+  <a class="btn main" href="https://github.com/MrPiatto/NexLevel/releases/latest" rel="noopener">Open GitHub</a>
+</main>
+
+<footer>
+  <p>NexLevel is made by Forg3 Studios. It's a fan-made mod, not connected to RobTop Games or Geode.</p>
+  <p><a href="https://github.com/MrPiatto/NexLevel" rel="noopener">GitHub</a> <a href="https://github.com/MrPiatto/NexLevel/issues" rel="noopener">Report a bug</a> <a data-when="discord" data-discord hidden rel="noopener">Discord</a></p>
+</footer>
+</body>
+</html>

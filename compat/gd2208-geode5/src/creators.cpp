@@ -48,7 +48,7 @@ std::vector<Creator> builtIn() {
 
 std::vector<Creator> g_creators = builtIn();
 bool g_loaded = false;
-std::string g_line = "They make videos about NexLevel", g_discord;
+std::string g_line = "They make videos about NexLevel", g_discord, g_site;
 bool g_invite = true;
 int g_changes = 0;                                 // goes up when any of these change
 std::chrono::steady_clock::time_point g_nextAsk{};  // the server is asked again at most once a minute
@@ -467,7 +467,10 @@ void setCreators(matjson::Value const& body) {
     g_invite = body["invite"].asBool().unwrapOr(true);
     const auto link = body["discord"].asString().unwrapOr("");
     g_discord = link.rfind("https://discord.gg/", 0) == 0 || link.rfind("https://discord.com/invite/", 0) == 0 ? link : "";
+    const auto site = body["site"].asString().unwrapOr("");
+    g_site = site.rfind("https://", 0) == 0 ? site : "";
     ++g_changes;
 }
+std::string roomLink(std::string const& code) { return g_site.empty() ? "" : g_site + "/join#" + code; }
 
 } // namespace nexlevel::mod

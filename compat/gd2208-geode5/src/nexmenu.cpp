@@ -140,7 +140,7 @@ void NexMenu::keyDown(enumKeyCodes key, double timestamp) {
 std::string NexMenu::structure() const {
     auto* sm = SessionManager::get();
     std::string s = std::to_string(static_cast<int>(m_tab)) + "|" + std::to_string(static_cast<int>(sm->role())) + "|" +
-                    (sm->roomCode() ? "c" : "-") + "|" + (m_showIp ? "i" : "-");
+                    (sm->roomCode() ? "c" : "-") + (roomLink("").empty() ? "-" : "w") + "|" + (m_showIp ? "i" : "-");
     for (auto& p : sm->peers()) s += "|" + std::to_string(p.id) + p.name + (p.viewOnly ? "v" : "");
     if (m_tab == Tab::History) s += "|h" + std::to_string(sm->historyCount());
     if (m_tab == Tab::Players) s += "|" + std::to_string(sm->presences().size()) + "|f" + std::to_string(sm->following().value_or(0));
@@ -373,6 +373,9 @@ void NexMenu::buildRoom() {
         m_codeText = addText("Preparing...", 21.f, 30.f, kContentTop - 34.f, kit::kText, 1);
         m_onlineText = addText("", 7.f, 30.f, kContentTop - 56.f, kit::kMuted);
         addButton(kit::button("Copy", {86.f, 24.f}, kit::Style::Primary, this, menu_selector(NexMenu::onCopy), 10.f), W - 72.f, kContentTop - 28.f);
+        if (!roomLink("").empty()) {  // the website is on
+            addButton(kit::button("Copy link", {74.f, 24.f}, kit::Style::Secondary, this, menu_selector(NexMenu::onCopyLink), 8.5f), W - 157.f, kContentTop - 28.f);
+        }
         using V = SessionManager::Visibility;
         const auto vis = sm->visibility();
         auto* chip = kit::chip(vis == V::Public ? "Public" : vis == V::Private ? "Private" : "Hidden",
@@ -824,7 +827,11 @@ void NexMenu::onJoin(CCObject*) {
 void NexMenu::onPaste(CCObject*) {
     if (!m_codeInput) return;
     std::string cleaned;
-    for (char c : utils::clipboard::read()) {
+    std::string copied = utils::clipboard::read();
+    for (const char* mark : {"/join#", "/join/"}) {  // a room link from the website: only the code after it
+        if (const auto at = copied.find(mark); at != std::string::npos) copied = copied.substr(at + 6);
+    }
+    for (char c : copied) {
         if (std::isalnum(static_cast<unsigned char>(c)) || c == '-') cleaned += c;
     }
     m_codeInput->setString(cleaned.substr(0, 20));
@@ -835,6 +842,14 @@ void NexMenu::onCopy(CCObject*) {
         utils::clipboard::write(*code);
         notify("Room code copied", NotificationIcon::Success);
     }
+}
+
+void NexMenu::onCopyLink(CCObject*) {
+    const auto code = SessionManager::get()->roomCode();
+    const auto link = code ? roomLink(*code) : std::string();
+    if (link.empty()) return;
+    utils::clipboard::write(link);
+    notify("Link copied - it shows your friends how to join", NotificationIcon::Success);
 }
 
 void NexMenu::onLeave(CCObject*) {

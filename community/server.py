@@ -72,7 +72,12 @@ LIMITS = {
 # The Creators column until the owner changes it (Staff panel > Creators).
 CREATORS = {"line": "They make videos about NexLevel", "invite": True, "discord": "",
             "creators": [{"name": "KingZac", "handle": "kingzac6374", "account": 0, "pic": 0}]}
-MAX = {"creator": 32, "line": 40, "link": 60, "team_name": 30, "team_role": 20, "note": 300, "dm": 500, "code": 24, "notice": 140, "title": 80, "body": 2000, "about": 300, "level_name": 40, "info": 80, "credits": 120, "message": 300, "reason": 300}
+# The website until the owner changes it (Staff panel > Website).
+SITE_URL = os.environ.get("NEXLEVEL_SITE", "https://nexlevel.forg3studios.online")
+SITE = {"open": False, "title": "Build the same level, at the same time.",
+        "line": "NexLevel is a free Geometry Dash mod. Open a room, send a code, and your friends are in your editor.",
+        "banner": "", "video": "", "online": True, "levels": False}
+MAX = {"site_title": 60, "site_line": 160, "banner": 100, "video": 120, "creator": 32, "line": 40, "link": 60, "team_name": 30, "team_role": 20, "note": 300, "dm": 500, "code": 24, "notice": 140, "title": 80, "body": 2000, "about": 300, "level_name": 40, "info": 80, "credits": 120, "message": 300, "reason": 300}
 
 SCHEMA = """
 PRAGMA journal_mode=WAL;
@@ -1035,7 +1040,8 @@ class Community:
             face = self.avatar_of(c["account"]) if c["account"] else {}  # their NexLevel picture, once approved
             out.append({"name": c["name"], "handle": c["handle"], "gd": self.name_of(c["account"]) if c["account"] else "", "pic": c["pic"],
                         "image_id": c["pic"] or (face.get("image_id", 0) if face.get("type") == "image" else 0)})
-        return {"line": saved["line"], "invite": saved["invite"], "discord": saved["discord"], "creators": out}
+        return {"line": saved["line"], "invite": saved["invite"], "discord": saved["discord"], "creators": out,
+                "site": SITE_URL if self.site_settings()["open"] else ""}  # the mod offers room links only while the site is on
 
     def creators_set(self, me: int, body):
         """The whole column at once."""
@@ -1079,6 +1085,50 @@ class Community:
         self.owner_only(me)
         data = clean_png(body.get("png"), 256, 256, 200 * 1024)
         return {"id": self.run("INSERT INTO images(author, data, created, kind) VALUES (?,?,?,'creator')", me, data, now())}
+
+    # -- the website: static pages (community/site) that ask here what to show
+    def site_settings(self):
+        r = self.one("SELECT value FROM settings WHERE key='site'")
+        return dict(SITE, **(json.loads(r["value"]) if r else {}))
+
+    def site(self):
+        """Everything the website shows. Public: only what anyone may see."""
+        s = self.site_settings()
+        out = {k: s[k] for k in SITE}
+        if not s["open"]:
+            return {"open": False}
+        c = self.creators()
+        out["creators"] = [{"name": x["name"], "handle": x["handle"], "image_id": x["image_id"]} for x in c["creators"]]
+        out["creators_line"], out["creators_invite"], out["discord"] = c["line"], c["invite"], c["discord"]
+        out["online"] = sum(1 for a in list(self.presence) if self.online(a)) if s["online"] else None
+        out["levels"] = []
+        if s["levels"]:  # the most liked ones with a picture
+            rows = self.q("""SELECT s.*, (SELECT COUNT(*) FROM likes l WHERE l.showcase_id=s.id) AS likes FROM showcase s
+                             JOIN images i ON i.id=s.image_id AND i.hidden=0 JOIN accounts a ON a.account_id=s.author AND a.banned=0
+                             WHERE s.hidden=0 ORDER BY likes DESC, s.id DESC LIMIT 6""")
+            out["levels"] = [{"name": r["level_name"], "level_id": r["level_id"], "difficulty": r["difficulty"], "credits": r["credits"],
+                              "author": self.name_of(r["author"]), "likes": r["likes"], "image_id": r["image_id"]} for r in rows]
+        return out
+
+    def site_edit(self, me: int):
+        self.owner_only(me)
+        return {"site": self.site_settings(), "url": SITE_URL}
+
+    def site_set(self, me: int, body):
+        self.owner_only(me)
+        old = self.site_settings()
+        new = {k: bool(body.get(k, old[k])) for k in ("open", "online", "levels")}
+        new["title"] = clean_text(body.get("title", old["title"]), "site_title", required=False) or SITE["title"]
+        new["line"] = clean_text(body.get("line", old["line"]), "site_line", required=False) or SITE["line"]
+        new["banner"] = clean_text(body.get("banner", old["banner"]), "banner", required=False)
+        link = clean_text(body.get("video", old["video"]), "video", required=False)
+        m = re.fullmatch(r"https?://(?:www\.|m\.)?(?:youtube\.com/(?:watch\?(?:[^#]*&)?v=|shorts/)|youtu\.be/)([A-Za-z0-9_-]{11})(?:[?&#/].*)?", link)
+        if link and not m:
+            raise ApiError(400, "The video must be a YouTube link")
+        new["video"] = f"https://youtu.be/{m[1]}" if m else ""
+        self.run("INSERT INTO settings(key, value) VALUES ('site', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", json.dumps(new))
+        self.log(me, "website changed", None, "on" if new["open"] else "off")
+        return self.site_edit(me)
 
     # -- level pictures (taken by the mod in the editor): small PNGs
     def image_upload(self, me: int, body):
@@ -1713,6 +1763,9 @@ class Community:
             ("GET", r"/v1/creators", lambda m, b, p, h: self.creators()),
             ("PUT", r"/v1/admin/creators", lambda m, b, p, h: self.creators_set(need(h), b)),
             ("POST", r"/v1/admin/creators/picture", lambda m, b, p, h: self.creators_picture(need(h), b)),
+            ("GET", r"/v1/site", lambda m, b, p, h: self.site()),
+            ("GET", r"/v1/admin/site", lambda m, b, p, h: self.site_edit(need(h))),
+            ("PUT", r"/v1/admin/site", lambda m, b, p, h: self.site_set(need(h), b)),
             ("GET", r"/v1/account", lambda m, b, p, h: self.account_named(p)),
             ("GET", r"/v1/recruit", lambda m, b, p, h: self.recruit_list(p, h)),
             ("POST", r"/v1/recruit", lambda m, b, p, h: self.recruit_create(need(h), b)),

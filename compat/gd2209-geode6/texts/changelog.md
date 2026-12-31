@@ -1,3 +1,6 @@
+# v2.4.0
+- **Room links:** press **Copy link** next to the room code and send it to your friends. The page shows them the code and, if they don't have NexLevel yet, how to install it. You can also paste the whole link in "Join a room".
+
 # v2.3.0
 - **Hosting card:** when you leave the editor and your room is still open, a card in the top-right corner shows who is inside, the room code, and buttons to go back to the editor or close the room. Tap "-" to make it small. It is never there while you play a level.
 

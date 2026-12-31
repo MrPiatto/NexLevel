@@ -38,6 +38,7 @@
 #include <iterator>
 #include <functional>
 #include <map>
+#include <array>
 #include <optional>
 #include <typeinfo>
 #include <set>
@@ -2555,7 +2556,7 @@ public:
 
 private:
     static constexpr float kW = 460.f, kH = 290.f;
-    enum TabId { Users, Pictures, Reports, Content, Team, Log, Notice, CreatorsTab };
+    enum TabId { Users, Pictures, Reports, Content, Team, Log, Notice, CreatorsTab, WebsiteTab };
     enum Act { Warn, Mute1, Mute24, Mute168, Unmute, Ban24, Ban168, BanForever, Unban, RemovePic, BlockPics, ClearBio, HidePosts, Logout, SaveNote };
     int m_tab = Users;
     int m_kind = 0;  // content: posts, requests, works; pictures: sent ones, profile pictures
@@ -2570,7 +2571,11 @@ private:
     std::string m_query;
     matjson::Value m_creators;      // the Creators column as saved: list, line, box, Discord link
     std::optional<arc::TaskHandle<void>> m_pick;
-    float m_offsets[8] = {};
+    float m_offsets[9] = {};
+    matjson::Value m_site;          // the website as saved
+    std::string m_siteUrl;
+    std::array<TextInput*, 4> m_siteInputs{};
+    std::optional<std::array<std::string, 4>> m_siteTyped;
     TextInput* m_input = nullptr;   // search / new staff / notice text
     TextInput* m_input2 = nullptr;  // staff note / notice minutes
     std::vector<CCNode*> m_dyn;
@@ -2650,6 +2655,7 @@ private:
             case Team: path = "/v1/admin/staff"; key = "staff"; break;
             case Log: path = "/v1/admin/log"; key = "log"; break;
             case CreatorsTab: path = "/v1/creators"; key = "creators"; break;
+            case WebsiteTab: path = "/v1/admin/site"; key = "none"; break;
             default: break;
         }
         m_loading = !path.empty();
@@ -2662,6 +2668,10 @@ private:
                 self->m_items = listOf(body, k.c_str());
                 if (tab == Team && status == 200) self->m_roles = body["roles"];
                 if (tab == CreatorsTab && status == 200) self->m_creators = body;
+                if (tab == WebsiteTab && status == 200) {
+                    self->m_site = body["site"];
+                    self->m_siteUrl = str(body, "url");
+                }
                 if (status != 200) toast("Staff", status == 0 ? "Can't reach the community server" : body["error"].asString().unwrapOr("Couldn't load"), ToastKind::Error);
                 self->rebuild();
             });
@@ -2680,6 +2690,8 @@ private:
     // ---- drawing
     void rebuild() {
         if (m_tab == CreatorsTab && m_input && m_input2) keepTyped();
+        if (m_tab == WebsiteTab) keepSite();
+        m_siteInputs = {};
         const std::string typed = m_input ? std::string(m_input->getString()) : m_tab == Users ? m_query : std::string();
         for (auto* n : m_dyn) n->removeFromParent();
         m_dyn.clear();
@@ -2699,11 +2711,20 @@ private:
         const T tabs[] = {{Users, "Users", kit::kViolet, nullptr}, {Pictures, "Pictures " + n("pictures"), kPink, "pictures"},
                           {Reports, "Reports " + n("reports"), kGold, "reports"}, {Content, "Content", kit::kViolet, "hide"},
                           {Team, "Staff team", kGold, nullptr}, {Log, "Log", kit::kTeal, "log"}, {Notice, "Notice", kit::kViolet, "notice"},
-                          {CreatorsTab, "Creators", kPink, nullptr}};
+                          {CreatorsTab, "Creators", kPink, nullptr}, {WebsiteTab, "Website", kit::kTeal, nullptr}};
+        std::vector<CCMenuItemSpriteExtra*> chips;
+        for (float size = 6.8f; size > 4.9f; size -= .4f) {  // smaller until they fit in one line
+            chips.clear();
+            float total = -4.f;
+            for (auto const& t : tabs) {
+                if ((t.perm && !can(t.perm)) || ((t.id == CreatorsTab || t.id == WebsiteTab) && !isOwner())) continue;
+                chips.push_back(chipButton(t.name, t.color, m_tab == t.id, this, menu_selector(StaffPopup::onTab), t.id, size));
+                total += chips.back()->getContentSize().width + 4.f;
+            }
+            if (total <= kW - 28.f) break;
+        }
         float x = 14.f;
-        for (auto const& t : tabs) {
-            if ((t.perm && !can(t.perm)) || (t.id == CreatorsTab && !isOwner())) continue;
-            auto* b = chipButton(t.name, t.color, m_tab == t.id, this, menu_selector(StaffPopup::onTab), t.id, 6.8f);
+        for (auto* b : chips) {
             const float w = b->getContentSize().width;
             put(b, {x + w / 2.f, 249.f}, true);
             x += w + 4.f;
@@ -2716,6 +2737,7 @@ private:
             case Team: buildTeam(typed); break;
             case Log: buildLog(); break;
             case CreatorsTab: buildCreators(); break;
+            case WebsiteTab: buildWebsite(); break;
             default: buildNotice(typed); break;
         }
     }
@@ -3289,6 +3311,95 @@ private:
         m_creators["discord"] = m_linkTyped.value_or("");
         saveCreators(m_items, "Saved");
     }
+    // -- the website (owner only): what it shows, and whether it's open
+    void buildWebsite() {
+        if (!m_site.isObject()) {
+            text(m_loading ? "Loading..." : "Couldn't load", 8.f, {kW / 2.f, 120.f}, kit::kMuted, 0, {.5f, .5f});
+            return;
+        }
+        struct F {
+            const char* key;
+            const char* label;
+            const char* hint;
+            int maxLen;
+        };
+        static constexpr F fields[] = {{"title", "Big title", "Empty: the usual one", 60},
+                                       {"line", "Text under the title", "Empty: the usual one", 160},
+                                       {"banner", "Line at the very top", "Build Battle this weekend! (empty: hidden)", 100},
+                                       {"video", "Video", "YouTube link (empty: hidden)", 120}};
+        box({290.f, 224.f}, {157.f, 124.f});
+        text("Texts", 8.6f, {24.f, 223.f}, kit::kText, 1);
+        for (std::size_t i = 0; i < 4; ++i) {
+            auto const& f = fields[i];
+            const float y = 203.f - static_cast<float>(i) * 47.f;
+            text(f.label, 6.6f, {24.f, y}, kit::kText, 1);
+            put(field({266.f, 19.f}), {157.f, y - 16.f});
+            m_siteInputs[i] = lineInput(254.f, f.hint, f.maxLen, m_siteTyped ? (*m_siteTyped)[i] : str(m_site, f.key), nullptr);
+            put(m_siteInputs[i], {157.f, y - 16.f});
+        }
+        box({138.f, 224.f}, {377.f, 124.f});
+        const float left = 318.f, right = 436.f;
+        const char* names[] = {"Website open", "Players online", "Showcase levels"};
+        const char* notes[] = {"Closed: only a link to GitHub", "Shown from 5 people up", "The 6 most liked, with a picture"};
+        for (int i = 0; i < 3; ++i) {
+            const float y = 221.f - static_cast<float>(i) * 31.f;
+            text(names[i], 7.2f, {left, y}, kit::kText, 1);
+            text(notes[i], 5.4f, {left, y - 10.f}, kit::kMuted, 0, {0.f, .5f}, 118.f);
+            auto* toggle = kit::Toggle::create(flag(m_site, kSiteFlags[i]));
+            toggle->setScale(.72f);
+            auto* holder = CCNode::create();
+            holder->setContentSize({24.f, 14.f});
+            toggle->setPosition({12.f, 7.f});
+            holder->addChild(toggle);
+            auto* b = CCMenuItemSpriteExtra::create(holder, this, menu_selector(StaffPopup::onSiteFlag));
+            b->setTag(i);
+            put(b, {right - 9.f, y}, true);
+        }
+        put(kit::button("Save", {118.f, 19.f}, kit::Style::Primary, this, menu_selector(StaffPopup::onSaveSite), 8.f), {377.f, 116.f}, true);
+        put(kit::button("Open the website", {118.f, 17.f}, kit::Style::Secondary, this, menu_selector(StaffPopup::onOpenSite), 7.f), {377.f, 94.f}, true);
+        text("Creators and Discord: from the", 5.6f, {left, 70.f}, kit::kMuted, 0, {0.f, .5f}, 118.f);
+        text("Creators page. A level you hide in", 5.6f, {left, 62.f}, kit::kMuted, 0, {0.f, .5f}, 118.f);
+        text("Content leaves the website too.", 5.6f, {left, 54.f}, kit::kMuted, 0, {0.f, .5f}, 118.f);
+        text("While it's open, rooms get a", 5.6f, {left, 40.f}, kit::kMuted, 0, {0.f, .5f}, 118.f);
+        text("\"Copy link\" button.", 5.6f, {left, 32.f}, kit::kMuted, 0, {0.f, .5f}, 118.f);
+    }
+    static constexpr const char* kSiteFlags[] = {"open", "online", "levels"};
+    void keepSite() {  // what is being written, while the page is drawn again
+        if (!m_siteInputs[0]) return;
+        std::array<std::string, 4> typed;
+        for (std::size_t i = 0; i < 4; ++i) typed[i] = std::string(m_siteInputs[i]->getString());
+        m_siteTyped = typed;
+    }
+    void onSiteFlag(CCObject* s) {
+        const char* key = kSiteFlags[static_cast<CCNode*>(s)->getTag()];
+        m_site[key] = !flag(m_site, key);
+        later();
+    }
+    void onSaveSite(CCObject*) {
+        keepSite();
+        if (!m_siteTyped) return;
+        auto body = m_site;
+        body["title"] = (*m_siteTyped)[0];
+        body["line"] = (*m_siteTyped)[1];
+        body["banner"] = (*m_siteTyped)[2];
+        body["video"] = (*m_siteTyped)[3];
+        Ref<StaffPopup> self = this;
+        community::send("PUT", "/v1/admin/site", body, [self](int status, matjson::Value const& res) {
+            if (status != 200) {  // what they wrote stays there
+                toast("Website", res["error"].asString().unwrapOr(status == 0 ? "Can't reach the community server" : "Try again later"), ToastKind::Error);
+                return;
+            }
+            toast("Website", flag(res["site"], "open") ? "Saved - it's open" : "Saved - it's closed", ToastKind::Success);
+            if (self->m_tab != WebsiteTab) return;
+            self->m_site = res["site"];
+            self->m_siteInputs = {};
+            self->m_siteTyped.reset();
+            self->later();
+        });
+    }
+    void onOpenSite(CCObject*) {
+        if (m_siteUrl.rfind("https://", 0) == 0) geode::utils::web::openLinkInBrowser(m_siteUrl);
+    }
     // ---- actions
     void call(const std::string& method, const std::string& path, matjson::Value body, const std::string& done, std::function<void(matjson::Value const&)> after = nullptr) {
         Ref<StaffPopup> self = this;
@@ -3315,6 +3426,8 @@ private:
         m_input = nullptr;
         m_lineTyped.reset();
         m_linkTyped.reset();
+        m_siteTyped.reset();
+        m_siteInputs = {};
         reload();
     }
     void onKind(CCObject* s) {

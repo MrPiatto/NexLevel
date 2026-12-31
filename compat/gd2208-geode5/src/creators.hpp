@@ -13,4 +13,6 @@ cocos2d::CCNode* createCreatorsColumn(cocos2d::CCSize size);
 cocos2d::CCNode* creatorFace(std::string const& name, std::string const& handle, std::int64_t imageId, float radius);
 // The column as the server sends it (after the owner changed it): shown at once.
 void setCreators(matjson::Value const& body);
+// The link that opens a room's code on the website ("": the website is off, so no links).
+std::string roomLink(std::string const& code);
 }

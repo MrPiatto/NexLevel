@@ -309,6 +309,30 @@ class CommunityTest(unittest.TestCase):
         self.assertEqual(self.a.call("DELETE", f"{url}/messages/{kept}")[0], 409)
         self.assertEqual(self.a.call("GET", url + "/messages")[1]["seen"], kept)
 
+    def test_website(self):
+        guest = Client(self.svc)
+        self.assertEqual(guest.call("GET", "/v1/site")[1], {"open": False})  # off until the owner turns it on
+        self.assertEqual(guest.call("GET", "/v1/creators")[1]["site"], "")
+        self.dev.call("POST", "/v1/admin/staff", {"account_id": 3, "role": "admin"})
+        self.assertEqual(self.b.call("PUT", "/v1/admin/site", {"open": True})[0], 403)  # the owner only
+        self.assertEqual(self.b.call("GET", "/v1/admin/site")[0], 403)
+        img = self.a.call("POST", "/v1/image", {"png": self.png(64, 40)})[1]["id"]
+        work = self.a.call("POST", "/v1/showcase", {"level_name": "Castle", "image_id": img})[1]["id"]
+        self.a.call("POST", "/v1/showcase", {"level_name": "No picture"})
+        self.assertEqual(self.dev.call("PUT", "/v1/admin/site", {"open": True, "video": "https://www.youtube.com/watch?v=abcdefghijk&t=3", "banner": "Build Battle!"})[0], 200)
+        got = guest.call("GET", "/v1/site")[1]
+        self.assertEqual((got["open"], got["video"], got["banner"], got["levels"]), (True, "https://youtu.be/abcdefghijk", "Build Battle!", []))
+        self.assertEqual(guest.call("GET", "/v1/creators")[1]["site"], server.SITE_URL)
+        self.assertEqual(self.dev.call("PUT", "/v1/admin/site", {"levels": True, "online": False})[0], 200)  # the rest stays
+        got = guest.call("GET", "/v1/site")[1]
+        self.assertEqual((got["banner"], got["online"], [w["name"] for w in got["levels"]]), ("Build Battle!", None, ["Castle"]))
+        self.dev.call("POST", "/v1/admin/hide", {"kind": "showcase", "target": work})
+        self.assertEqual(guest.call("GET", "/v1/site")[1]["levels"], [])  # hidden by the staff: gone from the site too
+        for bad in ("https://evil.example/watch?v=abcdefghijk", "javascript:alert(1)", "https://youtube.com.evil.example/watch?v=abcdefghijk"):
+            self.assertEqual(self.dev.call("PUT", "/v1/admin/site", {"video": bad})[0], 400, bad)
+        self.assertEqual(self.dev.call("PUT", "/v1/admin/site", {"title": "x" * 61})[0], 400)
+        self.assertEqual(guest.call("GET", "/v1/site")[1]["video"], "https://youtu.be/abcdefghijk")
+
     def test_every_staff_route_refuses_the_others(self):
         guest = Client(self.svc)
         found = 0
