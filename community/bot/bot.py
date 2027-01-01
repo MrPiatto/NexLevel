@@ -56,7 +56,10 @@ class Bot(discord.Client):
     async def setup_hook(self):
         guild = discord.Object(self.guild_id)
         self.tree.copy_global_to(guild=guild)
-        await self.tree.sync(guild=guild)
+        try:
+            await self.tree.sync(guild=guild)
+        except discord.Forbidden:  # added without applications.commands: everything else works
+            log.error("No commands: add the bot again with the applications.commands scope")
         self.feed.start()
         self.state.save()
         self.tick.start()
