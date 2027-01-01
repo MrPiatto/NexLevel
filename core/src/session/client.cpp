@@ -73,6 +73,8 @@ struct SessionClient::Impl {
     std::map<sync::PeerId, std::vector<sync::NetId>> selections;
     std::unordered_map<sync::NetId, sync::PeerId, sync::NetIdHash> locks;
     std::vector<TimelineOp> timeline;
+    std::optional<Board> board;
+    std::size_t zoneRefusals = 0;
     std::optional<std::vector<sync::NetId>> lastSelection;
     Clock::time_point lastSelectionSent{};
     RttTracker rtt;
@@ -472,6 +474,8 @@ std::vector<sync::NetId> SessionClient::pump() {
                             else m->locks.erase(id);
                         }
                     }
+                } else if (type == MsgType::Board) {
+                    if (auto b = decodeBoard(e.frame.payload)) m->board = std::move(*b);
                 } else if (type == MsgType::Chat) {
                     if (auto msg = decodeChat(e.frame.payload)) m->chatInbox.push_back(std::move(*msg));
                 } else if (type == MsgType::Kicked) {
@@ -493,6 +497,7 @@ std::vector<sync::NetId> SessionClient::pump() {
                     changed.insert(changed.end(), c.begin(), c.end());
                 } else if (m->state == ClientState::Joined && type == MsgType::Rejected) {
                     if (auto r = decodeRejected(e.frame.payload)) {
+                        if (r->reason == 4) ++m->zoneRefusals;
                         auto c = m->replica->onRejected(r->clientSeq);
                         changed.insert(changed.end(), c.begin(), c.end());
                     }
@@ -594,6 +599,11 @@ void SessionClient::sendManage(ManageAction action, sync::PeerId target) {
     if (m->state != ClientState::Joined) return;
     m->send(MsgType::Manage, encode(ManageRequest{action, target}));
 }
+const std::optional<Board>& SessionClient::board() const noexcept { return m->board; }
+void SessionClient::requestBoard(const BoardRequest& req) {
+    if (m->state == ClientState::Joined && m->board) m->send(MsgType::BoardRequest, encode(req));
+}
+std::size_t SessionClient::takeZoneRefusals() { return std::exchange(m->zoneRefusals, 0); }
 std::vector<TimelineOp> SessionClient::takeTimeline() { return std::exchange(m->timeline, {}); }
 
 std::vector<Presence> SessionClient::presences() const {

@@ -456,6 +456,103 @@ std::optional<ManageRequest> decodeManage(std::span<const std::uint8_t> p) {
     m.action = static_cast<ManageAction>(a);
     return m;
 }
+namespace {
+bool goodAt(float v) { return v == v && v > -1e7f && v < 1e7f; }
+constexpr std::size_t kMaxName = 64;
+}
+std::vector<std::uint8_t> encode(const Board& m) {
+    ByteWriter w;
+    const auto zones = std::min(m.zones.size(), kMaxZones), notes = std::min(m.notes.size(), kMaxNotes);
+    w.u8(static_cast<std::uint8_t>(zones));
+    for (std::size_t i = 0; i < zones; ++i) {
+        const auto& z = m.zones[i];
+        w.u16(z.id);
+        w.u16(z.owner);
+        w.u32(z.accountId);
+        w.str(z.name.substr(0, kMaxName));
+        w.f32(z.x0);
+        w.f32(z.x1);
+    }
+    w.u8(static_cast<std::uint8_t>(notes));
+    for (std::size_t i = 0; i < notes; ++i) {
+        const auto& n = m.notes[i];
+        w.u16(n.id);
+        w.u16(n.author);
+        w.u32(n.accountId);
+        w.str(n.name.substr(0, kMaxName));
+        w.f32(n.x);
+        w.f32(n.y);
+        w.str(n.text.substr(0, kMaxNoteLen));
+        w.u8(n.done ? 1 : 0);
+    }
+    return w.take();
+}
+std::optional<Board> decodeBoard(std::span<const std::uint8_t> p) {
+    ByteReader r(p);
+    Board m;
+    const std::size_t zones = r.u8();
+    if (!r.ok() || zones > kMaxZones) return std::nullopt;
+    for (std::size_t i = 0; i < zones && r.ok(); ++i) {
+        Zone z;
+        z.id = r.u16();
+        z.owner = r.u16();
+        z.accountId = r.u32();
+        z.name = r.str(kMaxName);
+        z.x0 = r.f32();
+        z.x1 = r.f32();
+        if (!goodAt(z.x0) || !goodAt(z.x1)) return std::nullopt;
+        m.zones.push_back(std::move(z));
+    }
+    const std::size_t notes = r.u8();
+    if (!r.ok() || notes > kMaxNotes) return std::nullopt;
+    for (std::size_t i = 0; i < notes && r.ok(); ++i) {
+        Note n;
+        n.id = r.u16();
+        n.author = r.u16();
+        n.accountId = r.u32();
+        n.name = r.str(kMaxName);
+        n.x = r.f32();
+        n.y = r.f32();
+        n.text = cleanChatText(r.str(kMaxNoteLen));
+        n.done = r.u8() != 0;
+        if (!goodAt(n.x) || !goodAt(n.y)) return std::nullopt;
+        m.notes.push_back(std::move(n));
+    }
+    if (!r.atEnd()) return std::nullopt;
+    return m;
+}
+std::vector<std::uint8_t> encode(const BoardRequest& m) {
+    ByteWriter w;
+    w.u8(static_cast<std::uint8_t>(m.action));
+    w.u16(m.id);
+    w.f32(m.a);
+    w.f32(m.b);
+    w.str(m.text.substr(0, kMaxNoteLen));
+    return w.take();
+}
+std::optional<BoardRequest> decodeBoardRequest(std::span<const std::uint8_t> p) {
+    ByteReader r(p);
+    BoardRequest m;
+    const auto action = r.u8();
+    m.id = r.u16();
+    m.a = r.f32();
+    m.b = r.f32();
+    m.text = r.str(kMaxNoteLen);
+    if (!r.atEnd() || action < 1 || action > 6 || !goodAt(m.a) || !goodAt(m.b)) return std::nullopt;
+    m.action = static_cast<BoardAction>(action);
+    m.text = cleanChatText(m.text);
+    return m;
+}
+const Zone* zoneAgainst(const Board& board, const std::vector<PeerInfo>& here, sync::PeerId who, float x) {
+    for (const auto& z : board.zones) {
+        if (x < z.x0 || x > z.x1 || z.owner == who) continue;
+        for (const auto& p : here) {
+            if (p.id == z.owner) return &z;
+        }
+    }
+    return nullptr;
+}
+
 std::vector<std::uint8_t> encode(const LockChange& m) {
     ByteWriter w;
     w.u16(m.owner);

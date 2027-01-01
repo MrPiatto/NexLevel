@@ -338,9 +338,68 @@ void testCollaborationExtras() {
     host.stop();
 }
 
+void testZonesAndNotes() {
+    SessionHost host(GameTarget::GD2208, "Host");
+    host.setAccountId(1);
+    auto port = host.start(0, true);
+    CHECK(port.has_value());
+    SessionClient a(GameTarget::GD2208, "Ann"), b(GameTarget::GD2208, "Bob");
+    a.setAccountId(2);
+    b.setAccountId(3);
+    a.connect("127.0.0.1", *port, host.roomKey());
+    b.connect("127.0.0.1", *port, host.roomKey());
+    auto pump = [&] { host.pump(); a.pump(); b.pump(); };
+    auto rest = [&](int ms) { waitFor(pump, [] { return false; }, ms); };
+    CHECK(waitFor(pump, [&] { return a.board() && b.board() && a.state() == ClientState::Joined && b.state() == ClientState::Joined; }, 5000));
+    a.requestBoard({BoardAction::AddZone, 0, 1000.f, 300.f, ""});
+    CHECK(waitFor(pump, [&] { return b.board()->zones.size() == 1; }, 3000));
+    CHECK(b.board()->zones[0].owner == *a.peerId() && b.board()->zones[0].name == "Ann" && b.board()->zones[0].x0 == 300.f);
+    // Bob can't build there, nor move something into it; outside he can. The host and Ann can.
+    auto in = *b.newId(), out = *b.newId(), mine = *a.newId();
+    b.submitLocal(sync::Op::create(in, {{1, "1"}, {2, "500"}, {3, "15"}}));
+    b.submitLocal(sync::Op::create(out, {{1, "1"}, {2, "100"}, {3, "15"}}));
+    a.submitLocal(sync::Op::create(mine, {{1, "1"}, {2, "510"}, {3, "15"}}));
+    CHECK(waitFor(pump, [&] { return host.state().find(out) && host.state().find(mine) && b.replica()->view().find(mine); }, 3000));
+    rest(200);
+    CHECK(!host.state().find(in) && !b.replica()->view().find(in));
+    CHECK(b.takeZoneRefusals() == 1);
+    b.submitLocal(sync::Op::setProps(out, {{{2, "600"}}, {}}));
+    b.submitLocal(sync::Op::erase(mine));
+    CHECK(waitFor(pump, [&] { return b.takeZoneRefusals() > 0 && host.state().find(mine) != nullptr; }, 3000));
+    rest(150);
+    CHECK(host.state().find(out)->props.at(2) == "100" && b.replica()->view().find(mine) != nullptr);
+    // Nobody makes a zone over someone else's, and only the owner or the host removes it.
+    b.requestBoard({BoardAction::AddZone, 0, 900.f, 1400.f, ""});
+    rest(250);
+    const auto zone = a.board()->zones[0].id;
+    b.requestBoard({BoardAction::RemoveZone, zone, 0, 0, ""});
+    rest(250);
+    b.requestBoard({BoardAction::AddNote, 0, 500.f, 60.f, "More glow here"});
+    CHECK(waitFor(pump, [&] { return a.board()->notes.size() == 1; }, 3000));
+    CHECK(a.board()->zones.size() == 1 && a.board()->notes[0].text == "More glow here" && !a.board()->notes[0].done);
+    rest(250);
+    a.requestBoard({BoardAction::NoteDone, a.board()->notes[0].id, 0, 0, ""});
+    CHECK(waitFor(pump, [&] { return b.board()->notes[0].done; }, 3000));
+    // Kept for another day: accounts find their zones again.
+    auto kept = decodeBoard(encode(host.board()));
+    CHECK(kept && *kept == host.board());
+    host.loadBoard(*kept);
+    CHECK(host.board().zones[0].owner == *a.peerId());
+    // The owner leaves: the zone stays, but it stops nobody.
+    a.disconnect();
+    CHECK(waitFor(pump, [&] { return host.peers().size() == 2; }, 3000));
+    auto later = *b.newId();
+    b.submitLocal(sync::Op::create(later, {{1, "1"}, {2, "500"}, {3, "15"}}));
+    CHECK(waitFor(pump, [&] { return host.state().find(later) != nullptr; }, 3000));
+    CHECK(host.changeBoard({BoardAction::RemoveZone, zone, 0, 0, ""}) && host.board().zones.empty());
+    CHECK(!decodeBoard(std::vector<std::uint8_t>{200}).has_value() && !decodeBoardRequest(std::vector<std::uint8_t>{9}).has_value());
+    host.stop();
+}
+
 } // namespace
 
 void runPresenceTests() {
+    testZonesAndNotes();
     testPresence();
     testChatAndViewOnly();
     testCollaborationExtras();

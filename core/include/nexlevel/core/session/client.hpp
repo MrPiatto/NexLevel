@@ -93,6 +93,11 @@ public:
     const std::unordered_map<sync::NetId, sync::PeerId, sync::NetIdHash>& locks() const noexcept;
     // Co-hosts only: kick / ban / editing on-off for a player (the host checks).
     void sendManage(ManageAction action, sync::PeerId target);
+    // Zones and notes as the host has them; nullopt: an older host, without them.
+    const std::optional<Board>& board() const noexcept;
+    void requestBoard(const BoardRequest& req);
+    // Changes the host refused because they were in someone else's zone, since the last call.
+    std::size_t takeZoneRefusals();
     // Every op sequenced since the last call (for the session timelapse).
     std::vector<TimelineOp> takeTimeline();
 

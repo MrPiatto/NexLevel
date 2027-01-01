@@ -40,6 +40,8 @@ enum class MsgType : std::uint16_t {
     LockRequest = 27,     // client -> host: lock or unlock objects
     Locks = 28,           // host -> all: objects locked or unlocked, and by whom
      // host -> joining client: SnapshotChunk, compressed (u32 raw size + LZ block)
+    Board = 29,           // host -> all: the zones and the notes on the level (older players ignore it)
+    BoardRequest = 30,    // client -> host: make or remove one. Only to a host that sent a Board: older ones don't know it
     Sealed = 20,       // encrypted envelope around any of the above (see crypto/secure_channel.hpp)
 };
 
@@ -100,6 +102,40 @@ struct Marker {
     float x = 0, y = 0;
 };
 // Risky actions everyone is told about. `count`: objects involved; `subject`: the player it was done to.
+// Zones: a part of the level (from x0 to x1, whole height) that only its owner changes while they are in the
+// room; the host always can. Notes: a few words on a spot of the level. The host keeps both.
+inline constexpr std::size_t kMaxZones = 24, kMaxNotes = 60, kMaxNoteLen = 120;
+inline constexpr float kMinZone = 90.f;
+struct Zone {
+    std::uint16_t id = 0;
+    sync::PeerId owner = 0;
+    std::uint32_t accountId = 0;  // finds the owner again when they come back
+    std::string name;
+    float x0 = 0, x1 = 0;
+    bool operator==(const Zone&) const = default;
+};
+struct Note {
+    std::uint16_t id = 0;
+    sync::PeerId author = 0;
+    std::uint32_t accountId = 0;
+    std::string name;
+    float x = 0, y = 0;
+    std::string text;
+    bool done = false;
+    bool operator==(const Note&) const = default;
+};
+struct Board {
+    std::vector<Zone> zones;
+    std::vector<Note> notes;
+    bool operator==(const Board&) const = default;
+};
+enum class BoardAction : std::uint8_t { AddZone = 1, RemoveZone = 2, AddNote = 3, NoteDone = 4, NoteOpen = 5, RemoveNote = 6 };
+struct BoardRequest {
+    BoardAction action = BoardAction::AddNote;
+    std::uint16_t id = 0;
+    float a = 0, b = 0;  // AddZone: from, to. AddNote: where
+    std::string text;
+};
 enum class AlertKind : std::uint8_t { MassDelete = 1, CopyAttempt = 2, SettingsChanged = 3, UndoPlayer = 4, ViewOnly = 5 };
 struct Alert {
     sync::PeerId peer = 0;  // who did it; filled in by the host for clients
@@ -234,6 +270,12 @@ std::vector<std::uint8_t> encode(const ManageRequest& m);
 std::optional<ManageRequest> decodeManage(std::span<const std::uint8_t> p);
 std::vector<std::uint8_t> encode(const LockChange& m);
 std::optional<LockChange> decodeLockChange(std::span<const std::uint8_t> p);
+std::vector<std::uint8_t> encode(const Board& m);
+std::optional<Board> decodeBoard(std::span<const std::uint8_t> p);
+std::vector<std::uint8_t> encode(const BoardRequest& m);
+std::optional<BoardRequest> decodeBoardRequest(std::span<const std::uint8_t> p);
+// The zone that keeps `who` from changing something at x: someone else's, and they are in the room.
+const Zone* zoneAgainst(const Board& board, const std::vector<PeerInfo>& here, sync::PeerId who, float x);
 std::optional<Alert> decodeAlert(std::span<const std::uint8_t> p);
 // Chat text as shown: printable characters only, trimmed, at most kMaxChatLen.
 std::string cleanChatText(std::string_view text);

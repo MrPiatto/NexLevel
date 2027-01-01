@@ -107,6 +107,11 @@ public:
     // Object locks. The host may lock/unlock anything; locks of a player who leaves are released.
     void lockObjects(const std::vector<sync::NetId>& ids, bool lock);
     const std::unordered_map<sync::NetId, sync::PeerId, sync::NetIdHash>& locks() const;
+    // Zones and notes. changeBoard: as the host (who may remove anything). loadBoard: the ones kept from before.
+    static constexpr sync::PeerId kNobody = 0xFFFF;
+    const Board& board() const;
+    bool changeBoard(const BoardRequest& req);
+    void loadBoard(Board board);
     // Every op sequenced since the last call, in order (for the session timelapse).
     std::vector<TimelineOp> takeTimeline();
     // Public room list on the relay (relay::encodeListing; nullopt = not listed). Sent within a second.

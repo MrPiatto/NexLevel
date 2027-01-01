@@ -13,6 +13,7 @@
 #include <atomic>
 
 #include <chrono>
+#include <cstdlib>
 #include <future>
 #include <map>
 #include <deque>
@@ -63,6 +64,7 @@ struct SessionHost::Impl {
         Clock::time_point lastAlert{};
         Clock::time_point lastSelection{};
         Clock::time_point lastLockRequest{};
+        Clock::time_point lastBoard{};
         PeerRole role = PeerRole::Player;  // Spectator from Hello; co-hosts are in coHosts
     };
     struct Identity {  // survives the connection, for reconnects
@@ -450,6 +452,77 @@ struct SessionHost::Impl {
         return n;
     }
 
+    // ---- zones and notes ----
+    Board board;
+    std::uint16_t nextBoardId = 1;
+    void sendBoard() { broadcastExcept(MsgType::Board, encode(board), 0); }
+    bool isHere(sync::PeerId id) const {
+        if (id == kHostPeer) return true;
+        for (auto& [_, p] : peers) {
+            if (p.joined && p.id == id) return true;
+        }
+        return false;
+    }
+    std::uint16_t newBoardId() {
+        for (;;) {
+            const auto id = nextBoardId++;
+            if (id == 0) continue;
+            const auto same = [id](const auto& x) { return x.id == id; };
+            if (std::none_of(board.zones.begin(), board.zones.end(), same) && std::none_of(board.notes.begin(), board.notes.end(), same)) return id;
+        }
+    }
+    // Who came back (or was there when the board was kept) gets their zones and notes again.
+    void knowOwner(sync::PeerId id, std::uint32_t accountId) {
+        if (accountId == 0) return;
+        for (auto& z : board.zones) if (z.accountId == accountId) z.owner = id;
+        for (auto& n : board.notes) if (n.accountId == accountId) n.author = id;
+    }
+    bool applyBoard(sync::PeerId who, std::uint32_t accountId, const std::string& name, const BoardRequest& req) {
+        const bool boss = who == kHostPeer || coHosts.contains(who);
+        switch (req.action) {
+            case BoardAction::AddZone: {
+                const float x0 = std::min(req.a, req.b), x1 = std::max(req.a, req.b);
+                if (x1 - x0 < kMinZone || board.zones.size() >= kMaxZones) return false;
+                // never over the zone of someone who is here
+                for (const auto& z : board.zones) {
+                    if (z.owner != who && isHere(z.owner) && x0 < z.x1 && x1 > z.x0) return false;
+                }
+                std::erase_if(board.zones, [&](const Zone& z) { return x0 < z.x1 && x1 > z.x0; });
+                board.zones.push_back({newBoardId(), who, accountId, name, x0, x1});
+                return true;
+            }
+            case BoardAction::RemoveZone:
+                return std::erase_if(board.zones, [&](const Zone& z) { return z.id == req.id && (boss || z.owner == who); }) > 0;
+            case BoardAction::AddNote:
+                if (req.text.empty() || board.notes.size() >= kMaxNotes) return false;
+                board.notes.push_back({newBoardId(), who, accountId, name, req.a, req.b, req.text, false});
+                return true;
+            case BoardAction::NoteDone:
+            case BoardAction::NoteOpen:
+                for (auto& n : board.notes) {
+                    if (n.id != req.id || n.done == (req.action == BoardAction::NoteDone)) continue;
+                    n.done = !n.done;
+                    return true;
+                }
+                return false;
+            case BoardAction::RemoveNote:
+                return std::erase_if(board.notes, [&](const Note& n) { return n.id == req.id && (boss || n.author == who || !isHere(n.author)); }) > 0;
+        }
+        return false;
+    }
+    // Is this change in someone else's zone? Where the object is now, and where it would go.
+    bool zoneStops(const Peer& p, const sync::Op& op) const {
+        if (board.zones.empty() || op.target == sync::kLevelSettingsId) return false;
+        const auto here = roster();
+        const auto blocked = [&](const sync::PropMap& props) {
+            const auto x = props.find(2);
+            return x != props.end() && zoneAgainst(board, here, p.id, std::strtof(x->second.c_str(), nullptr)) != nullptr;
+        };
+        if (blocked(op.props)) return true;
+        const auto* now = op.kind == sync::OpKind::Create ? nullptr : sequencer.state().find(op.target);
+        return now && blocked(now->props);
+    }
+
     // ---- selections, locks, co-host actions ----
     void broadcastExcept(MsgType type, const std::vector<std::uint8_t>& payload, std::uint32_t exceptConn) {
         for (auto& [conn, p] : peers) {
@@ -583,6 +656,8 @@ struct SessionHost::Impl {
         for (auto& [c, other] : peers) {
             if (c != conn && other.joined && other.presence) sendTo(conn, MsgType::Presence, encode(*other.presence));
         }
+        knowOwner(p.id, p.accountId);
+        sendBoard();  // also tells this player that the host knows about zones and notes
         // What everyone has selected, and every lock, grouped by owner.
         for (auto& [peer, ids] : selections) sendTo(conn, MsgType::Selection, encode(Selection{peer, ids}));
         if (!hostSelection.empty()) sendTo(conn, MsgType::Selection, encode(Selection{kHostPeer, hostSelection}));
@@ -682,6 +757,16 @@ struct SessionHost::Impl {
             applyLock(p.id, lc->lock, lc->ids);
             return;
         }
+        if (static_cast<MsgType>(f.type) == MsgType::BoardRequest) {
+            auto req = decodeBoardRequest(f.payload);
+            if (!req) return;
+            const auto now = Clock::now();
+            if (now - p.lastBoard < std::chrono::milliseconds(200)) return;  // anti-spam
+            p.lastBoard = now;
+            if (p.role == PeerRole::Spectator || (viewOnly.contains(p.id) && req->action == BoardAction::AddZone)) return;
+            if (applyBoard(p.id, p.accountId, p.name, *req)) sendBoard();
+            return;
+        }
         if (static_cast<MsgType>(f.type) == MsgType::Manage) {
             auto req = decodeManage(f.payload);
             if (!req || !coHosts.contains(p.id)) return;  // only co-hosts
@@ -751,6 +836,10 @@ struct SessionHost::Impl {
                 sendTo(conn, MsgType::Rejected, encode(Rejected{clientSeq, 3}));
                 return;
             }
+        }
+        if (zoneStops(p, *op)) {
+            sendTo(conn, MsgType::Rejected, encode(Rejected{clientSeq, 4}));
+            return;
         }
         op->author = p.id;  // identity comes from the connection, never from the payload
         auto res = sequencer.submit(std::move(*op));
@@ -1032,6 +1121,24 @@ void SessionHost::lockObjects(const std::vector<sync::NetId>& ids, bool lock) {
     }
 }
 const std::unordered_map<sync::NetId, sync::PeerId, sync::NetIdHash>& SessionHost::locks() const { return m->locks; }
+const Board& SessionHost::board() const { return m->board; }
+bool SessionHost::changeBoard(const BoardRequest& req) {
+    if (!m->applyBoard(kHostPeer, m->hostAccountId, m->hostName, req)) return false;
+    m->sendBoard();
+    return true;
+}
+void SessionHost::loadBoard(Board board) {
+    // Kept from another day: peer numbers mean nothing now, the accounts do.
+    for (auto& z : board.zones) z.owner = kNobody;
+    for (auto& n : board.notes) n.author = kNobody;
+    std::erase_if(board.zones, [](const Zone& z) { return z.accountId == 0; });
+    m->board = std::move(board);
+    m->knowOwner(kHostPeer, m->hostAccountId);
+    for (auto& [_, p] : m->peers) {
+        if (p.joined) m->knowOwner(p.id, p.accountId);
+    }
+    m->sendBoard();
+}
 std::vector<TimelineOp> SessionHost::takeTimeline() { return std::exchange(m->timeline, {}); }
 
 } // namespace nexlevel::session
