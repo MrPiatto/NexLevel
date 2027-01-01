@@ -11,6 +11,7 @@
 #include "creators.hpp"
 #include "geode_compat.hpp"
 #include "intro_anim.hpp"
+#include "new_year.hpp"
 #include "level_thumbs.hpp"
 #include "toast.hpp"
 #include "ui_common.hpp"
@@ -5759,6 +5760,8 @@ void NexMenu::maybeShowCommunityIntro() {
         if (auto* p = IntroPopup::create(0, true)) p->show();
     };
     if (Mod::get()->getSavedValue<bool>("menu-intro-seen", false)) {
+        // Happy New Year first, on its own; what else there is to show comes after it.
+        if (!m_fromEditor && playNewYear(this, m_mainLayer, tour)) return;
         if (!m_fromEditor && Mod::get()->getSavedValue<bool>("community-tour-seen", false)) {
             this->runAction(CCSequence::create(CCDelayTime::create(1.2f), CCCallFunc::create(this, callfunc_selector(NexMenu::showDiscordOnce)), nullptr));
         }
