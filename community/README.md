@@ -80,3 +80,13 @@ changes it in the game: Staff panel > Website. Room links look like `/join#CODE`
 ```
 python3 -m unittest test_server -v
 ```
+
+## Discord bot
+
+`bot/` is the NexLevel bot (`feed.py`: what it says; `bot.py`: Discord). It runs as `nexlevel-discord.service`,
+opens the community database read only, and posts new Showcase, Recruit and Forum posts, new versions, the open
+rooms and, for the staff, that there are reports or pictures to check (never what was written). Posts hidden by
+the staff are deleted from Discord too. Only posts by players who accepted rules version 2 or later are used.
+In Discord, `/bot` turns each thing on or off. The token is in `/etc/nexlevel/discord.env` (root only).
+
+    cd bot; python3 -m unittest test_bot

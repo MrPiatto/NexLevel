@@ -45,7 +45,7 @@ FREE_FRAMES = ("none", "violet", "neon")
 ROLE_MATCH = {"decorator": ("deco",), "layout": ("layout",), "playtester": ("playtesting",), "verifier": ("verifying",)}
 # The community rules, shown by the mod (Rules button, and once before the first post). Change the text
 # here; raise RULES_VERSION when everyone has to read and accept them again.
-RULES_VERSION = 1
+RULES_VERSION = 2  # 2: posts can also appear on Discord and on the website
 RULES_REQUIRED = True  # posting needs the rules accepted (the mod shows them)
 RULES = [
     ("Be respectful", "No insults, threats, hate or harassment. You can criticise a level without attacking who made it."),
@@ -54,6 +54,7 @@ RULES = [
     ("No stealing", "Don't post or copy someone else's level without their permission. Credit everyone who worked on it."),
     ("No spam or scams", "No ads, chains, flooding, or asking for accounts, codes or money."),
     ("Pictures are checked", "The NexLevel staff sees every picture you send, also in private and team chats, and approves it before the others can see it."),
+    ("Where your posts appear", "What you post in Recruit, Showcase and the Forum can also appear on the NexLevel Discord server and website. Private and team chats never do."),
     ("Be yourself", "Don't pretend to be someone else, or part of the staff. Don't use another account to get around a ban."),
     ("Report, don't fight", "Use the Report button. The staff looks at every report; false reports on purpose count as breaking the rules."),
     ("What happens if you break them", "A warning, a mute or a ban, depending on how serious it is. Serious cases are banned right away."),
@@ -1104,8 +1105,8 @@ class Community:
         out["levels"] = []
         if s["levels"]:  # the most liked ones with a picture
             rows = self.q("""SELECT s.*, (SELECT COUNT(*) FROM likes l WHERE l.showcase_id=s.id) AS likes FROM showcase s
-                             JOIN images i ON i.id=s.image_id AND i.hidden=0 JOIN accounts a ON a.account_id=s.author AND a.banned=0
-                             WHERE s.hidden=0 ORDER BY likes DESC, s.id DESC LIMIT 6""")
+                             JOIN images i ON i.id=s.image_id AND i.hidden=0 JOIN accounts a ON a.account_id=s.author AND a.banned=0 AND a.rules>=2
+                             WHERE s.hidden=0 ORDER BY likes DESC, s.id DESC LIMIT 6""")  # by who accepted the rules that say so
             out["levels"] = [{"name": r["level_name"], "level_id": r["level_id"], "difficulty": r["difficulty"], "credits": r["credits"],
                               "author": self.name_of(r["author"]), "likes": r["likes"], "image_id": r["image_id"]} for r in rows]
         return out

@@ -1,0 +1,31 @@
+[Unit]
+Description=NexLevel Discord bot
+After=network-online.target nexlevel-community.service
+
+[Service]
+User=nexlevel
+EnvironmentFile=/etc/nexlevel/discord.env
+Environment=DISCORD_GUILD=@GUILD@
+Environment=NEXLEVEL_DB=/var/lib/nexlevel/community.db
+Environment=NEXLEVEL_BOT_STATE=/var/lib/nexlevel-bot/state.json
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/opt/nexlevel/bot/venv/bin/python /opt/nexlevel/bot/bot.py
+Restart=always
+RestartSec=20
+StateDirectory=nexlevel-bot
+MemoryMax=200M
+NoNewPrivileges=true
+ProtectSystem=strict
+PrivateTmp=true
+ProtectHome=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+CapabilityBoundingSet=
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
