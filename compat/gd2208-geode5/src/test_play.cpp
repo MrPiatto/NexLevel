@@ -9,6 +9,8 @@
 #include <Geode/modify/PauseLayer.hpp>
 #include <Geode/modify/PlayLayer.hpp>
 
+#include <algorithm>
+
 using namespace geode::prelude;
 
 namespace nexlevel::mod {
@@ -43,7 +45,7 @@ bool SessionManager::startTestRun(EditorPauseLayer* pause) {
     m_testRun = true;
     m_testLost = 0.f;
     log::info("NexLevel: playing the room's level");
-    pause->EditorPauseLayer::playStep3();
+    pause->playStep2();  // GD's "Save and Play" after the saving: music, then playStep3 opens the level
     return true;
 }
 
@@ -57,11 +59,11 @@ void SessionManager::hideTestLevel() {
 void SessionManager::testRunTick(float dt) {
     if (!testRun()) return;
     auto* scene = CCDirector::sharedDirector()->getRunningScene();
-    if (!scene || typeinfo_cast<CCTransitionScene*>(scene) || PlayLayer::get()) {
+    if (!scene || typeinfo_cast<CCTransitionScene*>(scene) || PlayLayer::get() || scene->getChildByType<GJGameLoadingLayer>(0)) {
         m_testLost = 0.f;
         return;
     }
-    m_testLost += dt;
+    m_testLost += std::min(dt, .1f);  // a big level stops the game for seconds while it loads
     if (m_testLost < 3.f) return;
     m_testLost = 0.f;
     if (LevelEditorLayer::get()) m_testRun = false;

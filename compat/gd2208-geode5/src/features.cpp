@@ -88,6 +88,7 @@ void SessionManager::enforceRoomExit(float dt) {
     auto* director = CCDirector::sharedDirector();
     auto* scene = director->getRunningScene();
     if (!scene || typeinfo_cast<CCTransitionScene*>(scene)) return;  // next tick
+    if (scene->getChildByType<GJGameLoadingLayer>(0)) return;  // a level is about to open
     auto* lel = LevelEditorLayer::get();
     if (auto* play = PlayLayer::get(); play && isTestLevel(play->m_level)) {  // was playing the room's level
         m_exitWait = 1.f;
@@ -103,7 +104,9 @@ void SessionManager::enforceRoomExit(float dt) {
         if (lel->m_playbackMode != PlaybackMode::Not && lel->m_editorUI) lel->m_editorUI->onStopPlaytest(nullptr);
         if (auto* pause = EditorPauseLayer::create(lel)) {
             Ref<EditorPauseLayer> keep = pause;
-            pause->onExitNoSave(nullptr);
+            // Not onExitNoSave: for the player's own kind of level GD asks "Exit without saving?" first, and that
+            // question would outlive this pause layer (asked again every second, and a crash when answered).
+            pause->onExitEditor(nullptr);
         }
         return;
     }
@@ -126,7 +129,7 @@ void SessionManager::cleanupTempLevel() {
     if (!m_tempLevel || m_client || m_videoRun) return;
     auto* scene = CCDirector::sharedDirector()->getRunningScene();
     if (!scene || typeinfo_cast<CCTransitionScene*>(scene) || LevelEditorLayer::get() || PlayLayer::get() ||
-        scene->getChildByType<EditLevelLayer>(0)) {
+        scene->getChildByType<EditLevelLayer>(0) || scene->getChildByType<GJGameLoadingLayer>(0)) {
         return;
     }
     GameLevelManager::sharedState()->deleteLevel(m_tempLevel);

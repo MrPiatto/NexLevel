@@ -1463,12 +1463,12 @@ class $modify(NLEditorPauseLayer, EditorPauseLayer) {
         if (blocked()) return;
         EditorPauseLayer::onSaveAndExit(sender);
     }
+    // A player's "Play" (test_play.cpp) comes through these two as well: they save nothing.
     void playStep2() {
-        if (blocked()) return;
+        if (!nexlevel::mod::SessionManager::get()->testRun() && blocked()) return;
         EditorPauseLayer::playStep2();
     }
     void playStep3() {
-        // A player's "Play" (test_play.cpp) comes through here too: it saves nothing.
         if (!nexlevel::mod::SessionManager::get()->testRun() && blocked()) return;
         EditorPauseLayer::playStep3();
     }

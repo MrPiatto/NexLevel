@@ -5,6 +5,7 @@ Happy New Year from NexLevel!
 - **Export the timelapse as a video** (Windows): when a room closes, NexLevel asks if you want it. You can also make it later, in NexLevel > History, until your next session. Your level builds itself again with everyone's names, in a vertical video for TikTok and Shorts, a wide one or a square one.
 - **Two new frames for your profile picture:** **2027**, only for who opens this version by 7 January, and **Creator**, for who makes videos about NexLevel.
 - **We have a Discord:** you'll see the invite once, and the link stays in Creators.
+- **Fixed a crash for players when the host left or lost the connection:** "Exit without saving?" kept popping up and answering it closed the game. Now the level closes by itself.
 - **Room links:** press **Copy link** next to the room code and send it to your friends. The page shows them the code and, if they don't have NexLevel yet, how to install it. You can also paste the whole link in "Join a room".
 
 # v2.3.0
