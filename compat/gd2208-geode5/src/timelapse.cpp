@@ -63,7 +63,7 @@ private:
         m_mainLayer->addChildAtPosition(kit::text("Session timelapse", 13.f, kit::kText, 1), Anchor::Top, {0.f, -20.f});
         auto* sm = SessionManager::get();
         m_mainLayer->addChildAtPosition(
-            kit::text(sm->hosting() ? "Every change since the room opened" : "Every change since you joined", 7.f, kit::kMuted), Anchor::Top,
+            kit::text(!sm->inSession() ? "Your last session" : sm->hosting() ? "Every change since the room opened" : "Every change since you joined", 7.f, kit::kMuted), Anchor::Top,
             {0.f, -36.f});
         auto* canvas = kit::card({kCanvasW + 10.f, kCanvasH + 10.f}, 8.f, kit::rgba(8, 9, 20, 1.f), kit::rgba(kit::kViolet, .3f), .6f);
         m_mainLayer->addChildAtPosition(canvas, Anchor::Center, {0.f, 4.f});
@@ -74,7 +74,7 @@ private:
         m_time = kit::text("", 7.f, kit::kMuted);
         m_mainLayer->addChildAtPosition(m_time, Anchor::Bottom, {0.f, 36.f});
 
-        m_entries = sm->timeline();
+        m_entries = sessionTimeline();
         // Position-less ops (level settings, colour changes...) only matter for deletes.
         float minX = 1e9f, minY = 1e9f, maxX = -1e9f, maxY = -1e9f;
         for (const auto& e : m_entries) {

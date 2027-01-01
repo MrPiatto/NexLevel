@@ -10,6 +10,7 @@
 #include "ban_list.hpp"
 #include "toast.hpp"
 #include "timelapse.hpp"
+#include "timelapse_video.hpp"
 #include "creators.hpp"
 #include "level_thumbs.hpp"
 
@@ -962,9 +963,14 @@ void NexMenu::buildHistory() {
     auto* sm = SessionManager::get();
     if (!sm->inSession()) {
         buildEmptyRoomState("history", "History", "Who placed, deleted and edited what, and the host's restore points.");
-        if (!sm->timeline().empty()) {  // the last session can still be replayed
-            addButton(kit::button("Last session's timelapse", {150.f, 22.f}, kit::Style::Secondary, this, menu_selector(NexMenu::onTimelapse), 8.f),
-                      W / 2.f, 40.f);
+        if (!sessionTimeline().empty()) {  // the last session can still be replayed
+            const bool video = canExportTimelapse() && hasLastSession();
+            addButton(kit::button("Last session's timelapse", {130.f, 22.f}, kit::Style::Secondary, this, menu_selector(NexMenu::onTimelapse), 8.f),
+                      W / 2.f - (video ? 70.f : 0.f), 40.f);
+            if (video) {
+                addButton(kit::button("Make its video", {130.f, 22.f}, kit::Style::Primary, this, menu_selector(NexMenu::onTimelapseVideo), 8.f, "play"),
+                          W / 2.f + 70.f, 40.f);
+            }
         }
         return;
     }
@@ -1033,6 +1039,7 @@ void NexMenu::buildEmptyRoomState(const char* icon, const char* title, const cha
 
 void NexMenu::onBans(CCObject*) { showBanList(); }
 void NexMenu::onTimelapse(CCObject*) { showTimelapse(); }
+void NexMenu::onTimelapseVideo(CCObject*) { showTimelapseExport(); }
 void NexMenu::onToggleSpectator(CCObject* sender) {
     const bool on = !SessionManager::joinAsSpectator();
     SessionManager::setJoinAsSpectator(on);

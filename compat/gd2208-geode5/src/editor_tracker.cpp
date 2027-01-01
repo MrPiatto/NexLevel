@@ -188,10 +188,6 @@ public:
     LevelEditorLayer* layer() const { return m_layer; }
     GJGameLevel* level() const override { return m_layer->m_level; }
     void switchLevel(GJGameLevel* level) override { m_layer->m_level = level; }
-    GameObject* objectOf(nls::NetId id) const override {
-        auto it = m_idToObj.find(id);
-        return it == m_idToObj.end() ? nullptr : it->second;
-    }
     std::string levelString() const override { return std::string(m_layer->getLevelString()); }
 
     // ---------- local edit detection (ignored while applying remote changes) ----------

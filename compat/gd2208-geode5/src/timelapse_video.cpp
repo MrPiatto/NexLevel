@@ -5,30 +5,32 @@
 #include "timelapse_video.hpp"
 
 #include "geode_compat.hpp"
+#include "quick_popup.hpp"
 #include "session_manager.hpp"
 #include "toast.hpp"
 #include "ui_common.hpp"
 #include "ui_kit.hpp"
 #include "video_writer.hpp"
 
+#include <nexlevel/core/sync/level_settings.hpp>
+#include <nexlevel/core/sync/level_string.hpp>
+
 #include <algorithm>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <ctime>
+#include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <map>
+#include <memory>
+#include <optional>
+#include <unordered_map>
 
 using namespace geode::prelude;
 
 namespace nexlevel::mod {
-
-GameObject* SessionManager::editorObject(std::uint64_t netId) const {
-    if (!m_editor) return nullptr;
-    sync::NetId id;
-    id.value = netId;
-    return m_editor->objectOf(id);
-}
 
 namespace {
 
@@ -43,6 +45,229 @@ struct Options {
 struct Size {
     int w, h;
 };
+
+// Everything a video needs, also when the room is over. Objects are found again by what and where they are.
+struct Recording {
+    struct Spot {
+        std::int32_t id = 0;
+        float x = 0.f, y = 0.f;  // as in the level string
+    };
+    bool own = false;  // this player hosted the room
+    std::string title, level;  // level: compressed level string
+    std::int32_t audioTrack = 0, songID = 0;
+    std::string songIDs, sfxIDs;
+    std::uint64_t objects = 0;
+    std::vector<SessionManager::TimelineEntry> entries;
+    std::unordered_map<std::uint64_t, Spot> spots;  // objects made in the session that are still there
+    std::map<sync::PeerId, std::string> names;
+};
+using RecordingPtr = std::shared_ptr<const Recording>;
+
+// The open room, now. nullptr: no room, or nothing in it yet.
+RecordingPtr record() {
+    auto* sm = SessionManager::get();
+    const auto* room = sm->view();
+    if (!room || sm->timeline().empty()) return nullptr;
+    auto r = std::make_shared<Recording>();
+    r->own = sm->hosting();
+    r->entries = sm->timeline();
+    r->objects = sm->objectCount();
+    for (auto const& e : r->entries) {
+        if (!r->names.contains(e.peer)) r->names[e.peer] = sm->peerName(e.peer);
+        if (e.kind != static_cast<std::uint8_t>(sync::OpKind::Create) || !e.hasPos || r->spots.contains(e.target)) continue;
+        sync::NetId id;
+        id.value = e.target;
+        const auto* state = room->find(id);
+        if (!state) continue;  // deleted later
+        auto number = [&](int key) {
+            auto it = state->props.find(key);
+            return it == state->props.end() ? 0.f : static_cast<float>(std::atof(std::string(it->second).c_str()));
+        };
+        r->spots[e.target] = {static_cast<std::int32_t>(number(1)), number(2), number(3)};
+    }
+    if (auto* level = sm->roomLevel(); r->own && level) {
+        r->title = level->m_levelName;
+        r->level = level->m_levelString;  // just saved
+        r->audioTrack = level->m_audioTrack;
+        r->songID = level->m_songID;
+        r->songIDs = level->m_songIDs;
+        r->sfxIDs = level->m_sfxIDs;
+    } else {
+        r->title = sm->peerName(session::SessionHost::kHostPeer) + "'s level";
+        r->level = compat::compressLevel(sync::buildLevelString(*room, ""));
+        if (const auto* settings = room->find(sync::kLevelSettingsId)) {
+            auto song = sync::propsToLevelSettings(settings->props).song;
+            r->audioTrack = song.audioTrack;
+            r->songID = song.songID;
+            r->songIDs = song.songIDs;
+            r->sfxIDs = song.sfxIDs;
+        }
+    }
+    return r;
+}
+
+// ---- the last session, on disk if it was this player's own room
+std::filesystem::path lastFile() { return compat::stdPath(Mod::get()->getSaveDir()) / "last-session.bin"; }
+constexpr char kMagic[8] = {'N', 'L', 'S', 'E', 'S', 'S', '0', '1'};
+
+void saveRecording(Recording const& r) {
+    std::error_code ec;
+    const auto file = lastFile(), part = std::filesystem::path(file).concat(".part");
+    {
+        std::ofstream out(part, std::ios::binary);
+        auto num = [&](auto v) { out.write(reinterpret_cast<const char*>(&v), sizeof v); };
+        auto text = [&](std::string const& s) {
+            num(static_cast<std::uint32_t>(s.size()));
+            out.write(s.data(), static_cast<std::streamsize>(s.size()));
+        };
+        out.write(kMagic, sizeof kMagic);
+        text(r.title);
+        text(r.level);
+        num(r.audioTrack);
+        num(r.songID);
+        text(r.songIDs);
+        text(r.sfxIDs);
+        num(r.objects);
+        num(static_cast<std::uint32_t>(r.entries.size()));
+        for (auto const& e : r.entries) {
+            num(e.t);
+            num(static_cast<std::uint32_t>(e.peer));
+            num(static_cast<std::uint8_t>(e.kind));
+            num(static_cast<std::uint8_t>(e.hasPos));
+            num(e.x);
+            num(e.y);
+            num(static_cast<std::uint64_t>(e.target));
+        }
+        num(static_cast<std::uint32_t>(r.spots.size()));
+        for (auto const& [target, s] : r.spots) {
+            num(target);
+            num(s.id);
+            num(s.x);
+            num(s.y);
+        }
+        num(static_cast<std::uint32_t>(r.names.size()));
+        for (auto const& [peer, name] : r.names) {
+            num(static_cast<std::uint32_t>(peer));
+            text(name);
+        }
+        out.flush();
+        if (!out) {
+            log::warn("NexLevel: the last session couldn't be saved");
+            out.close();
+            std::filesystem::remove(part, ec);
+            return;
+        }
+    }
+    std::filesystem::rename(part, file, ec);
+    if (ec) log::warn("NexLevel: the last session couldn't be saved ({})", ec.message());
+}
+RecordingPtr loadRecording() {
+    std::ifstream in(lastFile(), std::ios::binary);
+    if (!in) return nullptr;
+    auto r = std::make_shared<Recording>();
+    bool ok = true;
+    auto num = [&](auto& v) {
+        if (ok) ok = static_cast<bool>(in.read(reinterpret_cast<char*>(&v), sizeof v));
+        return ok;
+    };
+    auto count = [&](std::uint32_t limit) -> std::uint32_t {
+        std::uint32_t n = 0;
+        if (!num(n) || n > limit) ok = false;
+        return ok ? n : 0;
+    };
+    auto text = [&](std::string& s) {
+        s.resize(count(200'000'000));
+        if (ok && !s.empty()) ok = static_cast<bool>(in.read(s.data(), static_cast<std::streamsize>(s.size())));
+    };
+    char magic[sizeof kMagic] = {};
+    in.read(magic, sizeof magic);
+    if (!in || std::memcmp(magic, kMagic, sizeof magic) != 0) return nullptr;
+    r->own = true;
+    text(r->title);
+    text(r->level);
+    num(r->audioTrack);
+    num(r->songID);
+    text(r->songIDs);
+    text(r->sfxIDs);
+    num(r->objects);
+    const auto entries = count(1'000'000);
+    for (std::uint32_t i = 0; ok && i < entries; ++i) {
+        SessionManager::TimelineEntry e;
+        std::uint32_t peer = 0;
+        std::uint8_t kind = 0, hasPos = 0;
+        std::uint64_t target = 0;
+        num(e.t), num(peer), num(kind), num(hasPos), num(e.x), num(e.y), num(target);
+        e.peer = static_cast<sync::PeerId>(peer);
+        e.kind = kind;
+        e.hasPos = hasPos != 0;
+        e.target = target;
+        r->entries.push_back(e);
+    }
+    const auto spots = count(1'000'000);
+    for (std::uint32_t i = 0; ok && i < spots; ++i) {
+        std::uint64_t target = 0;
+        Recording::Spot s;
+        num(target), num(s.id), num(s.x), num(s.y);
+        r->spots[target] = s;
+    }
+    const auto names = count(100'000);
+    for (std::uint32_t i = 0; ok && i < names; ++i) {
+        std::uint32_t peer = 0;
+        num(peer);
+        text(r->names[static_cast<sync::PeerId>(peer)]);
+    }
+    if (!ok || r->entries.empty()) {
+        log::warn("NexLevel: the last session's file is damaged, ignored");
+        return nullptr;
+    }
+    return r;
+}
+RecordingPtr g_last;
+bool g_looked = false;  // for the file, once
+RecordingPtr lastRecording() {
+    if (!g_last && !g_looked) {
+        g_looked = true;
+        g_last = loadRecording();
+    }
+    return g_last;
+}
+
+// Level string positions and the editor's differ by the ground's height (y): measured on a real object.
+float groundOffset(LevelEditorLayer* editor) {
+    for (auto* o : CCArrayExt<GameObject*>(editor->m_objects)) {
+        if (!o) continue;
+        const std::string s = o->getSaveString(editor);
+        if (auto props = sync::parseSaveString(s)) {
+            if (auto it = props->find(3); it != props->end()) return std::round(static_cast<float>(o->getRealPosition().y - std::atof(std::string(it->second).c_str())));
+        }
+        break;
+    }
+    return 90.f;
+}
+std::uint64_t spotKey(int id, float x, float y) {
+    const auto part = [](float v) { return static_cast<std::uint64_t>(std::llround(v * 2.f + .05f)); };
+    return (static_cast<std::uint64_t>(id) << 50) ^ ((part(x) & 0x3FFFFFF) << 24) ^ (part(y) & 0xFFFFFF);
+}
+// The recording's objects in this editor.
+std::unordered_map<std::uint64_t, GameObject*> findObjects(LevelEditorLayer* editor, Recording const& r, float ground) {
+    std::unordered_map<std::uint64_t, std::vector<GameObject*>> at;
+    for (auto* o : CCArrayExt<GameObject*>(editor->m_objects)) {
+        if (o) at[spotKey(o->m_objectID, o->getRealPosition().x, o->getRealPosition().y - ground)].push_back(o);
+    }
+    std::unordered_map<std::uint64_t, GameObject*> found;
+    for (auto const& [target, s] : r.spots) {
+        auto it = at.find(spotKey(s.id, s.x, s.y));
+        if (it == at.end() || it->second.empty()) continue;
+        found[target] = it->second.back();
+        it->second.pop_back();
+    }
+    return found;
+}
+// Is the open editor showing the level of this recording?
+bool showsRecording(LevelEditorLayer* editor, Recording const& r) {
+    if (!editor || !editor->m_objects || r.spots.empty()) return false;
+    return findObjects(editor, r, groundOffset(editor)).size() * 10 >= r.spots.size() * 9;
+}
 Size sizeOf(int shape) {
     if (shape == 1) return {1920, 1080};
     if (shape == 2) return {1080, 1080};
@@ -61,23 +286,25 @@ std::string grouped(std::size_t n) {
 // Draws any moment of the video.
 class Recorder {
 public:
-    Recorder(LevelEditorLayer* editor, Options options) : m_editor(editor), m_o(options) {}
+    Recorder(LevelEditorLayer* editor, RecordingPtr recording, Options options) : m_editor(editor), m_rec(std::move(recording)), m_o(options) {}
     ~Recorder() { restore(); }
 
     bool prepare() {
-        auto* sm = SessionManager::get();
-        auto const& entries = sm->timeline();
-        if (!alive() || entries.empty()) return false;
+        if (!alive() || !m_rec || m_rec->entries.empty()) return false;
+        auto const& entries = m_rec->entries;
+        const float ground = groundOffset(m_editor);
+        const auto objects = findObjects(m_editor, *m_rec, ground);
         float clock = 0.f, last = entries.front().t;
         std::map<std::uint64_t, std::size_t> seen;  // one appearance for each object, the last time it was made
         for (auto const& e : entries) {
             clock += std::clamp(e.t - last, 0.f, kMaxGap);
             last = e.t;
             if (!e.hasPos || e.kind == static_cast<std::uint8_t>(sync::OpKind::Delete)) continue;
-            m_steps.push_back({clock, e.x, e.y, e.peer});
+            m_steps.push_back({clock, e.x, e.y + ground, e.peer});
             if (e.kind != static_cast<std::uint8_t>(sync::OpKind::Create)) continue;
-            auto* o = sm->editorObject(e.target);
-            if (!o) continue;  // deleted later: never shown
+            auto found = objects.find(e.target);
+            if (found == objects.end()) continue;  // deleted later: never shown
+            auto* o = found->second;
             auto it = seen.find(e.target);
             if (it == seen.end()) {
                 seen[e.target] = m_items.size();
@@ -96,7 +323,7 @@ public:
         for (auto& s : m_steps) s.at = .3f + s.at / span * (m_build - .6f);
         for (auto& i : m_items) i.at = .3f + i.at / span * (m_build - .6f);
         std::stable_sort(m_items.begin(), m_items.end(), [](Item const& a, Item const& b) { return a.at < b.at; });
-        const auto all = sm->objectCount();
+        const auto all = static_cast<std::size_t>(m_rec->objects);
         m_before = all > m_items.size() ? all - m_items.size() : 0;
         m_minX = 1e9f, m_maxX = -1e9f;
         for (auto const& s : m_steps) {
@@ -106,11 +333,11 @@ public:
             p.steps.push_back(s);
         }
         for (auto& [peer, p] : m_players) {
-            p.name = sm->peerName(peer);
+            auto name = m_rec->names.find(peer);
+            p.name = name == m_rec->names.end() ? "Player" : name->second;
             p.color = ui::peerColor(peer);
         }
-        const bool host = sm->hosting();
-        m_title = host && m_editor->m_level ? std::string(m_editor->m_level->m_levelName) : sm->peerName(session::SessionHost::kHostPeer) + "'s level";
+        m_title = m_rec->title;
         m_cam = target(0.f);
         m_camAt = 0.f;
         m_pos0 = m_editor->m_objectLayer->getPosition();
@@ -432,6 +659,7 @@ private:
     }
 
     LevelEditorLayer* m_editor;
+    RecordingPtr m_rec;
     Options m_o;
     bool m_ready = false;
     std::vector<Step> m_steps;
@@ -476,8 +704,9 @@ void openVideoDir() {
 // While the video is made: a bar and Cancel, over everything so that nobody edits meanwhile.
 class MakingPopup : public geode::Popup {
 public:
-    static MakingPopup* create(Options o) {
+    static MakingPopup* create(RecordingPtr recording, Options o) {
         auto* ret = new MakingPopup();
+        ret->m_recording = std::move(recording);
         ret->m_options = o;
         if (ret->init()) {
             ret->autorelease();
@@ -489,6 +718,7 @@ public:
 
 private:
     static constexpr float kW = 250.f, kH = 104.f;
+    RecordingPtr m_recording;
     Options m_options;
     std::unique_ptr<Recorder> m_recorder;
     VideoWriter m_writer;
@@ -503,12 +733,12 @@ private:
         m_bgSprite->setVisible(false);
         if (m_closeBtn) m_closeBtn->setVisible(false);
         auto* editor = LevelEditorLayer::get();
-        m_recorder = std::make_unique<Recorder>(editor, m_options);
+        m_recorder = std::make_unique<Recorder>(editor, m_recording, m_options);
         if (!m_recorder->prepare()) return false;
         const auto size = sizeOf(m_options.shape);
         std::error_code ec;
         std::filesystem::create_directories(videoDir(), ec);
-        m_file = newVideoFile(editor->m_level ? std::string(editor->m_level->m_levelName) : "level");
+        m_file = newVideoFile(m_recording->title);
         if (!m_writer.open(m_file, size.w, size.h, kFps, 14'000'000)) return false;
         m_frames = static_cast<int>(m_recorder->seconds() * kFps);
         this->setOpacity(240);  // the level moves around behind
@@ -586,14 +816,46 @@ private:
     void keyBackClicked() override { onCancelVideo(nullptr); }
     void onExit() override {
         if (m_recorder) m_recorder->restore();
+        SessionManager::get()->endVideoRun();  // an editor opened only for this closes by itself
         Popup::onExit();
     }
 };
 
+// ---- a video of the last session, from the menus: its level opens, is filmed and closes
+struct Waiting {
+    RecordingPtr recording;
+    Options options;
+    float time = 0.f;
+};
+std::optional<Waiting> g_waiting;
+
+void film(RecordingPtr const& recording, Options o) {
+    if (auto* p = MakingPopup::create(recording, o)) {
+        p->show();
+        return;
+    }
+    SessionManager::get()->endVideoRun();
+    toast("Couldn't make the video", "Close the menu, wait a second and try again", ToastKind::Error);
+}
+void start(RecordingPtr const& recording, Options o) {
+    auto* sm = SessionManager::get();
+    if (auto* editor = LevelEditorLayer::get()) {
+        if (showsRecording(editor, *recording)) film(recording, o);
+        else toast("Exit this level first", "The session's level opens by itself to make the video", ToastKind::Info);
+        return;
+    }
+    if (!sm->openVideoEditor(recording->level, recording->audioTrack, recording->songID, recording->songIDs, recording->sfxIDs)) {
+        toast("Couldn't make the video", "Go back to the main menu and try again", ToastKind::Error);
+        return;
+    }
+    g_waiting = Waiting{recording, o};
+}
+
 class ExportPopup : public geode::Popup {
 public:
-    static ExportPopup* create() {
+    static ExportPopup* create(RecordingPtr recording) {
         auto* ret = new ExportPopup();
+        ret->m_recording = std::move(recording);
         if (ret->init()) {
             ret->autorelease();
             return ret;
@@ -604,6 +866,7 @@ public:
 
 private:
     static constexpr float kW = 440.f, kH = 280.f;
+    RecordingPtr m_recording;
     Options m_options;
     std::vector<CCNode*> m_dyn;
     CCNode* m_preview = nullptr;
@@ -675,7 +938,8 @@ private:
             put(t, {402.f, y}, true);
         }
         label("No music inside: add it in TikTok or Shorts.", 6.5f, {176.f, 76.f}, kit::kMuted, 0);
-        label("It shows this session, with the level as it is now.", 6.5f, {176.f, 64.f}, kit::kMuted, 0);
+        label(SessionManager::get()->inSession() ? "It shows this session, with the level as it is now." : "It shows your last session: the level opens by itself for a moment.",
+              6.5f, {176.f, 64.f}, kit::kMuted, 0);
         // the picture: a real frame of the video
         Ref<ExportPopup> self = this;
         queueInMainThread([self] { if (self->getParent()) self->preview(); });
@@ -686,15 +950,45 @@ private:
         const auto full = sizeOf(m_options.shape);
         const int w = full.w / 4, h = full.h / 4;
         std::vector<std::uint8_t> pixels;
-        {
-            Recorder r(LevelEditorLayer::get(), m_options);
+        if (auto* editor = LevelEditorLayer::get(); showsRecording(editor, *m_recording)) {
+            Recorder r(editor, m_recording, m_options);
             if (r.prepare()) {
                 const float t = r.seconds() * .55f;
                 r.jump(t);
                 pixels = r.frame(t, w, h);
             }
         }
-        if (pixels.empty()) return;
+        if (pixels.empty()) {  // the level isn't open: where everyone built
+            const float k = std::min(132.f / static_cast<float>(w), 232.f / static_cast<float>(h));
+            const CCSize size{static_cast<float>(w) * k, static_cast<float>(h) * k};
+            auto* box = kit::card(size, 4.f, kit::rgba(8, 9, 20, 1.f), kit::rgba(kit::kViolet, .8f), .8f);
+            float x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f;
+            for (auto const& [_, s] : m_recording->spots) {
+                x0 = std::min(x0, s.x), x1 = std::max(x1, s.x);
+                y0 = std::min(y0, s.y), y1 = std::max(y1, s.y);
+            }
+            std::unordered_map<std::uint64_t, sync::PeerId> who;
+            for (auto const& e : m_recording->entries) {
+                if (e.kind == static_cast<std::uint8_t>(sync::OpKind::Create)) who[e.target] = e.peer;
+            }
+            auto* dots = CCDrawNode::create();
+            const float fit = std::min({(size.width - 14.f) / std::max(1.f, x1 - x0), (size.height - 70.f) / std::max(1.f, y1 - y0), .5f});
+            std::size_t n = 0;
+            const std::size_t every = m_recording->spots.size() / 2500 + 1;
+            for (auto const& [target, s] : m_recording->spots) {
+                if (n++ % every) continue;
+                dots->drawDot({size.width / 2.f + (s.x - (x0 + x1) / 2.f) * fit, size.height / 2.f + (s.y - (y0 + y1) / 2.f) * fit}, 1.1f,
+                              kit::rgba(ui::peerColor(who[target]), 1.f));
+            }
+            box->addChild(dots, 3);
+            auto* name = kit::text(m_recording->title, 9.f, kit::kText, 1);
+            if (name->getContentSize().width > size.width - 12.f) name->setScale((size.width - 12.f) / name->getContentSize().width);
+            name->setPosition({size.width / 2.f, size.height - 14.f});
+            box->addChild(name, 4);
+            m_mainLayer->addChildAtPosition(box, Anchor::BottomLeft, {86.f, 128.f});
+            m_preview = box;
+            return;
+        }
         std::vector<std::uint8_t> top(pixels.size());
         const std::size_t row = static_cast<std::size_t>(w) * 4;
         for (int y = 0; y < h; ++y) std::copy_n(pixels.begin() + static_cast<std::ptrdiff_t>(row * (h - 1 - y)), row, top.begin() + static_cast<std::ptrdiff_t>(row * y));
@@ -739,11 +1033,9 @@ private:
     void onFolder(CCObject*) { openVideoDir(); }
     void onExport(CCObject*) {
         const auto o = m_options;
+        const auto recording = m_recording;
         this->onClose(nullptr);
-        queueInMainThread([o] {  // after this window is gone
-            if (auto* p = MakingPopup::create(o)) p->show();
-            else toast("Couldn't make the video", "Close the menu, wait a second and try again", ToastKind::Error);
-        });
+        queueInMainThread([o, recording] { start(recording, o); });  // after this window is gone
     }
     void onDone(CCObject*) { this->onClose(nullptr); }
 };
@@ -752,20 +1044,89 @@ private:
 
 bool canExportTimelapse() { return VideoWriter::available(); }
 
+bool hasLastSession() { return lastRecording() != nullptr; }
+
+std::vector<SessionManager::TimelineEntry> const& sessionTimeline() {
+    auto* sm = SessionManager::get();
+    if (!sm->inSession()) {
+        if (lastRecording()) return g_last->entries;
+    }
+    return sm->timeline();
+}
+
+namespace {
+bool g_ask = false;
+float g_askIn = 0.f;
+}
+
+void keepLastSession(bool ask) {
+    g_ask = false;
+    auto r = record();
+    if (!r || r->level.empty() || r->spots.size() < 10) return;  // a room opened by mistake doesn't replace the last real one
+    g_last = r;
+    g_looked = true;
+    if (r->own) saveRecording(*r);
+    g_ask = ask && canExportTimelapse();
+    g_askIn = 1.f;
+    log::info("NexLevel: kept the session for its video ({} objects, {} changes)", r->spots.size(), r->entries.size());
+}
+
+void videoTick(float dt) {
+    if (!g_waiting && !g_ask) return;
+    auto* sm = SessionManager::get();
+    auto* scene = CCDirector::sharedDirector()->getRunningScene();
+    if (!scene || typeinfo_cast<CCTransitionScene*>(scene)) return;
+    auto* editor = LevelEditorLayer::get();
+    if (g_waiting) {
+        g_waiting->time += dt;
+        const bool open = editor && sm->saveLocked(editor->m_level);
+        if (open ? g_waiting->time < .5f : g_waiting->time < 10.f) return;  // the editor settles first
+        const auto w = *g_waiting;
+        g_waiting.reset();
+        sm->hideVideoLevel();  // the editor has it: nothing to open in "My Levels"
+        if (open) {
+            film(w.recording, w.options);
+        } else {
+            sm->endVideoRun();
+            toast("Couldn't make the video", "The level didn't open", ToastKind::Error);
+        }
+        return;
+    }
+    if (sm->inSession()) {  // already in another room
+        g_ask = false;
+        return;
+    }
+    // once a player's room has closed and nobody is playing
+    if (PlayLayer::get() || sm->closingRoomLevel() || (editor && editor->m_playbackMode != PlaybackMode::Not)) {
+        g_askIn = 1.f;
+        return;
+    }
+    if ((g_askIn -= dt) > 0.f) return;
+    g_ask = false;
+    ui::quickPopup("Want a video of this session?", "Your level building itself, ready for TikTok and Shorts. You can also make it later: NexLevel > History.", "Not now",
+                   "Make the video", [](FLAlertLayer*, bool yes) {
+                       if (yes) showTimelapseExport();
+                   });
+}
+
 void showTimelapseExport() {
     auto* sm = SessionManager::get();
     auto* editor = LevelEditorLayer::get();
-    if (!editor || !sm->inSession() || editor->m_playbackMode != PlaybackMode::Not) {
-        toast("Open the room's level first", "The video is made from the editor, while the room is open", ToastKind::Info);
+    RecordingPtr r;
+    if (sm->inSession()) {
+        if (!editor || editor->m_playbackMode != PlaybackMode::Not) {
+            toast("Open the room's level first", "Or close the room: the video can be made afterwards too", ToastKind::Info);
+            return;
+        }
+        r = record();
+    } else {
+        r = lastRecording();
+    }
+    if (!r || r->spots.empty()) {
+        toast("Nothing to show yet", "Build something in a room first", ToastKind::Info);
         return;
     }
-    bool any = false;
-    for (auto const& e : sm->timeline()) any = any || (e.hasPos && e.kind == static_cast<std::uint8_t>(sync::OpKind::Create));
-    if (!any) {
-        toast("Nothing to show yet", "Build something in the room first", ToastKind::Info);
-        return;
-    }
-    if (auto* p = ExportPopup::create()) p->show();
+    if (auto* p = ExportPopup::create(r)) p->show();
 }
 
 } // namespace nexlevel::mod

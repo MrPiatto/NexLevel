@@ -106,6 +106,7 @@ protected:
     void onGoTo(cocos2d::CCObject* sender);
     void onToggleViewOnly(cocos2d::CCObject* sender);
     void onToggleSpectator(cocos2d::CCObject* sender);
+    void onTimelapseVideo(cocos2d::CCObject*);
     void onTimelapse(cocos2d::CCObject*);
 
     // ---- community (main menu; nexmenu_community.cpp) ----

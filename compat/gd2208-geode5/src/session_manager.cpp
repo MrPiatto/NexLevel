@@ -1,4 +1,5 @@
 #include "session_manager.hpp"
+#include "timelapse_video.hpp"
 #include "geode_compat.hpp"
 #include "toast.hpp"
 #include "loading_screen.hpp"
@@ -221,6 +222,31 @@ bool SessionManager::prepareRoomLevel(const std::string& levelString) {
     return true;
 }
 
+bool SessionManager::openVideoEditor(const std::string& compressedLevel, int audioTrack, int songID, const std::string& songIDs,
+                                     const std::string& sfxIDs) {
+    auto* scene = CCDirector::sharedDirector()->getRunningScene();
+    if (inSession() || m_videoRun || closingRoomLevel() || compressedLevel.empty() || LevelEditorLayer::get() || PlayLayer::get() || !scene ||
+        typeinfo_cast<CCTransitionScene*>(scene)) {
+        return false;
+    }
+    auto* level = GameLevelManager::sharedState()->createNewLevel();
+    if (!level) return false;
+    level->retain();
+    m_tempLevel = level;  // removed once its editor is closed, or at next start
+    level->retain();
+    m_noSaveLevel = level;
+    level->m_levelName = "NL - video";
+    level->m_levelDesc = "NexLevel room (temporary)";
+    level->m_levelString = compressedLevel;
+    level->m_audioTrack = audioTrack;
+    level->m_songID = songID;
+    level->m_songIDs = songIDs;
+    level->m_sfxIDs = sfxIDs;
+    m_videoRun = true;
+    CCDirector::sharedDirector()->replaceScene(CCTransitionFade::create(0.3f, LevelEditorLayer::scene(level, false)));
+    return true;
+}
+
 void SessionManager::beforeEditorLoads(GJGameLevel* level) {
     if (testRun() && isTestLevel(level)) {  // a player back from playing: the room moved on meanwhile
         if (const auto* room = view(); room && prepareRoomLevel(sync::buildLevelString(*room, ""))) m_adoptNext = true;
@@ -235,6 +261,7 @@ void SessionManager::leave() {
     cancelJoinLoading();
     sessionSummary();
     if (m_host || m_client) saveNow(true, "leaving the room");
+    if (inSession()) keepLastSession(!m_quitting);
     if (m_host) {
         ++m_roomGeneration;
         m_relayProbing = false;
@@ -572,6 +599,7 @@ void SessionManager::endClient(const std::string& message, NotificationIcon icon
     notify(message, icon);
     log::info("NexLevel: {}", message);
     saveNow(true, "room ended");
+    if (view()) keepLastSession(!m_quitting);
     m_client.reset();
     m_menuJoinPending = false;
     m_adoptNext = false;

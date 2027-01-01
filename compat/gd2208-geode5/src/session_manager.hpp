@@ -36,7 +36,6 @@ public:
     virtual void seedSession() = 0;                                    // host: publish current editor content
     virtual GJGameLevel* level() const = 0;
     virtual void switchLevel(GJGameLevel* level) = 0;                  // editor now saves into `level`
-    virtual GameObject* objectOf(sync::NetId id) const = 0;            // nullptr: not in this editor
     virtual std::string levelString() const = 0;                       // current editor content
 };
 
@@ -259,8 +258,13 @@ public:
         std::uint64_t target = 0;  // sync::NetId value
     };
     const std::vector<TimelineEntry>& timeline() const { return m_timeline; }
-    // The object in the open editor (nullptr: deleted, or the room's editor isn't open).
-    GameObject* editorObject(std::uint64_t netId) const;
+    // The video of a session that is over: its level opens in an editor only to be filmed (timelapse_video.cpp),
+    // never saved, and closes like a room that ended.
+    bool openVideoEditor(const std::string& compressedLevel, int audioTrack, int songID, const std::string& songIDs, const std::string& sfxIDs);
+    void hideVideoLevel() { if (m_videoRun && m_tempLevel) m_tempLevel->m_levelString = ""; }
+    void endVideoRun() { m_videoRun = false; }
+    bool videoRun() const { return m_videoRun; }
+    bool closingRoomLevel() const { return m_tempLevel != nullptr || m_noSaveLevel != nullptr; }
     std::size_t playerCount() const;  // others in the room (not counting this player)
 
 private:
@@ -353,6 +357,7 @@ private:
     bool prepareRoomLevel(const std::string& levelString);  // m_tempLevel, holding the room as it is now
     void testRunTick(float dt);
     bool m_testRun = false;
+    bool m_videoRun = false;
     float m_testLost = 0.f;
 };
 

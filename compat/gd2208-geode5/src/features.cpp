@@ -1,6 +1,7 @@
 // Collaboration extras: room chat, view-only players and the "GD closed during a room" report prompt.
 #include "quick_popup.hpp"
 #include "session_manager.hpp"
+#include "timelapse_video.hpp"
 #include "geode_compat.hpp"
 #include "toast.hpp"
 #include "join_request.hpp"
@@ -83,7 +84,7 @@ void SessionManager::lockRoomLevel() {
 // because its level is deleted.
 void SessionManager::enforceRoomExit(float dt) {
     m_exitWait = std::max(0.f, m_exitWait - dt);
-    if (m_client || m_exitWait > 0.f || m_quitting) return;
+    if (m_client || m_videoRun || m_exitWait > 0.f || m_quitting) return;
     auto* director = CCDirector::sharedDirector();
     auto* scene = director->getRunningScene();
     if (!scene || typeinfo_cast<CCTransitionScene*>(scene)) return;  // next tick
@@ -122,7 +123,7 @@ void SessionManager::afterClientSession() {
 
 // The level made to open a room from the main menu is deleted once nothing shows it any more.
 void SessionManager::cleanupTempLevel() {
-    if (!m_tempLevel || m_client) return;
+    if (!m_tempLevel || m_client || m_videoRun) return;
     auto* scene = CCDirector::sharedDirector()->getRunningScene();
     if (!scene || typeinfo_cast<CCTransitionScene*>(scene) || LevelEditorLayer::get() || PlayLayer::get() ||
         scene->getChildByType<EditLevelLayer>(0)) {
@@ -329,6 +330,7 @@ void SessionManager::askToJoin(const PublicRoomEntry& room, bool fromEditor) {
 void SessionManager::featuresTick() {
     enforceRoomExit(CCDirector::sharedDirector()->getDeltaTime());
     testRunTick(CCDirector::sharedDirector()->getDeltaTime());
+    videoTick(CCDirector::sharedDirector()->getDeltaTime());
     cleanupTempLevel();
     // Lock saving for the level open in a player's editor (joined from the editor or the main menu).
     if (m_client && m_lastJoined) lockRoomLevel();  // not while still joining: the editor shows their own level
