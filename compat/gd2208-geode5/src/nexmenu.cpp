@@ -190,9 +190,9 @@ void NexMenu::buildTab() {
     // ---- header ----
     // The NexLevel logo (resources/wordmark.png); plain text if it can't be loaded.
     if (auto* logo = CCSprite::create((std::string(GEODE_MOD_ID) + "/wordmark.png").c_str()); logo && logo->getContentSize().height > 0.f) {
-        logo->setScale(34.f / logo->getContentSize().height);
+        logo->setScale(std::min(34.f / logo->getContentSize().height, 138.f / logo->getContentSize().width));  // up to the bell
         logo->setAnchorPoint({0.f, .5f});
-        add(logo, 18.f, H - 30.f);
+        add(logo, 15.f, H - 25.f);
     } else {
         addText("NEXLEVEL", 17.f, 22.f, H - 24.f, kit::kText, 1);
         addText("Create Together. Build Beyond.  -  Forg3 Studios", 7.f, 23.f, H - 41.f, kit::kMuted);

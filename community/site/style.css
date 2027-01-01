@@ -33,7 +33,7 @@ ul,ol{list-style:none;padding:0}
 .hero>*:not(canvas){position:relative;pointer-events:none}
 .hero a{pointer-events:auto}
 .top{display:flex;align-items:center;justify-content:space-between;gap:24px;padding:22px var(--gut)}
-.top img{width:clamp(150px,17vw,226px)}
+.top img{width:clamp(190px,23vw,310px)}
 .top ul{display:flex;gap:clamp(16px,2.4vw,34px);font-weight:600}
 .top a{text-decoration:none}
 .top a:hover{text-decoration:underline}
@@ -100,7 +100,7 @@ details strong{color:#fff}
 
 .join{min-height:82svh;padding:36px var(--gut) 72px}
 .join>*{max-width:900px}
-.join>a img,.join>img{width:210px;margin-bottom:clamp(40px,8vh,90px)}
+.join>a img,.join>img{width:290px;margin-bottom:clamp(40px,8vh,90px)}
 .join h1{font-size:clamp(40px,6vw,76px)}
 .join p{margin-top:16px}
 .join output{display:block;font:600 clamp(32px,8.4vw,84px)/1 "Chakra Petch",sans-serif;letter-spacing:.02em;background:var(--canvas);padding:clamp(22px,4vw,40px) clamp(18px,4vw,40px);margin:32px 0 20px;white-space:nowrap;overflow-x:auto;user-select:all}

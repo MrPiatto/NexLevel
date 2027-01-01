@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="compat/gd2208-geode5/logo.png" width="140" alt="NexLevel logo">
+<img src=".github/media/icon.png" width="140" alt="NexLevel logo">
 
 # NexLevel
 
@@ -9,7 +9,7 @@
 **Real-time collaborative level editing for Geometry Dash.**
 Build the same level with your friends, at the same time, from anywhere.
 
-![Version](https://img.shields.io/badge/version-2.0.0-ff5078)
+![Version](https://img.shields.io/github/v/release/MrPiatto/NexLevel?color=ff5078&label=version)
 ![Geometry Dash 2.2091](https://img.shields.io/badge/Geometry%20Dash-2.2091-6c5ce7)
 ![Geode v6](https://img.shields.io/badge/Geode-v6-14c8b4)
 ![Windows](https://img.shields.io/badge/platform-Windows-0078d4)
@@ -20,11 +20,18 @@ by **Forg3 Studios**
 
 <img src=".github/media/preview.gif" width="300" alt="NexLevel v1.0.8: object locks">
 
-> **Status:** v2.2.0. If something doesn't work, please [open an issue](../../issues).
+> **Status:** see the [latest release](../../releases/latest). If something doesn't work, please [open an issue](../../issues).
 
 ---
 
-## 🆕 New in v2.1 - Community Update
+## 🆕 New in v2.4
+
+- **🎬 Timelapse video:** when a room closes, get a video of your level building itself, ready for TikTok and Shorts (Windows).
+- **▶️ Play the level while you're in a room**, and go back to the editor. Nothing is saved.
+- **🤝 Recruit makes teams:** chat with who applies, accept them, and the level gets its own team with a chat.
+- **🔗 Room links:** send a link instead of a code.
+
+## New in v2.1 - Community Update
 
 - **🤝 Recruit:** find decorators, layout builders and playtesters for your level, or apply to someone else's.
 - **💬 Forum:** help, feedback, showoff and off-topic.

@@ -521,7 +521,7 @@ private:
             m_hud->addChild(m_marks, 1);
             auto [title, text] = label(m_title, 84.f, {255, 255, 255}, 1);
             title->setPosition(P(left, tall ? 226.f : 86.f));
-            const float room = (W - left * 2.f - (tall ? 0.f : 340.f)) / px;
+            const float room = (W - left * 2.f - (tall ? 0.f : 400.f)) / px;
             if (text->getContentSize().width > room) title->setScale(room / text->getContentSize().width);
             m_hud->addChild(title, 3);
             std::size_t n = m_players.size();
@@ -529,8 +529,8 @@ private:
             sub->setPosition(P(left, tall ? 312.f : 162.f));
             m_hud->addChild(sub, 3);
             if (auto* logo = CCSprite::create("wordmark.png"_spr)) {
-                logo->setScale(250.f / px / logo->getContentSize().width);
-                logo->setPosition(P(W - 185.f, 110.f));
+                logo->setScale(340.f / px / logo->getContentSize().width);
+                logo->setPosition(P(W - 234.f, 104.f));
                 m_hud->addChild(logo, 3);
                 m_logo = logo;
             }
@@ -573,7 +573,7 @@ private:
             m_endTop = CCNode::create();
             m_end->addChild(m_endTop, 1);
             if (auto* logo = CCSprite::create("wordmark.png"_spr)) {
-                logo->setScale(800.f / px / logo->getContentSize().width);
+                logo->setScale(880.f / px / logo->getContentSize().width);
                 logo->setPosition(P(W / 2.f, H / 2.f - 110.f));
                 m_endTop->addChild(logo);
             }

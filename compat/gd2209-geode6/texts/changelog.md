@@ -1,5 +1,6 @@
 # v2.4.0
 Happy New Year from NexLevel! Open the NexLevel menu: there are fireworks for you.
+- **New logo**, in the whole mod and on Discord, where your status now also has a button to our server.
 - **Recruit makes teams:** chat with who applies to your request, then accept or decline. The first time you accept someone, the level gets its own team with a chat. When you apply, you can say what you want to do (deco, layout...).
 - **Play the level while you're in a room:** open the pause menu in the editor and press **Play**. The others keep building, and nothing is saved. In the level, Esc gives you **Back to editor** (on the level as it is by then) and **Quit room**.
 - **Export the timelapse as a video** (Windows): when a room closes, NexLevel asks if you want it. You can also make it later, in NexLevel > History, until your next session. Your level builds itself again with everyone's names, in a vertical video for TikTok and Shorts, a wide one or a square one.

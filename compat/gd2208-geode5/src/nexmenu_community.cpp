@@ -5769,6 +5769,10 @@ void NexMenu::maybeShowCommunityIntro() {
         return;
     }
     Mod::get()->setSavedValue<bool>("menu-intro-seen", true);
+    if (!Mod::get()->getSavedValue<bool>("community-tour-seen", false)) {  // new here: never saw the old menu
+        queueInMainThread(tour);
+        return;
+    }
     playMenuIntro(this, m_mainLayer, m_fitScale, tour);
 }
 

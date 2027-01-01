@@ -3,6 +3,7 @@
 // Shown only while the "Discord status" setting is on and the Discord app is running.
 #include "discord_presence.hpp"
 
+#include "creators.hpp"
 #include "session_manager.hpp"
 
 #include <Geode/Geode.hpp>
@@ -33,6 +34,10 @@ namespace {
 
 // Discord application of NexLevel (developer portal -> Application ID). Not a secret.
 constexpr const char* kDiscordAppId = "1569812343515390052";
+
+// The logo, from the repository: a new one needs no change in the developer portal. (Versions before 2.4.0 use the
+// portal's picture called "nexlevel".)
+constexpr const char* kLogo = "https://raw.githubusercontent.com/MrPiatto/NexLevel/main/.github/media/icon.png";
 
 // Shared with the IPC thread. Deliberately never destroyed: that thread can still be running while
 // the game shuts down and static objects are torn down.
@@ -160,7 +165,7 @@ void updateDiscordPresence() {
             size = players;
             max = sm->role() == Role::Host ? sm->maxPlayers() + 1 : 16;
             details = sm->role() == Role::Host ? "Hosting a collab room" : "In " + sm->peerName(1) + "'s room";
-            state = inEditor ? "Building together" : "In the menus";
+            state = inEditor ? "Building together" : sm->testRun() ? "Playing the level" : "In the menus";
             if (g_roomStartEpoch == 0) g_roomStartEpoch = static_cast<std::int64_t>(std::time(nullptr)) - sm->roomSeconds();
         } else {
             g_roomStartEpoch = 0;
@@ -170,11 +175,15 @@ void updateDiscordPresence() {
         auto activity = matjson::makeObject({
             {"details", ascii(details, 120)},
             {"state", ascii(state, 120)},
-            {"assets", matjson::makeObject({{"large_image", "nexlevel"},
+            {"assets", matjson::makeObject({{"large_image", kLogo},
                                             {"large_text", "NexLevel " + Mod::get()->getVersion().toVString()}})},
-            {"buttons", std::vector<matjson::Value>{matjson::makeObject(
-                            {{"label", "Get NexLevel"}, {"url", "https://github.com/MrPiatto/NexLevel/releases/latest"}})}},
         });
+        std::vector<matjson::Value> buttons{
+            matjson::makeObject({{"label", "Get NexLevel"}, {"url", "https://github.com/MrPiatto/NexLevel/releases/latest"}})};
+        if (const auto invite = discordLink(); invite.rfind("https://", 0) == 0) {  // from Staff panel > Creators; Discord shows two at most
+            buttons.push_back(matjson::makeObject({{"label", "Join the Discord"}, {"url", invite}}));
+        }
+        activity["buttons"] = buttons;
         if (size > 0) activity["party"] = matjson::makeObject({{"id", "nexlevel-room"}, {"size", std::vector<matjson::Value>{size, max}}});
         if (g_roomStartEpoch != 0) activity["timestamps"] = matjson::makeObject({{"start", g_roomStartEpoch}});
         wanted = activity.dump(matjson::NO_INDENTATION);

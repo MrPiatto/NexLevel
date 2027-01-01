@@ -87,6 +87,9 @@ public:
             m_logo->setPosition({win.width / 2.f, win.height * .58f});
             this->addChild(m_logo);
             m_logoScale = m_logo->getScale();
+            auto* by = kit::text("by Forg3 Studios", 9.f, {201, 168, 255}, 1);
+            by->setPosition({win.width / 2.f, win.height * .58f - m_logo->getContentSize().height * m_logoScale / 2.f - 11.f});
+            this->addChild(by);
         } else {
             auto* name = kit::text("NEXLEVEL", 34.f, kit::kText, 1);
             name->setPosition({win.width / 2.f, win.height * .58f});
