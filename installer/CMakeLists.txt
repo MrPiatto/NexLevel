@@ -1,0 +1,12 @@
+cmake_minimum_required(VERSION 3.21)
+# NexLevel-Installer.exe: one file, static runtime, no other files needed.
+project(NexLevelInstaller LANGUAGES CXX RC)
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded")
+add_executable(NexLevel-Installer WIN32 main.cpp installer.rc)
+target_link_libraries(NexLevel-Installer PRIVATE gdiplus winhttp shell32 comdlg32 advapi32 dwmapi ole32 gdi32 user32)
+if(MSVC)
+    target_compile_options(NexLevel-Installer PRIVATE /W4 /utf-8)
+    target_link_options(NexLevel-Installer PRIVATE /MANIFEST:NO)
+endif()

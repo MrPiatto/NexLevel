@@ -30,11 +30,19 @@ jobs:
           if (-not $pkg) { throw 'No .geode produced' }
           Copy-Item $pkg.FullName release/forg3studios.nexlevel-2.2091.geode
           Write-Host "Packaged $($pkg.FullName) as forg3studios.nexlevel-2.2091.geode"
+      - name: Build the installer
+        shell: pwsh
+        run: |
+          cmake -S installer -B installer/build -A x64
+          cmake --build installer/build --config Release
+          Copy-Item installer/build/Release/NexLevel-Installer.exe release/
       - name: Upload .geode
         uses: actions/upload-artifact@v4
         with:
           name: nexlevel-gd2209
-          path: release/forg3studios.nexlevel-2.2091.geode
+          path: |
+            release/forg3studios.nexlevel-2.2091.geode
+            release/NexLevel-Installer.exe
       - name: Release name
         id: ver
         shell: pwsh
@@ -43,7 +51,9 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: release/forg3studios.nexlevel-2.2091.geode
+          files: |
+            release/forg3studios.nexlevel-2.2091.geode
+            release/NexLevel-Installer.exe
           name: NexLevel ${{ steps.ver.outputs.version }} (GD 2.2091)
           body_path: compat/release-notes-2.2091.md
           prerelease: false

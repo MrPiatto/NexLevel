@@ -9,6 +9,7 @@
 .idea/
 *.user
 /compat/*/build/
+/installer/build/
 # UI texture generator output (tools/ui/gen_ui.py)
 /tools/ui/out/
 /tools/ui/svg/
