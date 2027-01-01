@@ -3,6 +3,7 @@
 // GD: GJAccountManager (m_accountID, m_username), GameManager::m_playerUserID.
 #include "quick_popup.hpp"
 #include "community_client.hpp"
+#include "crash_report.hpp"
 #include "geode_compat.hpp"
 #include "session_manager.hpp"
 #include "toast.hpp"
@@ -274,6 +275,7 @@ public:
 
     // Every 12 s: invites + messages; your status for friends when it changes (or every minute).
     void fast(float) {
+        rememberDoing(SessionManager::get()->inSession() ? "in a room" : PlayLayer::get() ? "playing a level" : LevelEditorLayer::get() ? "in the editor" : "in the main menu");
         if (std::string(kServerUrl).empty() || g_state != State::LoggedIn) return;
         auto* sm = SessionManager::get();
         std::string status = "menu", level, code;

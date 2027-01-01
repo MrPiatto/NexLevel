@@ -266,9 +266,18 @@ public:
     bool videoRun() const { return m_videoRun; }
     bool closingRoomLevel() const { return m_tempLevel != nullptr || m_noSaveLevel != nullptr; }
     std::size_t playerCount() const;  // others in the room (not counting this player)
+    // Zones and notes on the level (collab.cpp). null: not in a room, or the host has an older NexLevel.
+    const session::Board* board() const;
+    bool changeBoard(const session::BoardRequest& req);  // false: this player can't
+    // Whose zone this is, if it isn't this player's and the owner is here.
+    const session::Zone* zoneAgainstMe(float x) const;
 
 private:
     void collabTick();
+    void boardTick();
+    void loadBoard();
+    std::optional<session::Board> m_boardShown;   // the last one seen, to tell what is new and to save it
+    std::chrono::steady_clock::time_point m_lastZoneNotice{};
     void resetCollab();
     std::vector<TimelineEntry> m_timeline;
     bool m_wasCoHost = false;

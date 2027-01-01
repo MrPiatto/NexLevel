@@ -6,6 +6,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -75,6 +76,8 @@ cocos2d::CCNode* nameAvatar(std::string const& name, cocos2d::ccColor3B color, f
 cocos2d::CCTexture2D* roundPictureById(std::int64_t id);
 // A picture file (PNG, JPEG) cut to a circle with a soft edge; null if it can't be read.
 cocos2d::CCTexture2D* roundTexture(std::vector<std::uint8_t> const& bytes, cocos2d::CCImage::EImageFormat format);
+// The colour this player bought for their mouse pointer, once their profile is known.
+std::optional<cocos2d::ccColor3B> pointerColor(std::int64_t account);
 void openPlayer(std::int64_t account);  // NexLevel profile; GD's own page if they don't have one
 // Cards for what comes from the server (nexmenu_community.cpp: they need the pictures and the chats).
 void showNotice(matjson::Value const& notification);

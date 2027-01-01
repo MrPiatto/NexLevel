@@ -4,6 +4,15 @@ Happy New Year from NexLevel! Open the NexLevel menu: there are fireworks for yo
 - **Recruit makes teams:** chat with who applies to your request, then accept or decline. The first time you accept someone, the level gets its own team with a chat. When you apply, you can say what you want to do (deco, layout...).
 - **Play the level while you're in a room:** open the pause menu in the editor and press **Play**. The others keep building, and nothing is saved. In the level, Esc gives you **Back to editor** (on the level as it is by then) and **Quit room**.
 - **Export the timelapse as a video** (Windows): when a room closes, NexLevel asks if you want it. You can also make it later, in NexLevel > History, until your next session. Your level builds itself again with everyone's names, in a vertical video for TikTok and Shorts, a wide one or a square one.
+- **Coins, a shop and 50 frames:** you earn coins by building with someone, bringing a friend, taking part in a Build Party, getting likes or helping in the Forum. They are never for sale, and everything in the shop is only for looks: 50 frames, colours for your name and for your mouse pointer. Everyone sees them in the Forum, chats, rooms and on your profile.
+- **Bring a friend:** send your code to someone new. Build 15 minutes together and you both get coins and the **Duo** frame.
+- **Build Party:** an hour when everyone builds on the same theme. Say you're coming and NexLevel tells you when it starts.
+- **Zones and notes on the level:** in a room, tap the NexLevel icon in the editor > **Zones and notes**. In a zone only its owner can change things while they are there (the host always can), and a note is a few words on a spot, to tick off when it's done. They are kept for the next time you open the room.
+- **To do list for teams**, next to the team's chat: who does what, and how much is done.
+- **If the game crashes**, the next time NexLevel asks if you want to send the report to us. You see exactly what is sent, and nothing leaves your PC without your yes.
+- **Forum:** who asked a question can choose the answer that helped.
+- **If the staff mutes you**, you can ask them to think again, in your profile.
+- **Installer for Windows:** on our GitHub page there is now `NexLevel-Installer.exe`, which finds your game and puts NexLevel in it.
 - **Two new frames for your profile picture:** **2027**, only for who opens this version by 7 January, and **Creator**, for who makes videos about NexLevel.
 - **We have a Discord:** you'll see the invite once, and the link stays in Creators.
 - **Fixed a crash for players when the host left or lost the connection:** "Exit without saving?" kept popping up and answering it closed the game. Now the level closes by itself.

@@ -1,4 +1,20 @@
-# NexLevel 2.2 (Geometry Dash 2.2091)
+# NexLevel 2.4 (Geometry Dash 2.2091)
+
+- **Play the level while you're in a room**, and go back to the editor. Nothing is saved.
+- **Timelapse video** of your session, ready for TikTok and Shorts (Windows).
+- **Coins, a shop and 50 frames.** Coins are only earned, never sold, and everything is only for looks.
+- **Bring a friend** with your code, and **Build Party**: an hour when everyone builds on the same theme.
+- **Zones and notes on the level:** decide who builds where, and leave a few words on a spot.
+- **To do list for teams**, and Recruit makes the team for you.
+- **Crash reports**, only if you say yes.
+- **Fixed a crash** for players when the host left or lost the connection.
+- New logo, room links, and our Discord.
+
+**Install on Windows:** download `NexLevel-Installer.exe` below and open it. It isn't signed yet, so Windows may show a blue "Windows protected your PC" window: the code of the installer is in this repository. If you prefer to do it yourself, put `forg3studios.nexlevel-2.2091.geode` in `Geometry Dash/geode/mods`.
+
+Rooms work with players on v1.0.9 or newer. Zones and notes need the host on 2.4.
+
+## NexLevel 2.2
 
 **v2.2.1:** fixed duplicated objects that disappeared when selected, fixed heavy lag and empty previews when Object Workshop (or another mod that shows objects in its menus) is used in a room, and smoother mouse pointers. New in 2.2:
 

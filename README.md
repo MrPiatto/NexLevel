@@ -30,6 +30,10 @@ by **Forg3 Studios**
 - **▶️ Play the level while you're in a room**, and go back to the editor. Nothing is saved.
 - **🤝 Recruit makes teams:** chat with who applies, accept them, and the level gets its own team with a chat.
 - **🔗 Room links:** send a link instead of a code.
+- **🪙 Coins and a shop** with 50 frames for your picture. You only earn them, they are never for sale.
+- **🎁 Bring a friend** with your code, and **Build Party**: an hour when everyone builds on the same theme.
+- **📍 Zones and notes** on the level, and a **to do list** for teams.
+- **🛠️ Installer for Windows:** `NexLevel-Installer.exe`, in the [latest release](../../releases/latest).
 
 ## New in v2.1 - Community Update
 
@@ -88,6 +92,11 @@ and mobile data.
   connection quality (Demon → Bad) and a link to each player's GD profile.
 
 ## 📥 Install
+
+**Windows:** open `NexLevel-Installer.exe` from the [latest release](../../releases/latest). It finds the game, checks
+Geode and puts NexLevel in it. It isn't signed yet, so Windows may ask: its code is in [`installer/`](installer).
+
+**By hand:**
 
 1. Update Geometry Dash to 2.2091 and install [Geode](https://geode-sdk.org) v6.
 2. Download NexLevel from [Releases](../../releases) and put it in `Geometry Dash/geode/mods`:
@@ -160,6 +169,7 @@ isn't possible, traffic goes through a relay that only sees encrypted data.
 | `core/` | Game-independent C++20 core: protocol, sync, sessions, encryption, relay. Fully unit-tested. |
 | `compat/gd2208-geode5/` | The Geode mod's sources: editor hooks, UI, settings (built by `compat/gd2209-geode6`). |
 | `compat/gd2209-geode6/` | The build for GD 2.2091 (Geode v6). |
+| `installer/` | The Windows installer (Win32, one file). |
 | `shared-geode/` | Geode code shared between game versions. |
 
 ## 💬 Feedback
@@ -175,6 +185,8 @@ may not be copied, modified, redistributed or reused. Get NexLevel only from the
 [Releases](../../releases). "NexLevel", "Forg3 Studios" and the NexLevel logo belong to
 Forg3 Studios. Code contributions are not accepted; bug reports and ideas are welcome as issues.
 See [`LICENSE`](LICENSE).
+
+Some icons and symbols of the frames come from [Phosphor Icons](https://phosphoricons.com) (MIT, © Phosphor Icons).
 
 <div align="center">
 

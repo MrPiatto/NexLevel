@@ -207,8 +207,8 @@ void NexMenu::buildTab() {
         buildCommunityHeader();  // Support button + the player's GD-verified chip
     }
     // Report a bug: opens a new GitHub issue with the versions already filled in.
-    addButton(kit::button("Bug", {46.f, 22.f}, kit::Style::Ghost, this, menu_selector(NexMenu::onReportBug), 7.5f, "bug"), W - 64.f, H - 24.f);
-    addButton(kit::button("", {22.f, 22.f}, kit::Style::Ghost, this, menu_selector(NexMenu::onClose2), 9.f, "close"), W - 24.f, H - 24.f);
+    addButton(kit::button("", {18.f, 20.f}, kit::Style::Ghost, this, menu_selector(NexMenu::onReportBug), 7.5f, "bug"), W - 46.5f, H - 24.f);
+    addButton(kit::button("", {22.f, 20.f}, kit::Style::Ghost, this, menu_selector(NexMenu::onClose2), 9.f, "close"), W - 23.f, H - 24.f);
 
     // ---- tab bar ----
     struct TabInfo {

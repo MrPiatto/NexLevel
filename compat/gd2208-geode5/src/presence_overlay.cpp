@@ -25,6 +25,7 @@ constexpr int kOverlayTag = 0x4E584C;  // "NXL"
 ccColor3B colorFor(sync::PeerId peer) { return ui::peerColor(peer); }
 ccColor4F tint(ccColor3B c, float a) { return {c.r / 255.f, c.g / 255.f, c.b / 255.f, a}; }
 
+constexpr int kArrowTag = 77;
 CCSprite* part(const char* file, ccColor3B color = {255, 255, 255}) {
     auto* s = CCSprite::create((std::string(GEODE_MOD_ID) + "/" + file).c_str());
     if (s) s->setColor(color);
@@ -214,6 +215,11 @@ public:
         m_frameLayer->addChild(m_draw);
         // GD's draw node expects colours already multiplied by their alpha: a light tint came out solid.
         m_draw->setBlendFunc({GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA});
+        m_boardLayer = CCNode::create();
+        this->addChild(m_boardLayer, 1);
+        m_boardDraw = CCDrawNode::create();
+        m_boardDraw->setBlendFunc({GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA});
+        m_boardLayer->addChild(m_boardDraw, 0);
         m_collabLayer = CCNode::create();
         this->addChild(m_collabLayer, 2);
         m_collabDraw = CCDrawNode::create();
@@ -352,6 +358,7 @@ public:
                 if (!ptr.node) ptr.node = makePointer(sm->accountOf(p.peer), sm->peerName(p.peer), colorFor(p.peer));
                 if (!ptr.node) continue;
                 pointed[p.peer] = true;
+                if (auto* arrow = typeinfo_cast<CCSprite*>(ptr.node->getChildByTag(kArrowTag))) arrow->setColor(community::pointerColor(sm->accountOf(p.peer)).value_or(colorFor(p.peer)));
                 ptr.node->setVisible(true);
                 // Positions come about 16 times a second: it glides to the newest one (within a tenth of a
                 // second), and jumps when it is new or far away. It grows a little with the zoom, never tiny.
@@ -383,6 +390,7 @@ public:
             s->setAnchorPoint({tip, 1.f - tip});
             s->setScale(size / std::max(1.f, s->getContentSize().width));
             node->addChild(s);
+            if (std::string(file) == "ov_cursor.png") s->setTag(kArrowTag);  // its colour can come from the shop
         }
         auto* label = kit::text(name, 5.8f, {16, 18, 43}, 1);
         const CCSize box{label->getContentSize().width + 15.f, 10.f};
@@ -399,6 +407,101 @@ public:
         node->addChild(back);
         m_collabLayer->addChild(node, 7);
         return node;
+    }
+
+    // Zones (a tint over their part of the level, dashed edges, whose it is) and notes (a bubble with its tip on the spot).
+    void redrawBoard(float myZoom) {
+        auto* sm = SessionManager::get();
+        const auto* board = sm->board();
+        const float px = 1.f / myZoom;
+        const CCRect view = visibleArea(10.f), screen = visibleArea(0.f);
+        m_boardDraw->clear();
+        std::map<int, bool> shown;
+        if (board) {
+            const auto self = sm->selfId();
+            const auto here = sm->peers();
+            for (auto const& z : board->zones) {
+                if (z.x1 < view.getMinX() || z.x0 > view.getMaxX()) continue;
+                const bool mine = self && z.owner == *self;
+                const bool awake = mine || std::any_of(here.begin(), here.end(), [&](auto const& p) { return p.id == z.owner; });
+                const ccColor3B c = !awake ? ccColor3B{150, 156, 190} : mine ? ccColor3B{255, 200, 80} : colorFor(z.owner);
+                const float x0 = std::max(z.x0, view.getMinX()), x1 = std::min(z.x1, view.getMaxX());
+                CCPoint band[4] = {{x0, view.getMinY()}, {x1, view.getMinY()}, {x1, view.getMaxY()}, {x0, view.getMaxY()}};
+                m_boardDraw->drawPolygon(band, 4, kit::rgba(c, awake ? .09f : .04f), 0.f, ccColor4F{0, 0, 0, 0});
+                for (float x : {z.x0, z.x1}) {
+                    if (x < view.getMinX() || x > view.getMaxX()) continue;
+                    const float step = 11.f * px, from = std::floor(view.getMinY() / step) * step;
+                    for (float y = from; y < view.getMaxY(); y += step) m_boardDraw->drawSegment({x, y}, {x, y + step * .55f}, .8f * px, kit::rgba(c, .95f));
+                }
+                // the label stays in the middle of the part on screen, under the editor's top buttons
+                const int key = z.id;
+                const std::string text = mine ? "Your zone" : z.name + "'s zone" + (awake ? "" : " (not here)");
+                auto* tag = boardNode(key, text + std::to_string(c.r) + std::to_string(c.g), [&] {
+                    const bool bright = (c.r * 299 + c.g * 587 + c.b * 114) / 1000 > 120;
+                    auto* l = kit::text(text, 7.5f, bright ? ccColor3B{16, 18, 38} : kit::kText, 1);
+                    const CCSize size{l->getContentSize().width + 14.f, 15.f};
+                    auto* p = kit::pill(size, kit::rgba(c, 1.f), kit::rgba(c, 1.f), 0.f);
+                    p->setAnchorPoint({.5f, .5f});
+                    l->setPosition({size.width / 2.f, size.height / 2.f});
+                    p->addChild(l, 3);
+                    return p;
+                });
+                shown[key] = true;
+                const float a = std::max(z.x0, screen.getMinX()), b = std::min(z.x1, screen.getMaxX());
+                tag->setVisible(b > a);
+                tag->setPosition({(a + b) / 2.f, screen.getMaxY() - 46.f * px});
+                tag->setScale(px);
+            }
+            for (auto const& n : board->notes) {
+                if (!view.containsPoint({n.x, n.y})) continue;
+                const ccColor3B c = n.done ? ccColor3B{90, 230, 150} : self && n.author == *self ? ccColor3B{255, 200, 80} : ui::peerColor(n.author);
+                const int key = 100000 + n.id;
+                auto* bubble = boardNode(key, n.text + (n.done ? "1" : "0") + std::to_string(c.r), [&]() -> CCNode* {
+                    auto* body = kit::wrappedText(n.text, 7.f, 112.f, n.done ? kit::kMuted : kit::kText);
+                    auto* who = kit::text(n.name, 6.2f, c, 1);
+                    auto* done = n.done ? kit::text("Done", 6.2f, kit::kGood, 1) : nullptr;
+                    const float w = std::max({body->getContentSize().width, who->getContentSize().width + (done ? 30.f : 0.f), 44.f}) + 14.f, h = body->getContentSize().height + 20.f;
+                    auto* node = CCNode::create();
+                    auto* arrow = CCDrawNode::create();
+                    CCPoint tip[3] = {{-5.f, 7.f}, {5.f, 7.f}, {0.f, 0.f}};
+                    arrow->drawPolygon(tip, 3, kit::rgba(c, 1.f), 0.f, ccColor4F{0, 0, 0, 0});
+                    node->addChild(arrow);
+                    auto* back = kit::card({w, h}, 5.f, kit::rgba(16, 18, 38, .95f), kit::rgba(c, 1.f), .9f);
+                    back->setAnchorPoint({.5f, 0.f});
+                    back->setPosition({0.f, 6.5f});
+                    node->addChild(back);
+                    who->setAnchorPoint({0.f, .5f});
+                    who->setPosition({7.f, h - 8.f});
+                    back->addChild(who, 3);
+                    if (done) {
+                        done->setAnchorPoint({1.f, .5f});
+                        done->setPosition({w - 7.f, h - 8.f});
+                        back->addChild(done, 3);
+                    }
+                    body->setAnchorPoint({0.f, 1.f});
+                    body->setPosition({7.f, h - 14.f});
+                    back->addChild(body, 3);
+                    return node;
+                });
+                shown[key] = true;
+                bubble->setPosition({n.x, n.y});
+                bubble->setScale(std::max(.6f, px * (n.done ? .75f : .95f)));
+            }
+        }
+        std::erase_if(m_boardNodes, [&](auto& it) {
+            if (shown.contains(it.first)) return false;
+            it.second.second->removeFromParent();
+            return true;
+        });
+    }
+    // The node drawn for this zone or note, made again only when what it says changes.
+    CCNode* boardNode(int key, const std::string& sig, std::function<CCNode*()> const& make) {
+        auto& kept = m_boardNodes[key];
+        if (kept.second && kept.first == sig) return kept.second;
+        if (kept.second) kept.second->removeFromParent();
+        kept = {sig, make()};
+        m_boardLayer->addChild(kept.second, key >= 100000 ? 2 : 1);
+        return kept.second;
     }
 
     // "Look here": a pin with the player's picture, a beam of light and rings on the ground. While
@@ -676,6 +779,9 @@ private:
     CCNode* m_frameLayer = nullptr;
     CCNode* m_collabLayer = nullptr;
     CCNode* m_markerLayer = nullptr;
+    CCNode* m_boardLayer = nullptr;
+    CCDrawNode* m_boardDraw = nullptr;
+    std::map<int, std::pair<std::string, CCNode*>> m_boardNodes;
     CCDrawNode* m_draw = nullptr;
     CCDrawNode* m_collabDraw = nullptr;
     std::map<sync::PeerId, TrailView> m_trails;
@@ -780,25 +886,28 @@ void updatePresence(LevelEditorLayer* layer, bool paused, bool linked) {
     overlay->showTrails(showTrails);
     if (showFrames) overlay->redraw(z);
     overlay->redrawCollab(z, Mod::get()->getSettingValue<bool>("show-cursors"));
+    overlay->redrawBoard(z);
     overlay->redrawMarkers(z);
     overlay->redrawPlaytests(z);  // keeps trails complete even while hidden
 }
 
-bool focusOnPlayer(std::uint16_t peer) {
+// Inverse of updatePresence: this spot of the level goes to the middle of the screen.
+bool focusOnSpot(float x, float y) {
     auto* layer = LevelEditorLayer::get();
     if (!layer || !layer->m_objectLayer) return false;
+    auto* objectLayer = layer->m_objectLayer;
+    const float scale = objectLayer->getScale();
+    const auto win = CCDirector::sharedDirector()->getWinSize();
+    const CCPoint middle{win.width / 2.f, win.height / 2.f};
+    const auto centre = objectLayer->getParent() ? objectLayer->getParent()->convertToNodeSpace(middle) : middle;
+    objectLayer->setPosition({centre.x - x * scale, centre.y - y * scale});
+    if (auto* ui = EditorUI::get()) ui->constrainGameLayerPosition();
+    return true;
+}
+
+bool focusOnPlayer(std::uint16_t peer) {
     for (auto& p : SessionManager::get()->presences()) {
-        if (p.peer != peer) continue;
-        // Inverse of updatePresence: the view centre (p.x, p.y) goes to the middle of the screen.
-        auto* objectLayer = layer->m_objectLayer;
-        const float scale = objectLayer->getScale();
-        const auto win = CCDirector::sharedDirector()->getWinSize();
-        const auto parentCentre = objectLayer->getParent()
-                                      ? objectLayer->getParent()->convertToNodeSpace(CCPoint{win.width / 2.f, win.height / 2.f})
-                                      : CCPoint{win.width / 2.f, win.height / 2.f};
-        objectLayer->setPosition({parentCentre.x - p.x * scale, parentCentre.y - p.y * scale});
-        if (auto* ui = EditorUI::get()) ui->constrainGameLayerPosition();
-        return true;
+        if (p.peer == peer) return focusOnSpot(p.x, p.y);
     }
     return false;
 }

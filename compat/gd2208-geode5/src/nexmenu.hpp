@@ -122,6 +122,9 @@ protected:
     void onRecruitManage(cocos2d::CCObject* sender);
     void showDiscordOnce();
     void onNewRequest(cocos2d::CCObject*);
+    void onShop(cocos2d::CCObject*);
+    void onCoins(cocos2d::CCObject*);
+    void onAppeal(cocos2d::CCObject*);
     void onForumOpen(cocos2d::CCObject* sender);
     void onForumLike(cocos2d::CCObject* sender);
     void onForumSort(cocos2d::CCObject* sender);

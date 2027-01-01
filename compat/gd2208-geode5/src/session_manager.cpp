@@ -98,6 +98,7 @@ bool SessionManager::hostRoom(std::string* error, bool onCopy) {
     ensureScheduled();
     m_editor->seedSession();
     applyHostSettings();
+    loadBoard();
     log::info("NexLevel: room opened on port {}", kDefaultPort);
     return true;
 }

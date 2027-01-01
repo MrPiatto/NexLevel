@@ -1,8 +1,13 @@
 // Collaboration extras: live selections, object locks, co-hosts, spectators, room name, timelapse.
 #include "session_manager.hpp"
+#include "geode_compat.hpp"
 #include "toast.hpp"
 
 #include <algorithm>
+#include <cctype>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 
 using namespace geode::prelude;
 
@@ -11,6 +16,14 @@ namespace nexlevel::mod {
 namespace {
 constexpr std::size_t kMaxTimelineEntries = 200000;
 const std::map<sync::PeerId, std::vector<sync::NetId>> kNoSelections;
+// The host's zones and notes of a level, kept for the next time it is opened in a room.
+std::filesystem::path boardFile(GJGameLevel* level) {
+    std::string safe;
+    if (level) {
+        for (char c : std::string(level->m_levelName)) safe += std::isalnum(static_cast<unsigned char>(c)) ? c : '_';
+    }
+    return compat::stdPath(Mod::get()->getSaveDir()) / "boards" / ((safe.empty() ? std::string("level") : safe) + ".bin");
+}
 }
 
 void SessionManager::resetCollab() {
@@ -20,6 +33,64 @@ void SessionManager::resetCollab() {
     m_revert.clear();
     m_lockTried.reset();
     m_wasCoHost = false;
+    m_boardShown.reset();
+}
+
+const session::Board* SessionManager::board() const {
+    if (m_host) return &m_host->board();
+    if (m_client && inSession() && m_client->board()) return &*m_client->board();
+    return nullptr;
+}
+bool SessionManager::changeBoard(const session::BoardRequest& req) {
+    if (m_host) return m_host->changeBoard(req);
+    if (!board() || selfSpectator()) return false;
+    m_client->requestBoard(req);
+    return true;
+}
+const session::Zone* SessionManager::zoneAgainstMe(float x) const {
+    const auto* b = board();
+    const auto self = selfId();
+    return b && self && !m_host ? session::zoneAgainst(*b, peers(), *self, x) : nullptr;
+}
+void SessionManager::loadBoard() {
+    if (!m_host) return;
+    std::ifstream in(boardFile(m_roomLevel), std::ios::binary);
+    const std::vector<std::uint8_t> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    if (bytes.empty()) return;
+    if (auto kept = session::decodeBoard(bytes)) m_host->loadBoard(std::move(*kept));
+}
+void SessionManager::boardTick() {
+    if (m_client) {  // the host put back what this player did in someone else's zone
+        const auto now = std::chrono::steady_clock::now();
+        if (m_client->takeZoneRefusals() > 0 && now - m_lastZoneNotice > std::chrono::seconds(4)) {
+            m_lastZoneNotice = now;
+            toast("Someone else's zone", "You can look, not change: your change was undone", ToastKind::Warning);
+        }
+    }
+    const auto* b = board();
+    if (!b || (m_boardShown && *m_boardShown == *b)) return;
+    const auto self = selfId();
+    if (m_boardShown) {  // not the first one: who added what
+        for (auto const& z : b->zones) {
+            if (std::any_of(m_boardShown->zones.begin(), m_boardShown->zones.end(), [&](auto const& o) { return o.id == z.id; }) || z.owner == self) continue;
+            playerToast(z.accountId, z.name, z.name, "has a zone now: only they build there", ToastKind::Info, true);
+        }
+        for (auto const& n : b->notes) {
+            if (std::any_of(m_boardShown->notes.begin(), m_boardShown->notes.end(), [&](auto const& o) { return o.id == n.id; }) || n.author == self) continue;
+            playerToast(n.accountId, n.name, n.name + " left a note", n.text, ToastKind::Info, true);
+        }
+    }
+    m_boardShown = *b;
+    if (!m_host) return;
+    const auto file = boardFile(m_roomLevel);
+    std::error_code ec;
+    if (b->zones.empty() && b->notes.empty()) {
+        std::filesystem::remove(file, ec);
+        return;
+    }
+    std::filesystem::create_directories(file.parent_path(), ec);
+    const auto bytes = session::encode(*b);
+    std::ofstream(file, std::ios::binary | std::ios::trunc).write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
 }
 
 void SessionManager::setLocalSelection(const std::vector<sync::NetId>& ids) {
@@ -137,6 +208,7 @@ void SessionManager::setRoomName(const std::string& name) {
 
 void SessionManager::collabTick() {
     if (!inSession()) return;
+    boardTick();
     const auto now = std::chrono::steady_clock::now();
     if (m_client) {  // the host made (or unmade) this player a co-host
         const bool co = selfCoHost();

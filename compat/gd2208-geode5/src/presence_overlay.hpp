@@ -15,6 +15,7 @@ void updatePresence(LevelEditorLayer* layer, bool paused, bool linked);
 
 // Moves the editor camera to where another player is working. False if they are not in an editor.
 bool focusOnPlayer(std::uint16_t peer);
+bool focusOnSpot(float x, float y);  // level coordinates
 
 // Editor lookups (editor_tracker.cpp): an object's rectangle in level coordinates, and what the
 // local player has selected (as room ids). Empty outside a linked editor.

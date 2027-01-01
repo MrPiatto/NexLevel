@@ -1,6 +1,7 @@
 // cocos2d APIs: CCMenu, CCMoveTo/CCEaseOut actions, CCDrawNode, CCLabelBMFont. GD: CCMenuItemSpriteExtra.
 #include "quick_popup.hpp"
 #include "editor_bar.hpp"
+#include "board_popup.hpp"
 
 #include "community_client.hpp"
 #include "community_stats.hpp"
@@ -25,7 +26,7 @@ namespace nexlevel::mod {
 namespace {
 
 constexpr float kPanelW = 140.f;
-float panelHeight(bool inSession) { return inSession ? 158.f : 112.f; }
+float panelHeight(bool inSession) { return inSession ? 176.f : 112.f; }
 
 // True if any popup (NexLevel's or GD's) is open over the editor.
 bool popupOpen() {
@@ -443,6 +444,9 @@ private:
             tiles[i]->setPosition({x, y});
             menu->addChild(tiles[i]);
         }
+        auto* board = kit::button("Zones and notes", {w - 20.f, 15.f}, kit::Style::Secondary, this, menu_selector(EditorBar::onBoard), 7.f, "zone");
+        board->setPosition({0.f, -top + 30.f});
+        menu->addChild(board);
         auto* leave = kit::button(sm->role() == Role::Host ? "Close room" : "Leave room", {w - 20.f, 15.f}, kit::Style::Danger, this,
                                   menu_selector(EditorBar::onLeave), 7.f);
         leave->setPosition({0.f, -top + 12.f});
@@ -558,6 +562,10 @@ private:
                                 "Cancel", host ? "Close" : "Leave", [](FLAlertLayer*, bool yes) {
                                     if (yes) SessionManager::get()->leave();
                                 });
+    }
+    void onBoard(CCObject*) {
+        close(true);
+        openBoard();
     }
     void onLookHere(CCObject*) {
         close(true);
