@@ -24,6 +24,8 @@ ul,ol{list-style:none;padding:0}
 .btn:hover{background:#3c2590}
 .btn.main{background:#fff;color:var(--ink)}
 .btn.main:hover{background:#eadcff}
+.btn.discord{background:#5865f2}
+.btn.discord:hover{background:#4752d8}
 .btn:focus-visible{outline-offset:-5px;outline-color:var(--magenta)}
 
 .banner{max-width:none;background:var(--magenta);color:var(--ink);text-align:center;font-weight:700;padding:10px var(--gut)}
