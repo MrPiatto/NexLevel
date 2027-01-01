@@ -32,8 +32,9 @@ namespace nexlevel::mod {
 
 namespace {
 
-// Discord application of NexLevel (developer portal -> Application ID). Not a secret.
-constexpr const char* kDiscordAppId = "1569812343515390052";
+// Discord application of NexLevel, the same one as the bot (developer portal -> Application ID). Not a secret.
+// Versions before 2.4.0 use 1569812343515390052: don't delete that application while people still have them.
+constexpr const char* kDiscordAppId = "1588385060313104474";
 
 // The logo, from the repository: a new one needs no change in the developer portal. (Versions before 2.4.0 use the
 // portal's picture called "nexlevel".)
