@@ -721,6 +721,142 @@ class CommunityTest(unittest.TestCase):
         self.assertEqual(status, 403)
         self.assertEqual(self.a.call("GET", "/v1/profile/3")[0], 404)
 
+    def together(self, seconds, code="ROOM1", *clients):
+        """Both players say they are in the same room, a minute at a time."""
+        real = server.now
+        start = real()
+        try:
+            for i in range(seconds // 60 + 1):
+                server.now = lambda i=i: start + i * 60
+                for c in clients:
+                    assert c.call("POST", "/v1/me/presence", {"status": "room", "level": "x", "code": code})[0] == 200
+        finally:
+            server.now = real
+
+    def test_coins_shop_and_friend_code(self):
+        code = self.a.call("GET", "/v1/coins")[1]["code"]
+        self.assertEqual(self.a.call("POST", "/v1/coins/code", {"code": code})[0], 400)  # own code
+        self.assertEqual(self.b.call("POST", "/v1/coins/code", {"code": "NOPE"})[0], 404)
+        self.assertEqual(self.b.call("POST", "/v1/coins/code", {"code": code.lower()})[0], 200)
+        self.assertEqual(self.b.call("POST", "/v1/coins/code", {"code": code})[0], 409)
+        self.assertEqual(self.a.call("POST", "/v1/coins/code", {"code": self.b.call("GET", "/v1/coins")[1]["code"]})[0], 400)  # not both ways
+        self.together(10 * 60, "ROOM1", self.a, self.b)
+        self.assertEqual(self.a.call("GET", "/v1/coins")[1]["coins"], 0)
+        self.svc.pairs.clear()
+        self.together(10 * 60, "ROOM1", self.a, self.b)
+        for c in (self.a, self.b):
+            me = c.call("GET", "/v1/me")[1]
+            self.assertEqual(me["coins"], 70)  # 50 friend + 20 day
+            self.assertIn("duo", me["frames"])
+        self.together(30 * 60, "ROOM1", self.a, self.b)
+        self.assertEqual(self.a.call("GET", "/v1/me")[1]["coins"], 70)  # once a day, once per friend
+        # shop
+        self.assertEqual(self.a.call("PUT", "/v1/me", {"frame": "mint"})[0], 403)
+        self.assertEqual(self.a.call("POST", "/v1/shop/dragon")[0], 400)
+        self.assertEqual(self.a.call("POST", "/v1/shop/nothing")[0], 404)
+        s, shop = self.a.call("POST", "/v1/shop/mint")
+        self.assertEqual((s, shop["coins"]), (200, 10))
+        self.assertEqual(self.a.call("POST", "/v1/shop/mint")[0], 409)
+        self.assertEqual(self.a.call("PUT", "/v1/me", {"frame": "mint"})[0], 200)
+        self.assertEqual(self.b.call("GET", "/v1/profile/2")[1]["avatar"]["frame"], "mint")
+        self.assertEqual(self.a.call("PUT", "/v1/me", {"name_color": "name-gold"})[0], 403)
+        self.assertEqual(self.a.call("PUT", "/v1/me", {"name_color": "mint"})[0], 403)
+        self.assertEqual(self.dev.call("POST", "/v1/admin/coins", {"username": "ktusy", "amount": 300, "reason": "Contest"})[0], 200)
+        self.assertEqual(self.dev.call("POST", "/v1/admin/coins", {"username": "ktusy", "amount": -900, "reason": "x"})[0], 400)
+        self.assertEqual(self.b.call("POST", "/v1/admin/coins", {"username": "spotyguys", "amount": 300, "reason": "me"})[0], 403)
+        self.assertEqual(self.a.call("POST", "/v1/shop/name-gold")[1]["coins"], 160)
+        self.assertEqual(self.a.call("PUT", "/v1/me", {"name_color": "name-gold"})[0], 200)
+        self.assertEqual(self.dev.call("GET", "/v1/admin/shop")[1]["sold"], 2)
+        self.assertEqual(len([x for x in server.SHOP.values() if x["kind"] == "frame"]), 50)
+        self.assertEqual(self.dev.call("POST", "/v1/admin/user/2", {"action": "creator_on"})[0], 200)  # bought frames stay
+        self.assertEqual(sorted(self.a.call("GET", "/v1/me")[1]["frames"]), ["creator", "duo", "mint"])
+
+    def test_party(self):
+        self.assertIsNone(self.a.call("GET", "/v1/party")[1]["party"])
+        self.assertEqual(self.a.call("POST", "/v1/admin/party", {"theme": "x", "starts": server.now()})[0], 403)
+        self.assertEqual(self.dev.call("POST", "/v1/admin/party", {"theme": "Neon city", "starts": server.now() - 1})[0], 200)
+        self.assertTrue(self.a.call("POST", "/v1/party/going")[1]["party"]["me"])
+        self.a.call("GET", "/v1/inbox")
+        self.assertIn("Build Party has started", self.a.call("GET", "/v1/notifications")[1]["notifications"][0]["text"])
+        self.together(20 * 60, "ROOM1", self.a, self.b)
+        self.assertEqual(self.a.call("GET", "/v1/me")[1]["coins"], 50)  # 30 party + 20 day
+        self.assertEqual(self.b.call("GET", "/v1/me")[1]["coins"], 50)
+
+    def test_helped(self):
+        pid = self.a.call("POST", "/v1/forum", {"category": "help", "title": "How?", "body": "x"})[1]["id"]
+        rid = self.b.call("POST", f"/v1/forum/{pid}/reply", {"body": "so"})[1]["id"]
+        self.assertEqual(self.b.call("POST", f"/v1/forum/{rid}/helped")[0], 403)
+        self.assertEqual(self.a.call("POST", f"/v1/forum/{rid}/helped")[0], 200)
+        self.assertEqual(self.a.call("POST", f"/v1/forum/{rid}/helped")[0], 409)
+        self.assertEqual(self.b.call("GET", "/v1/me")[1]["coins"], 15)
+
+    def test_team_tasks(self):
+        tid = self.a.call("POST", "/v1/teams", {"name": "Wave"})[1]["id"]
+        self.assertEqual(self.b.call("GET", f"/v1/teams/{tid}/tasks")[0], 404)
+        t = self.a.call("POST", f"/v1/teams/{tid}/tasks", {"text": "Layout"})[1]["tasks"][0]
+        self.assertEqual(self.a.call("POST", f"/v1/teams/{tid}/tasks", {"text": "x", "who": 3})[0], 400)
+        t = self.a.call("PUT", f"/v1/teams/{tid}/tasks/{t['id']}", {"done": True, "who": 2})[1]["tasks"][0]
+        self.assertEqual((t["done"], t["who"]), (True, 2))
+        self.assertEqual(self.b.call("DELETE", f"/v1/teams/{tid}/tasks/{t['id']}")[0], 404)
+        self.assertEqual(self.a.call("DELETE", f"/v1/teams/{tid}/tasks/{t['id']}")[1]["tasks"], [])
+
+    def test_crashes(self):
+        log = ("=== Exception Information ===\nFaulty Module: C:\\Users\\Mario Rossi\\GD\\GeometryDash.exe\nException Code: 0xc0000005 (Access Violation)\n"
+               "=== Stack trace ===\n- 0x1a8756009e9 [hook handler]\n- GeometryDash.exe + 0x5b6bc (FLAlertLayer::onButtonTag + 0x4c)\n")
+        anon = Client(self.svc)
+        self.assertEqual(anon.call("POST", "/v1/crash", {"text": log, "version": "v2.4.0", "doing": "in a room"})[0], 200)
+        self.assertEqual(self.a.call("POST", "/v1/crash", {"text": log, "version": "v2.4.0"})[0], 200)
+        self.assertEqual(self.a.call("POST", "/v1/crash", {"text": "x"})[0], 400)
+        c = self.dev.call("GET", "/v1/admin/crashes")[1]["crashes"]
+        self.assertEqual((len(c), c[0]["count"], c[0]["players"], c[0]["title"]), (1, 2, 2, "FLAlertLayer::onButtonTag + 0x4c"))
+        text = self.dev.call("GET", f"/v1/admin/crashes/{c[0]['sig']}")[1]["text"]
+        self.assertNotIn("Mario", text)
+        self.assertEqual(self.a.call("GET", "/v1/admin/crashes")[0], 403)
+        self.assertTrue(self.dev.call("POST", f"/v1/admin/crashes/{c[0]['sig']}", {"fixed": True})[1]["crashes"][0]["fixed"])
+        self.assertEqual(self.dev.call("GET", "/v1/admin/stats")[1]["crashes"], 0)
+
+    def test_appeals(self):
+        self.assertEqual(self.a.call("POST", "/v1/appeal", {"text": "please"})[0], 400)
+        self.dev.call("POST", "/v1/admin/user/2", {"action": "mute", "hours": 24})
+        self.assertEqual(self.a.call("POST", "/v1/appeal", {"text": "It was a joke"})[0], 200)
+        self.assertEqual(self.a.call("POST", "/v1/appeal", {"text": "again"})[0], 409)
+        ap = self.dev.call("GET", "/v1/admin/appeals")[1]["appeals"][0]
+        self.assertEqual((ap["muted_by"], ap["muted_for"]), ("MrPiatto", "24 h"))
+        self.assertEqual(self.dev.call("POST", f"/v1/admin/appeals/{ap['id']}", {"accept": True, "answer": "Ok"})[0], 200)
+        self.assertEqual(self.a.call("GET", "/v1/me")[1]["muted_until"], 0)
+        self.assertEqual(self.dev.call("POST", f"/v1/admin/appeals/{ap['id']}", {"accept": False})[0], 404)
+
+    def test_report_desk(self):
+        pid = self.a.call("POST", "/v1/forum", {"category": "help", "title": "Song?", "body": "which"})[1]["id"]
+        rid = self.b.call("POST", f"/v1/forum/{pid}/reply", {"body": "quit the game"})[1]["id"]
+        for _ in range(2):
+            self.assertEqual(self.a.call("POST", "/v1/report", {"kind": "post", "target": rid, "reason": "insult"})[0], 200)
+        g = self.dev.call("GET", "/v1/admin/reported")[1]["reports"]
+        self.assertEqual((len(g), g[0]["count"], g[0]["about"]), (1, 1, 3))  # the same player counts once
+        self.assertEqual(self.a.call("GET", "/v1/admin/reported")[0], 403)
+        path = f"/v1/admin/reported/post/{rid}"
+        d = self.dev.call("GET", path)[1]
+        self.assertEqual([x["reported"] for x in d["context"]], [False, True])
+        self.assertEqual(d["reporters"][0]["judged"], 0)
+        self.assertEqual(self.dev.call("POST", path, {"action": "claim"})[0], 200)
+        self.dev.call("POST", "/v1/admin/staff", {"account_id": 2, "role": "helper"})
+        self.assertEqual(self.a.call("POST", path, {"action": "claim"})[0], 409)
+        self.assertEqual(self.dev.call("POST", path, {"action": "answer", "to": "reporters", "text": "Thank you"})[0], 200)
+        self.assertIn("Thank you", self.a.call("GET", "/v1/notifications")[1]["notifications"][0]["text"])
+        self.assertEqual(self.dev.call("POST", path, {"action": "close", "outcome": "right"})[0], 200)
+        d = self.dev.call("GET", path)[1]
+        self.assertEqual((d["reporters"][0]["judged"], d["reporters"][0]["right"], d["about"]["right"], d["open"]), (1, 1, 1, False))
+        f = self.dev.call("GET", "/v1/admin/file/3")[1]
+        self.assertIn("Reported by 1 player, it was right", [e["text"] for e in f["events"]])
+        self.assertIsNone(self.a.call("GET", "/v1/admin/file/3")[1]["coins"])  # coins: only the owner
+        self.assertEqual(self.dev.call("GET", "/v1/admin/overview")[1]["reports"], 0)
+
+    def test_rooms_never_show_codes(self):
+        self.a.call("POST", "/v1/me/presence", {"status": "room", "level": "Lvl", "code": "SECRET99"})
+        s, r = self.dev.call("GET", "/v1/admin/rooms")
+        self.assertEqual((r["rooms"][0]["level"], r["rooms"][0]["count"]), ("Lvl", 1))
+        self.assertNotIn("SECRET99", json.dumps(r))
+
     def test_bad_input_never_crashes(self):
         for method, path, raw in [("POST", "/v1/forum", b"{not json"), ("POST", "/v1/forum", b"[1,2]"),
                                   ("POST", "/v1/report", json.dumps({"kind": "post", "target": "x"}).encode()),

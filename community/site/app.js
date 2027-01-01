@@ -2,7 +2,9 @@
 'use strict';
 const $ = (id) => document.getElementById(id);
 const all = (sel) => document.querySelectorAll(sel);
+// The .geode, for the steps by hand; the big button gives the installer.
 const DOWNLOAD = 'https://github.com/MrPiatto/NexLevel/releases/latest/download/forg3studios.nexlevel-2.2091.geode';
+const INSTALLER = 'https://github.com/MrPiatto/NexLevel/releases/latest/download/NexLevel-Installer.exe';
 const make = (tag, text, cls) => {
   const e = document.createElement(tag);
   if (text != null) e.textContent = text;
@@ -10,6 +12,7 @@ const make = (tag, text, cls) => {
   return e;
 };
 all('[data-download]').forEach((a) => { a.href = DOWNLOAD; });
+all('[data-installer]').forEach((a) => { a.href = INSTALLER; });
 
 /* ---------------- which page: home, or /join with a room code (after # it never reaches the server) */
 const path = location.pathname.replace(/\/+$/, '');
