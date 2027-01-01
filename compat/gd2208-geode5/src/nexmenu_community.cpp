@@ -2569,8 +2569,11 @@ private:
             coins("+" + std::to_string(num(e, w.key)), 9.f, {386.f, y});
             y -= 34.f;
         }
-        text("Contests give more: follow the notices and our Discord.", 6.f, {30.f, 17.f}, kit::kMuted);
+        text("Contests give more: follow the notices and our Discord.", 6.f, {30.f, 18.f}, kit::kMuted);
+        // No coins for this one: GitHub forbids giving rewards for stars
+        put(kit::button("Star us on GitHub", {112.f, 17.f}, kit::Style::Secondary, this, menu_selector(CoinsPopup::onStar), 6.8f, "star"), {342.f, 19.f}, true);
     }
+    void onStar(CCObject*) { web::openLinkInBrowser("https://github.com/MrPiatto/NexLevel"); }
     void drawFriend(const std::string& typed) {
         const auto friends = listOf(m_data, "friends");
         box({206.f, 216.f}, {121.f, 117.f}, kit::kTeal, .8f);
