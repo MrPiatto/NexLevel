@@ -457,6 +457,7 @@ CCNode* createCreatorsColumn(CCSize size) {
 CCNode* creatorFace(std::string const& name, std::string const& handle, std::int64_t imageId, float radius) {
     return CreatorFace::create({name, handle, imageId}, radius);
 }
+std::string discordLink() { return g_discord; }
 void setCreators(matjson::Value const& body) {
     static std::string shown;
     std::string now = body.dump(matjson::NO_INDENTATION);

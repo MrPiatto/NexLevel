@@ -2,6 +2,7 @@
 // Plays SessionManager::timeline(): each object appears where it was placed, in the colour of the
 // player who placed it, and disappears when deleted. The whole session lasts kPlaySeconds.
 #include "timelapse.hpp"
+#include "timelapse_video.hpp"
 
 #include "session_manager.hpp"
 #include "ui_common.hpp"
@@ -93,10 +94,15 @@ private:
             m_minY = minY - (kCanvasH / m_scale - (maxY - minY)) / 2.f;
             m_span = std::max(1.f, m_entries.back().t - m_entries.front().t);
         }
+        const bool video = canExportTimelapse() && !m_entries.empty();
         auto* replay = kit::button("Replay", {80.f, 22.f}, kit::Style::Secondary, this, menu_selector(TimelapsePanel::onReplay), 8.5f);
-        m_buttonMenu->addChildAtPosition(replay, Anchor::Bottom, {-50.f, 18.f});
-        auto* close = kit::button("Close", {80.f, 22.f}, kit::Style::Primary, this, menu_selector(TimelapsePanel::onDone), 8.5f);
-        m_buttonMenu->addChildAtPosition(close, Anchor::Bottom, {50.f, 18.f});
+        m_buttonMenu->addChildAtPosition(replay, Anchor::Bottom, {video ? -100.f : -50.f, 18.f});
+        if (video) {
+            m_buttonMenu->addChildAtPosition(kit::button("Export video", {96.f, 22.f}, kit::Style::Primary, this, menu_selector(TimelapsePanel::onExport), 8.5f, "play"),
+                                             Anchor::Bottom, {0.f, 18.f});
+        }
+        auto* close = kit::button("Close", {80.f, 22.f}, video ? kit::Style::Secondary : kit::Style::Primary, this, menu_selector(TimelapsePanel::onDone), 8.5f);
+        m_buttonMenu->addChildAtPosition(close, Anchor::Bottom, {video ? 100.f : 50.f, 18.f});
         this->schedule(schedule_selector(TimelapsePanel::step));
         return true;
     }
@@ -168,6 +174,7 @@ private:
         m_playing = true;
         redraw();
     }
+    void onExport(CCObject*) { showTimelapseExport(); }
     void onDone(CCObject*) { this->onClose(nullptr); }
 };
 

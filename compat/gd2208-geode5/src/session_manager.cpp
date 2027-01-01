@@ -188,32 +188,44 @@ void SessionManager::openMenuJoinEditor() {
         leave();
         return;
     }
-    auto* level = GameLevelManager::sharedState()->createNewLevel();
-    if (!level) {
+    if (!prepareRoomLevel(sync::buildLevelString(*room, ""))) {
         notify("Could not create a level for the room", NotificationIcon::Error);
         leave();
         return;
     }
-    const auto& list = m_client->peers();
-    level->m_levelName = ("NL - " + (list.empty() ? std::string("room") : list.front().name)).substr(0, 20);
-    level->m_levelDesc = "NexLevel collab room";
-    level->m_levelString = nexlevel::mod::compat::compressLevel(sync::buildLevelString(*room, ""));
+    m_adoptNext = true;
+    CCDirector::sharedDirector()->replaceScene(CCTransitionFade::create(0.3f, LevelEditorLayer::scene(m_tempLevel, false)));
+}
+
+// The local level that shows the room to a player. It is removed when the player leaves, or at next start.
+bool SessionManager::prepareRoomLevel(const std::string& levelString) {
+    const auto* room = view();
+    if (!m_client || !room) return false;
+    if (!m_tempLevel) {
+        auto* level = GameLevelManager::sharedState()->createNewLevel();
+        if (!level) return false;
+        level->retain();
+        m_tempLevel = level;
+        const auto& list = m_client->peers();
+        level->m_levelName = ("NL - " + (list.empty() ? std::string("room") : list.front().name)).substr(0, 20);
+        level->m_levelDesc = "NexLevel room (temporary)";
+    }
+    m_tempLevel->m_levelString = nexlevel::mod::compat::compressLevel(levelString);
     if (const auto* settings = room->find(sync::kLevelSettingsId)) {
         auto song = sync::propsToLevelSettings(settings->props).song;
-        level->m_audioTrack = song.audioTrack;
-        level->m_songID = song.songID;
-        level->m_songIDs = song.songIDs;
-        level->m_sfxIDs = song.sfxIDs;
+        m_tempLevel->m_audioTrack = song.audioTrack;
+        m_tempLevel->m_songID = song.songID;
+        m_tempLevel->m_songIDs = song.songIDs;
+        m_tempLevel->m_sfxIDs = song.sfxIDs;
     }
-    level->m_levelDesc = "NexLevel room (temporary)";  // removed when the player leaves, or at next start
-    level->retain();
-    if (m_tempLevel) m_tempLevel->release();
-    m_tempLevel = level;
-    m_adoptNext = true;
-    CCDirector::sharedDirector()->replaceScene(CCTransitionFade::create(0.3f, LevelEditorLayer::scene(level, false)));
+    return true;
 }
 
 void SessionManager::beforeEditorLoads(GJGameLevel* level) {
+    if (testRun() && isTestLevel(level)) {  // a player back from playing: the room moved on meanwhile
+        if (const auto* room = view(); room && prepareRoomLevel(sync::buildLevelString(*room, ""))) m_adoptNext = true;
+        return;
+    }
     if (!m_host || !level || !isRoomLevel(level)) return;
     saveNow(false, "opening the editor");  // the level string = the room, right now
     m_adoptNext = true;
@@ -483,6 +495,7 @@ std::string SessionManager::statusText() const {
 
 void SessionManager::attachEditor(IEditorBridge* bridge) {
     m_editor = bridge;
+    m_testRun = false;
     m_menuJoinPending = false;  // an editor is open now: the room goes into it
     if (!inSession()) return;
     if (m_host && !isRoomLevel(bridge->level())) {
@@ -514,7 +527,7 @@ void SessionManager::detachEditor(IEditorBridge* bridge) {
         saveNow(false, "host left the editor");
         geode::queueInMainThread([] { nexlevel::mod::compat::saveLocalLevels(); });
         notify("Room still open - players can keep building. Autosave is on.", NotificationIcon::Info);
-    } else if (m_client) {
+    } else if (m_client && !m_testRun) {  // playing the level: still in the room
         leave();
     }
 }

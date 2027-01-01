@@ -607,6 +607,69 @@ class CommunityTest(unittest.TestCase):
         self.dev.call("POST", "/v1/admin/picture", {"account_id": 3, "action": "block"})
         self.assertEqual(self.b.call("POST", "/v1/attachment", {"png": self.png(), "for": "forum"})[0], 403)
 
+    def test_accepting_makes_the_team(self):
+        _, r = self.a.call("POST", "/v1/recruit", {"level_name": "Wave Chambers", "roles": ["layout", "decorator"], "description": "d"})
+        rid = r["id"]
+        base = f"/v1/recruit/{rid}/applications"
+        self.assertEqual(self.b.call("POST", f"/v1/recruit/{rid}/apply", {"message": "me", "role": "verifier"})[0], 400)
+        self.assertEqual(self.b.call("POST", f"/v1/recruit/{rid}/apply", {"message": "me", "role": "decorator"})[0], 200)
+        self.assertEqual(self.dev.call("POST", f"/v1/recruit/{rid}/apply", {})[0], 200)  # older mods send no role
+        # private chat: the author writes first
+        self.assertEqual(self.b.call("POST", "/v1/messages/2", {"body": "hi"})[0], 403)
+        self.assertEqual(self.a.call("POST", "/v1/messages/3", {"body": "hi"})[0], 200)
+        self.assertEqual(self.b.call("POST", "/v1/messages/2", {"body": "hello"})[0], 200)
+        _, c = self.a.call("GET", "/v1/messages/3")
+        self.assertFalse(c["friends"])
+        self.assertIsNone(c["other"])  # only friends see who is online
+        self.assertEqual(len(self.b.call("GET", "/v1/messages")[1]["conversations"]), 1)
+        # accepting
+        self.assertEqual(self.b.call("POST", base + "/3", {"action": "accept"})[0], 404)
+        self.assertEqual(self.a.call("POST", base + "/99", {"action": "accept"})[0], 404)
+        self.assertEqual(self.a.call("POST", base + "/3", {"action": "x"})[0], 400)
+        status, d = self.a.call("POST", base + "/3", {"action": "accept"})
+        self.assertEqual(status, 200, d)
+        tid = d["team_id"]
+        self.assertTrue(tid and d["applications"][0]["in_team"])
+        self.assertEqual(self.a.call("POST", base + "/3", {"action": "accept"})[1]["team_id"], tid)
+        self.assertEqual(self.a.call("POST", base + "/1", {"action": "accept"})[1]["team_id"], tid)
+        _, team = self.b.call("GET", f"/v1/teams/{tid}")
+        self.assertEqual((team["name"], len(team["members"])), ("Wave Chambers", 3))
+        self.assertEqual([m["role"] for m in team["members"] if m["account_id"] == 3], ["Decorator"])
+        self.assertEqual(sum(n["kind"] == "team" for n in self.b.call("GET", "/v1/notifications")[1]["notifications"]), 1)
+        # declined: no chat anymore
+        self.b.call("DELETE", f"/v1/teams/{tid}/members/3")
+        _, d = self.a.call("POST", base + "/3", {"action": "decline"})
+        self.assertEqual(self.a.call("GET", "/v1/recruit")[1]["requests"][0]["applied"], 1)
+        self.assertEqual(self.b.call("POST", "/v1/messages/2", {"body": "why"})[0], 403)
+        # the team is gone: accepting makes a new one, never someone else's with the same number
+        self.dev.call("DELETE", f"/v1/teams/{tid}/members/1")
+        self.a.call("DELETE", f"/v1/teams/{tid}/members/2")
+        _, other = self.dev.call("POST", "/v1/teams", {"name": "Other"})
+        _, d = self.a.call("POST", base + "/3", {"action": "accept"})
+        self.assertNotEqual(d["team_id"], other["id"])
+
+    def test_frames(self):
+        late, server.NEW_YEAR_UNTIL = server.NEW_YEAR_UNTIL, time.time() + 99
+        try:
+            self.assertEqual(self.a.call("GET", "/v1/me")[1]["frames"], [])  # an older mod
+            self.assertEqual(self.a.call("PUT", "/v1/me", {"frame": "2027"})[0], 403)
+            self.a.agent = "NexLevel-mod/v2.4.0"
+            self.assertEqual(self.a.call("GET", "/v1/me")[1]["frames"], ["2027"])
+            server.NEW_YEAR_UNTIL = 0
+            self.b.agent = self.a.agent
+            self.assertEqual(self.b.call("GET", "/v1/me")[1]["frames"], [])
+        finally:
+            server.NEW_YEAR_UNTIL = late
+        self.assertEqual(self.a.call("PUT", "/v1/me", {"frame": "2027"})[1]["frame"], "2027")
+        self.assertEqual(self.a.call("PUT", "/v1/me", {"frame": "creator"})[0], 403)
+        self.assertIn(self.a.call("POST", "/v1/admin/user/2", {"action": "creator_on"})[0], (403, 404))
+        status, u = self.dev.call("POST", "/v1/admin/user/2", {"action": "creator_on"})
+        self.assertTrue(status == 200 and u["creator"], u)
+        self.assertEqual(self.a.call("PUT", "/v1/me", {"frame": "creator"})[1]["frame"], "creator")
+        self.dev.call("POST", "/v1/admin/user/2", {"action": "creator_off"})
+        me = self.a.call("GET", "/v1/me")[1]
+        self.assertEqual((me["frame"], me["frames"]), ("none", ["2027"]))
+
     def test_teams(self):
         _, t = self.a.call("POST", "/v1/teams", {"name": "Wave Chambers"})
         url = f"/v1/teams/{t['id']}"

@@ -119,6 +119,7 @@ protected:
     void onCommunityRetry(cocos2d::CCObject*);
     void onRecruitApply(cocos2d::CCObject* sender);
     void onRecruitManage(cocos2d::CCObject* sender);
+    void showDiscordOnce();
     void onNewRequest(cocos2d::CCObject*);
     void onForumOpen(cocos2d::CCObject* sender);
     void onForumLike(cocos2d::CCObject* sender);

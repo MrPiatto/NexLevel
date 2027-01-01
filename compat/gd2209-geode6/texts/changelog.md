@@ -1,4 +1,10 @@
 # v2.4.0
+Happy New Year from NexLevel!
+- **Recruit makes teams:** chat with who applies to your request, then accept or decline. The first time you accept someone, the level gets its own team with a chat. When you apply, you can say what you want to do (deco, layout...).
+- **Play the level while you're in a room:** open the pause menu in the editor and press **Play**. The others keep building, and nothing is saved. In the level, Esc gives you **Back to editor** (on the level as it is by then) and **Quit room**.
+- **Export the timelapse as a video** (Windows): in NexLevel > History > Session timelapse. Your level builds itself again with everyone's names, in a vertical video for TikTok and Shorts, a wide one or a square one.
+- **Two new frames for your profile picture:** **2027**, only for who opens this version by 7 January, and **Creator**, for who makes videos about NexLevel.
+- **We have a Discord:** you'll see the invite once, and the link stays in Creators.
 - **Room links:** press **Copy link** next to the room code and send it to your friends. The page shows them the code and, if they don't have NexLevel yet, how to install it. You can also paste the whole link in "Join a room".
 
 # v2.3.0

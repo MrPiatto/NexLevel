@@ -15,4 +15,6 @@ cocos2d::CCNode* creatorFace(std::string const& name, std::string const& handle,
 void setCreators(matjson::Value const& body);
 // The link that opens a room's code on the website ("": the website is off, so no links).
 std::string roomLink(std::string const& code);
+// The Discord invite set in Staff panel > Creators ("": none, or not loaded yet).
+std::string discordLink();
 }

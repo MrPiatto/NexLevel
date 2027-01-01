@@ -36,6 +36,7 @@ public:
     virtual void seedSession() = 0;                                    // host: publish current editor content
     virtual GJGameLevel* level() const = 0;
     virtual void switchLevel(GJGameLevel* level) = 0;                  // editor now saves into `level`
+    virtual GameObject* objectOf(sync::NetId id) const = 0;            // nullptr: not in this editor
     virtual std::string levelString() const = 0;                       // current editor content
 };
 
@@ -133,6 +134,14 @@ public:
     // the room and until that editor closes (GD's Save does nothing, the original level stays as it was).
     bool saveLocked(GJGameLevel* level) const { return level && level == m_noSaveLevel; }
     void editorClosed();
+
+    // A player in someone else's room can play the level (test_play.cpp): they stay in the room, nothing is
+    // saved, and going back opens the editor on the room as it is by then.
+    bool startTestRun(EditorPauseLayer* pause);
+    bool testRun() const { return m_testRun && m_client; }
+    bool isTestLevel(GJGameLevel* level) const { return level && level == m_tempLevel; }
+    void quitTestRun();       // leaves the room; the level closes by itself
+    void hideTestLevel();     // GD is writing its save file: not with the room's content in it
 
     // Host room settings (saved for next time): public listing, settings lock, max players, bans.
     // Room list visibility: Hidden (code only), Private (listed, players ask to join), Public.
@@ -250,6 +259,8 @@ public:
         std::uint64_t target = 0;  // sync::NetId value
     };
     const std::vector<TimelineEntry>& timeline() const { return m_timeline; }
+    // The object in the open editor (nullptr: deleted, or the room's editor isn't open).
+    GameObject* editorObject(std::uint64_t netId) const;
     std::size_t playerCount() const;  // others in the room (not counting this player)
 
 private:
@@ -339,6 +350,10 @@ private:
     bool m_adoptNext = false;        // the next editor to attach has the room's level string loaded
     bool m_menuJoinPending = false;  // joined from the main menu: open the editor once the level arrived
     void openMenuJoinEditor();
+    bool prepareRoomLevel(const std::string& levelString);  // m_tempLevel, holding the room as it is now
+    void testRunTick(float dt);
+    bool m_testRun = false;
+    float m_testLost = 0.f;
 };
 
 void notify(const std::string& text, geode::NotificationIcon icon = geode::NotificationIcon::Info);

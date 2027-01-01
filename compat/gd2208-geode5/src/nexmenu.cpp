@@ -1377,6 +1377,7 @@ class $modify(NLEditorPauseLayer, EditorPauseLayer) {
         if (layer && !nexlevel::mod::SessionManager::get()->saveLocked(layer->m_level)) nexlevel::mod::captureLevelThumb(layer);  // own levels only: the level's picture for Recruit / Showcase
         if (!EditorPauseLayer::init(layer)) return false;
         if (!layer || !nexlevel::mod::SessionManager::get()->saveLocked(layer->m_level)) return true;
+        bool playAdded = false;
         auto labelOf = [](CCNode* item) {
             std::string found;
             std::function<void(CCNode*)> walk = [&](CCNode* n) {
@@ -1403,6 +1404,17 @@ class $modify(NLEditorPauseLayer, EditorPauseLayer) {
                         keep.push_back(c);
                     }
                 }
+                if (hid && !playAdded && !keep.empty()) {  // between Resume and Exit
+                    playAdded = true;
+                    auto* face = ButtonSprite::create("Play", 200, 0, 1.f, true, "goldFont.fnt", "GJ_button_01.png", 30.f);
+                    if (face) {
+                        auto* play = CCMenuItemSpriteExtra::create(face, this, menu_selector(NLEditorPauseLayer::onTestPlay));
+                        auto* first = *std::max_element(keep.begin(), keep.end(), [](CCNode* a, CCNode* b) { return a->getPositionY() < b->getPositionY(); });
+                        play->setPosition({first->getPositionX(), first->getPositionY() - .5f});
+                        menu->addChild(play);
+                        keep.push_back(play);
+                    }
+                }
                 if (hid && items.size() >= 2 && !keep.empty()) {
                     // Same spacing as GD's column, centred where the column was.
                     float top = -1e9f, bottom = 1e9f;
@@ -1412,8 +1424,8 @@ class $modify(NLEditorPauseLayer, EditorPauseLayer) {
                     std::sort(keep.begin(), keep.end(), [](CCNode* a, CCNode* b) { return a->getPositionY() > b->getPositionY(); });
                     float y = centre + step * static_cast<float>(keep.size() - 1) / 2.f;
                     for (auto* c : keep) { c->setPositionY(y); y -= step; }
-                    auto* note = kit::card({170.f, 18.f}, 8.f, kit::rgba(22, 14, 44, .95f), kit::rgba(kit::kViolet, 1.f), .8f);
-                    auto* text = kit::text("Only the host can save this level", 7.f, kit::kText, 1);
+                    auto* note = kit::card({196.f, 18.f}, 8.f, kit::rgba(22, 14, 44, .95f), kit::rgba(kit::kViolet, 1.f), .8f);
+                    auto* text = kit::text("Play to test the level. Only the host can save it", 7.f, kit::kText, 1);
                     text->setPosition(note->getContentSize() / 2.f);
                     note->addChild(text);
                     auto* last = keep.back();
@@ -1431,6 +1443,7 @@ class $modify(NLEditorPauseLayer, EditorPauseLayer) {
         visit(this);
         return true;
     }
+    void onTestPlay(CCObject*) { nexlevel::mod::SessionManager::get()->startTestRun(this); }
     void onSave(CCObject* sender) {
         if (blocked()) return;
         EditorPauseLayer::onSave(sender);

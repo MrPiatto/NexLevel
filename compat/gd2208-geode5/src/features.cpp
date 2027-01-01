@@ -88,7 +88,14 @@ void SessionManager::enforceRoomExit(float dt) {
     auto* scene = director->getRunningScene();
     if (!scene || typeinfo_cast<CCTransitionScene*>(scene)) return;  // next tick
     auto* lel = LevelEditorLayer::get();
-    if (lel && m_noSaveLevel && lel->m_level == m_noSaveLevel) {
+    if (auto* play = PlayLayer::get(); play && isTestLevel(play->m_level)) {  // was playing the room's level
+        m_exitWait = 1.f;
+        m_tempLevel->m_levelString = "";  // GD shows the level's page for a moment: nothing to open there
+        log::info("NexLevel: the room is over, closing its level");
+        play->onQuit();
+        return;
+    }
+    if (lel && lel->m_level && (lel->m_level == m_noSaveLevel || lel->m_level == m_tempLevel)) {
         m_exitWait = 1.f;  // tried again if the editor is still there after this
         GameManager::get()->m_editorClipboard = "";
         log::info("NexLevel: the room is over, closing its editor");
@@ -108,6 +115,7 @@ void SessionManager::enforceRoomExit(float dt) {
 
 // A player's room ended: forget what they could take with them.
 void SessionManager::afterClientSession() {
+    m_testRun = false;
     GameManager::get()->m_editorClipboard = "";  // no pasting the room into another level later
     // m_noSaveLevel stays locked until that editor closes; m_tempLevel is deleted by cleanupTempLevel.
 }
@@ -320,6 +328,7 @@ void SessionManager::askToJoin(const PublicRoomEntry& room, bool fromEditor) {
 
 void SessionManager::featuresTick() {
     enforceRoomExit(CCDirector::sharedDirector()->getDeltaTime());
+    testRunTick(CCDirector::sharedDirector()->getDeltaTime());
     cleanupTempLevel();
     // Lock saving for the level open in a player's editor (joined from the editor or the main menu).
     if (m_client && m_lastJoined) lockRoomLevel();  // not while still joining: the editor shows their own level
