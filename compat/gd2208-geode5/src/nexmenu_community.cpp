@@ -2282,11 +2282,11 @@ protected:
         m_buttonMenu->addChildAtPosition(kit::button("", {20.f, 16.f}, kit::Style::Secondary, this, menu_selector(Board::onDone), 8.f, "close"), Anchor::TopRight, {-24.f, -21.f});
         return true;
     }
-    virtual void draw() = 0;
+    virtual void page() = 0;  // not "draw": that is CCNode's, called every frame
     void redraw() {
         for (auto* n : m_dyn) n->removeFromParent();
         m_dyn.clear();
-        draw();
+        page();
     }
     void later() {
         Ref<Board> self = this;
@@ -2372,7 +2372,7 @@ private:
         Ref<ShopPopup> self = this;
         community::get("/v1/shop", [self](int status, matjson::Value const& body) { self->take(status, body); });
     }
-    void draw() override {
+    void page() override {
         text("Shop", 13.f, {18.f, kH - 18.f}, kit::kText, 1);
         text("Everything here is only for looks", 6.4f, {18.f, kH - 31.f}, kit::kMuted);
         balance(m_coins);
@@ -2524,7 +2524,7 @@ private:
             if (self->m_page == 2) self->redraw();
         });
     }
-    void draw() override {
+    void page() override {
         const std::string typed = m_input ? std::string(m_input->getString()) : std::string();
         m_input = nullptr;
         text("Coins", 13.f, {18.f, kH - 18.f}, kit::kText, 1);
@@ -2559,7 +2559,7 @@ private:
             {"party", kPink, "Take part in a Build Party", "15 minutes in a room with someone", "party"},
             {"heart", kit::kDanger, "Your level gets 10 likes in Showcase", "Once for each level", "likes"},
             {"star", kGold, "Your answer helps someone in the Forum", "Who asked chooses it, 3 a day at most", "helped"}};
-        box({kW - 36.f, 222.f}, {kW / 2.f, 120.f});
+        box({kW - 36.f, 216.f}, {kW / 2.f, 117.f});
         float y = 212.f;
         for (auto const& w : ways) {
             put(kit::pill({22.f, 22.f}, kit::rgba(darkened(w.color), 1.f), kit::rgba(w.color, 1.f), .6f), {42.f, y});
@@ -2573,7 +2573,7 @@ private:
     }
     void drawFriend(const std::string& typed) {
         const auto friends = listOf(m_data, "friends");
-        box({206.f, 222.f}, {121.f, 120.f}, kit::kTeal, .8f);
+        box({206.f, 216.f}, {121.f, 117.f}, kit::kTeal, .8f);
         text("Your code", 10.f, {30.f, 214.f}, kit::kText, 1);
         put(field({122.f, 22.f}), {91.f, 191.f});
         text(str(m_data, "code"), 11.f, {91.f, 191.f}, {255, 255, 255}, 1, {.5f, .5f}, 114.f);
@@ -2597,7 +2597,7 @@ private:
             put(m_input, {91.f, 47.f});
             put(kit::button("Use it", {52.f, 18.f}, kit::Style::Primary, this, menu_selector(CoinsPopup::onUse), 7.f), {186.f, 47.f}, true);
         }
-        box({210.f, 222.f}, {337.f, 120.f});
+        box({210.f, 216.f}, {337.f, 117.f});
         text("Friends you brought", 10.f, {242.f, 214.f}, kit::kText, 1);
         if (friends.empty()) {
             text("Nobody yet", 8.f, {337.f, 120.f}, kit::kMuted, 0, {.5f, .5f});
@@ -2616,7 +2616,7 @@ private:
         list->finish();
     }
     void drawParty() {
-        box({kW - 36.f, 222.f}, {kW / 2.f, 120.f}, kPink, .8f);
+        box({kW - 36.f, 216.f}, {kW / 2.f, 117.f}, kPink, .8f);
         if (!m_party.isObject()) {
             icon("party", 40.f, {kW / 2.f, 150.f}, kPink);
             text("No Build Party planned right now", 10.f, {kW / 2.f, 112.f}, kit::kText, 1, {.5f, .5f});
@@ -2646,7 +2646,7 @@ private:
         text(going ? "You get a notification a few minutes before" : "", 6.4f, {36.f, 36.f}, kit::kGood);
     }
     void drawHistory() {
-        box({kW - 36.f, 222.f}, {kW / 2.f, 120.f});
+        box({kW - 36.f, 216.f}, {kW / 2.f, 117.f});
         const auto all = listOf(m_data, "history");
         if (all.empty()) {
             text("Nothing yet", 9.f, {kW / 2.f, 120.f}, kit::kMuted, 0, {.5f, .5f});
@@ -3303,6 +3303,7 @@ private:
     std::optional<arc::TaskHandle<void>> m_pick;
     float m_offsets[kTabs] = {};
     float m_talkOffset = 0.f;       // the second list of a page
+    bool m_toReported = false;
     matjson::Value m_overview, m_file, m_shop, m_party;
     int m_backTo = Users;           // where the file was opened from
     matjson::Value m_report;        // the report on the right
@@ -3786,7 +3787,7 @@ private:
         const auto groups = num(o, "report_groups"), urgent = num(o, "urgent");
         const CCSize k{81.f, 36.f};
         kpi({54.5f, 224.f}, k, "Online now", grouped(num(o, "online")), "", kit::kGood);
-        kpi({142.f, 224.f}, k, "Rooms", grouped(num(o, "rooms")), std::to_string(num(o, "people_in_rooms")) + " people");
+        kpi({142.f, 224.f}, k, "Rooms", grouped(num(o, "rooms")), std::to_string(num(o, "people_in_rooms")) + (num(o, "people_in_rooms") == 1 ? " person" : " people"));
         kpi({229.5f, 224.f}, k, "Players today", grouped(today), "");
         kpi({317.f, 224.f}, k, "Open reports", grouped(groups), urgent > 0 ? std::to_string(urgent) + " urgent" : "", groups > 0 ? kGold : kit::kText);
         kpi({404.5f, 224.f}, k, "Time to answer", took(num(o, "answer_minutes")), "");
@@ -3883,6 +3884,7 @@ private:
             m_report = matjson::Value();
             m_answer.clear();
             m_answerTo = 0;
+            m_toReported = true;
         }
         m_repKind = kind;
         m_repTarget = target;
@@ -3953,10 +3955,14 @@ private:
         put(talk, {mx + 7.f, 128.f});
         const float tw = talk->rowWidth();
         const auto lines = listOf(d, "context");
+        float above = 0.f;
+        std::optional<float> reportedAt;
         for (auto const& l : lines) {
             const bool it = flag(l, "reported");
             auto* body = kit::wrappedText(shorten(str(l, "text"), 400), 6.4f, tw - 26.f, it ? kit::kText : ccColor3B{200, 204, 232});
             const float h = body->getContentSize().height + 15.f;
+            if (it) reportedAt = std::max(0.f, above + h - 88.f);  // as low as it fits: what came before stays in sight
+            above += h + 2.f;
             auto r = talk->row(h, 2.f);
             if (it && lines.size() > 1) r.put(kit::gradientPill({tw, h}, 5.f, darkened(kit::kDanger, .3f), darkened(kit::kDanger, .2f)), tw / 2.f, h / 2.f);
             r.put(playerAvatar(str(l, "name"), l["avatar"], 6.f), 10.f, h - 9.f);
@@ -3975,6 +3981,7 @@ private:
                 talk->row(30.f).text("It was deleted", 7.f, tw / 2.f, 15.f, kit::kMuted, 0, 0.f, {.5f, .5f});
             }
         }
+        if (std::exchange(m_toReported, false) && reportedAt) m_talkOffset = *reportedAt;
         talk->finish();
         // who reported it
         text("Who reported it", 7.f, {mx + 8.f, 119.f}, kit::kText, 1);
@@ -4069,7 +4076,7 @@ private:
             if (can("ban")) act("Ban 7 days", kit::Style::Danger, menu_selector(StaffPopup::onAct), Ban168);
         }
         if (open) {
-            by = 32.5f;
+            by = 37.5f;
             act("Close: it was right", kit::Style::Primary, menu_selector(StaffPopup::onCloseReport), 1);
             act("Close: nothing wrong", kit::Style::Secondary, menu_selector(StaffPopup::onCloseReport), 0);
         }
@@ -4218,6 +4225,9 @@ private:
             kit::fillCircle(dot, {0.f, 0.f}, 2.2f, kit::rgba(c, 1.f));
             r.put(dot, 5.f, h - 7.f);
             std::string what = str(e, "text");
+            for (auto const& [from, to] : {std::pair{"approve by", "approved by"}, std::pair{"reject by", "rejected by"}}) {
+                if (const auto at = what.find(from); at != std::string::npos) what.replace(at, std::strlen(from), to);
+            }
             if (!what.empty()) what[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(what[0])));
             r.text(what, 6.6f, 13.f, h - 7.f, kit::kText, 1, w - 66.f);
             if (!detail.empty()) r.text(detail, 5.6f, 13.f, 5.f, kit::kMuted, 0, w - 18.f);
@@ -4384,6 +4394,7 @@ private:
         kpi({394.f, 224.f}, k, "Things from the shop", grouped(num(d, "sold")), "");
         box({262.f, 188.f}, {145.f, 106.f});
         text("Last movements", 8.f, {22.f, 190.f}, kit::kText, 1);
+        if (listOf(d, "moves").empty()) text("Nothing yet", 7.f, {145.f, 104.f}, kit::kMuted, 0, {.5f, .5f});
         auto* list = makeList(250.f, 168.f, 20.f, 14.f);
         const float w = list->rowWidth();
         for (auto const& m : listOf(d, "moves")) {

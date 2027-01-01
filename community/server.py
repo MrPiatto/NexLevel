@@ -2350,7 +2350,8 @@ class Community:
                 near = self.q(f"SELECT * FROM {table} WHERE {where} AND id<=? ORDER BY id DESC LIMIT 4", *args, target)[::-1] + \
                     self.q(f"SELECT * FROM {table} WHERE {where} AND id>? ORDER BY id LIMIT 2", *args, target)
                 context = [line(r, r["from_id"], r["body"]) for r in near]
-                self.log(me, "read a reported chat", who, f"{kind} #{target}")
+                if not self.one("SELECT 1 FROM staff_log WHERE staff=? AND action='read a reported chat' AND detail=? AND created>?", me, f"{kind} #{target}", now() - 3600):
+                    self.log(me, "read a reported chat", who, f"{kind} #{target}")
         elif kind in ("recruit", "showcase"):
             r = self.one(f"SELECT * FROM {self.TABLES[kind]} WHERE id=?", target)
             if r:
