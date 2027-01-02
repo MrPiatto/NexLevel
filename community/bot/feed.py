@@ -46,6 +46,10 @@ QUESTIONS = [
     "How big was your biggest collab?", "Do you plan a level before building or start and see?", "What should NexLevel add next?",
 ]
 
+# Who joins the Discord server. {who}: their mention.
+WELCOMES = ["Hey {who}, good to have you here!", "{who} just dropped into the editor!", "{who} joined the room. Time to build!",
+            "New builder on the server: {who}!", "{who} is here. Who's opening a room?"]
+
 
 def safe(text, limit=300):
     """Players' text: no formatting, no links that hide where they go, no pings."""

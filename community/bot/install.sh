@@ -19,9 +19,9 @@ fi
 echo "== Bot files"
 python3 -c 'import venv, ensurepip' 2>/dev/null || { sudo apt-get update -qq; sudo apt-get install -y -qq python3-venv; }
 sudo install -d -m 755 /opt/nexlevel/bot
-sudo install -m 644 "$HERE/bot.py" "$HERE/feed.py" /opt/nexlevel/bot/
+sudo install -m 644 "$HERE/bot.py" "$HERE/feed.py" "$HERE/welcome.py" "$HERE/welcome.png" "$HERE/welcome.ttf" /opt/nexlevel/bot/
 [ -x /opt/nexlevel/bot/venv/bin/python ] || sudo python3 -m venv /opt/nexlevel/bot/venv
-sudo /opt/nexlevel/bot/venv/bin/pip install -q --disable-pip-version-check "discord.py==2.7.1" tzdata
+sudo /opt/nexlevel/bot/venv/bin/pip install -q --disable-pip-version-check "discord.py==2.7.1" "pillow>=11,<13" tzdata
 sudo chmod -R a+rX /opt/nexlevel/bot
 
 echo "== Service"
@@ -32,6 +32,7 @@ sudo systemctl restart nexlevel-discord
 sleep 8
 if sudo systemctl is-active --quiet nexlevel-discord; then
     echo "The bot is running. It should be online in Discord now."
+    sudo journalctl -u nexlevel-discord --since "-20s" --no-pager -o cat | grep "NO WELCOMES" || true
 else
     echo "The bot stopped. What it said:"
     sudo journalctl -u nexlevel-discord -n 15 --no-pager

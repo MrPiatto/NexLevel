@@ -10,6 +10,7 @@ import datetime
 import io
 import logging
 import os
+import random
 import time
 import zoneinfo
 
@@ -18,16 +19,17 @@ from discord import app_commands
 from discord.ext import tasks
 
 import feed
+import welcome
 
 log = logging.getLogger("nexlevel")
 ROME = zoneinfo.ZoneInfo("Europe/Rome")
 HOST, _, PORT = os.environ.get("NEXLEVEL_RELAY", "127.0.0.1:47800").partition(":")
 RELAY = {"host": HOST, "port": int(PORT or 47800)}
 NOBODY = discord.AllowedMentions.none()
-FEATURES = {"showcase": "New Showcase levels", "recruit": "New Recruit posts", "forum": "New Forum posts", "rooms": "List of open rooms",
+FEATURES = {"welcome": "Welcome for new members", "showcase": "New Showcase levels", "recruit": "New Recruit posts", "forum": "New Forum posts", "rooms": "List of open rooms",
             "releases": "New versions", "staff": "Reports and pictures, for the staff", "questions": "Questions (Tue, Thu, Sun)",
             "challenges": "Challenge of the week (Fri)", "top": "Most liked levels (Mon)"}
-WHERE = {"showcase": "levels", "recruit": "recruit", "forum": "mod-forum", "rooms": "find-a-room", "releases": "announcements",
+WHERE = {"welcome": "welcome", "showcase": "levels", "recruit": "recruit", "forum": "mod-forum", "rooms": "find-a-room", "releases": "announcements",
          "staff": "alerts", "questions": "chat", "challenges": "chat", "top": "levels"}
 
 
@@ -45,8 +47,11 @@ def build(m):
 
 
 class Bot(discord.Client):
-    def __init__(self, guild_id, feed_):
-        super().__init__(intents=discord.Intents(guilds=True), allowed_mentions=NOBODY)  # it can't read what people write
+    def __init__(self, guild_id, feed_, members=True):
+        # It can't read what people write. members: to know who joins (Server Members Intent in the Developer Portal).
+        super().__init__(intents=discord.Intents(guilds=True, members=members), allowed_mentions=NOBODY,
+                         chunk_guilds_at_startup=False, member_cache_flags=discord.MemberCacheFlags.none())
+        self.joined = []  # when the last ones came in
         self.guild_id, self.feed, self.state = guild_id, feed_, feed_.state
         self.tree = app_commands.CommandTree(self)
         self.counts = (0, 0, 0)
@@ -71,6 +76,35 @@ class Bot(discord.Client):
         guild = self.get_guild(self.guild_id)
         name = WHERE[feature]
         return next((c for c in guild.text_channels if c.name.split("・")[-1] == name), None) if guild else None
+
+    def find(self, name):
+        """A channel of any kind, by name: to link it. Nothing if it isn't there."""
+        guild = self.get_guild(self.guild_id)
+        return next((c.mention for c in guild.channels if c.name.split("・")[-1] == name), None) if guild else None
+
+    async def on_member_join(self, member):
+        channel = self.channel("welcome")
+        if member.guild.id != self.guild_id or member.bot or not channel or not self.on("welcome"):
+            return
+        t = time.time()
+        self.joined = [x for x in self.joined if t - x < 60]
+        if len(self.joined) >= 8:  # a raid: no wall of pictures
+            return
+        self.joined.append(t)
+        try:
+            avatar = await member.display_avatar.replace(size=256, format="png").read()
+        except discord.DiscordException:
+            avatar = None
+        picture = await asyncio.to_thread(welcome.card, avatar, member.guild.member_count or 1)
+        places = [("📥", "Get the mod", "download"), ("🔑", "Find people to build with", "find-a-room"), ("💬", "Say hi", "chat")]
+        text = "\n".join(f"{icon} {what}: {self.find(name)}" for icon, what, name in places if self.find(name))
+        e = discord.Embed(description=text, color=feed.VIOLET)
+        e.set_image(url="attachment://welcome.png")
+        try:
+            await channel.send(content=random.choice(feed.WELCOMES).format(who=member.mention), embed=e, file=discord.File(io.BytesIO(picture), "welcome.png"),
+                               allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=[member]))
+        except discord.HTTPException:
+            log.exception("welcome failed")
 
     def role(self, name):
         guild = self.get_guild(self.guild_id)
@@ -234,8 +268,12 @@ def add_commands(bot):
 def main():
     discord.utils.setup_logging(level=logging.INFO)
     state = feed.State(os.environ.get("NEXLEVEL_BOT_STATE", "bot-state.json"))
-    bot = Bot(int(os.environ["DISCORD_GUILD"]), feed.Feed(os.environ.get("NEXLEVEL_DB", "community.db"), state))
-    bot.run(os.environ["DISCORD_TOKEN"], log_handler=None)
+    about = int(os.environ["DISCORD_GUILD"]), feed.Feed(os.environ.get("NEXLEVEL_DB", "community.db"), state)
+    try:
+        Bot(*about).run(os.environ["DISCORD_TOKEN"], log_handler=None)
+    except discord.PrivilegedIntentsRequired:  # everything else works without it
+        log.error("NO WELCOMES: turn on Server Members Intent (Developer Portal > the app > Bot), then restart the bot")
+        Bot(*about, members=False).run(os.environ["DISCORD_TOKEN"], log_handler=None)
 
 
 if __name__ == "__main__":

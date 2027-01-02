@@ -162,7 +162,7 @@ class TestBot(Setup):
 
         async def run():
             b = bot.Bot(5, self.feed)
-            self.assertFalse(b.intents.message_content or b.intents.members)
+            self.assertFalse(b.intents.message_content or b.intents.messages)
             self.assertEqual(sorted(c.name for c in b.tree.get_commands()), ["bot", "download", "online", "player", "rooms", "top"])
             levels, news = Channel(1, "🌌・levels"), Channel(2, "📢・announcements")
             role = types.SimpleNamespace(name="📢 Updates", mention="<@&9>", id=9)
@@ -189,6 +189,46 @@ class TestBot(Setup):
             self.level("Quiet")
             await b.posts()
             self.assertEqual(len(levels.sent), 1)
+            await b.close()
+        asyncio.run(run())
+
+    def test_welcome(self):
+        try:
+            import asyncio
+            import discord
+            import bot
+            from PIL import Image
+        except ImportError:
+            self.skipTest("discord.py or pillow is not installed")
+
+        async def run():
+            b = bot.Bot(5, self.feed)
+            send = mock.AsyncMock()
+            room = types.SimpleNamespace(name="👋・welcome", mention="<#1>", send=send)
+            guild = types.SimpleNamespace(id=5, member_count=128, text_channels=[room], roles=[],
+                                          channels=[room, types.SimpleNamespace(name="📥・download", mention="<#2>")])
+            b.get_guild = lambda i: guild
+            asset = mock.Mock()
+            asset.replace.return_value.read = mock.AsyncMock(return_value=base64.b64decode(png(256, 256)))
+            new = types.SimpleNamespace(id=77, guild=guild, bot=False, mention="<@77>", display_avatar=asset)
+            await b.on_member_join(new)
+            k = send.await_args.kwargs
+            self.assertIn("<@77>", k["content"])
+            self.assertEqual(k["embed"].description, "📥 Get the mod: <#2>")  # only the channels that are there
+            self.assertEqual(Image.open(k["file"].fp).size, (1200, 420))
+            self.assertEqual(k["allowed_mentions"].to_dict(), {"parse": [], "users": [77], "replied_user": True})
+            asset.replace.return_value.read.return_value = b"not a picture"
+            await b.on_member_join(new)
+            self.assertEqual(send.await_count, 2)
+            await b.on_member_join(types.SimpleNamespace(**dict(vars(new), bot=True)))
+            self.assertEqual(send.await_count, 2)
+            for _ in range(20):
+                await b.on_member_join(new)
+            self.assertEqual(send.await_count, 8)  # a raid
+            b.joined = []
+            self.state.data["off"] = ["welcome"]
+            await b.on_member_join(new)
+            self.assertEqual(send.await_count, 8)
             await b.close()
         asyncio.run(run())
 
