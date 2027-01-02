@@ -1,6 +1,7 @@
 #include <nexlevel/core/session/client.hpp>
 
 #include "../net/connection.hpp"
+#include "../relay/reply.hpp"
 
 #include <nexlevel/core/crypto/secure_channel.hpp>
 #include <nexlevel/core/relay/protocol.hpp>
@@ -184,11 +185,9 @@ struct SessionClient::Impl {
                         asio::async_write(*socket, asio::buffer(*out), [socket, race, win, lose, out](std::error_code wec, std::size_t) {
                             if (race->done) return;
                             if (wec) { lose("relay: " + wec.message()); return; }
-                            auto hdr = std::make_shared<std::array<std::uint8_t, relay::kHeaderSize>>();
-                            asio::async_read(*socket, asio::buffer(*hdr), [socket, race, win, lose, hdr](std::error_code rec, std::size_t) {
+                            relay::readReply(*socket, *out, [socket, race, win, lose](std::error_code rec, std::optional<relay::Kind> kind) {
                                 if (race->done) return;
                                 if (rec) { lose("relay: " + rec.message()); return; }
-                                auto kind = relay::decodeHeader(*hdr);
                                 if (kind == relay::Kind::Paired) { win(); return; }
                                 if (kind != relay::Kind::Error) { lose("relay: bad reply"); return; }
                                 auto code = std::make_shared<std::array<std::uint8_t, 1>>();

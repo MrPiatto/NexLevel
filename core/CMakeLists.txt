@@ -68,6 +68,7 @@ add_library(nexlevel_core STATIC
     src/session/playtest.cpp
     src/crypto/secure_channel.cpp
     src/relay/protocol.cpp
+    src/relay/build_key.cpp
     src/relay/relay_server.cpp
 )
 target_include_directories(nexlevel_core PRIVATE ${NEXLEVEL_ASIO_INCLUDE})

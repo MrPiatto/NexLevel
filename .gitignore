@@ -1,3 +1,5 @@
+# Keys of the official builds: NEVER publish
+/keys/
 # Build outputs (all inside NEXLEVEL/build)
 /build/
 # Fetched dependencies

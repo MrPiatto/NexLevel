@@ -41,6 +41,7 @@ enum class Kind : std::uint8_t {
     JoinAnswer = 10,  // host control: u32 requestId, u8 accepted, u16 roomKey
     Heartbeat = 11,   // any game with the mod open: u64 instance (random per game start, 0 = just ask);
                       // the relay answers OnlineStats and closes
+    Prove = 12,       // the answer to Challenge: 16 bytes (relay/build_key.hpp)
     // from the relay
     RoomOpened = 0x81,  // u32 roomId, u64 secret
     Incoming = 0x82,    // u32 stream: open a data connection for it
@@ -52,9 +53,10 @@ enum class Kind : std::uint8_t {
     JoinAsk = 0x88,     // to the host: u32 requestId, u32 accountId, 24 bytes name (someone asks to join)
     JoinReply = 0x89,   // to the player: u8 accepted, u16 roomKey (0 when declined)
     OnlineStats = 0x8A, // u32 rooms, u32 players in rooms, u32 games with the mod open (last few minutes)
+    Challenge = 0x8B,   // 16 random bytes: prove that this is an official build (before anything else)
 };
 
-enum class ErrorCode : std::uint8_t { NoRoom = 1, RoomFull = 2, RelayBusy = 3, BadRequest = 4, Timeout = 5 };
+enum class ErrorCode : std::uint8_t { NoRoom = 1, RoomFull = 2, RelayBusy = 3, BadRequest = 4, Timeout = 5, NotOfficial = 6 };
 
 const char* toString(ErrorCode e) noexcept;
 
@@ -78,6 +80,7 @@ struct Message {
     std::uint32_t accountId = 0;
     bool accepted = false;
     std::uint16_t roomKey = 0;
+    std::array<std::uint8_t, 16> proof{};  // Prove: the answer; Challenge: the random bytes
 };
 inline constexpr std::size_t kJoinNameSize = 24;
 

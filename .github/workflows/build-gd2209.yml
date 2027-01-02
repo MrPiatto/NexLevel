@@ -11,8 +11,14 @@ jobs:
   build:
     name: Windows
     runs-on: windows-latest
+    env:
+      NEXLEVEL_BUILD_KEY: ${{ secrets.NEXLEVEL_BUILD_KEY }}  # Settings > Secrets and variables > Actions
     steps:
       - uses: actions/checkout@v4
+      - name: A release needs the build key
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: if (-not $env:NEXLEVEL_BUILD_KEY) { throw 'The secret NEXLEVEL_BUILD_KEY is missing: players could not use the servers' }
       - name: Build
         id: build
         uses: geode-sdk/build-geode-mod@main

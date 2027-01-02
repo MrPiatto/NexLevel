@@ -5,6 +5,7 @@
 #include "../net/connection.hpp"
 
 #include <nexlevel/core/crypto/secure_channel.hpp>
+#include <nexlevel/core/relay/build_key.hpp>
 #include <nexlevel/core/relay/protocol.hpp>
 #include <nexlevel/core/session/playtest.hpp>
 #include <nexlevel/core/session/room_code.hpp>
@@ -188,6 +189,15 @@ struct SessionHost::Impl {
                 auto msg = relay::decodeBody(*kind, *body);
                 if (!msg) { relayLost("bad relay reply"); return; }
                 switch (msg->kind) {
+                    case relay::Kind::Challenge: {  // official builds only: answer, then RoomOpened follows
+                        relay::Message a{relay::Kind::Prove};
+                        a.proof = relay::proveRelay(msg->proof, relay::encode(relay::Message{relay::Kind::OpenRoom, reclaimId, reclaimSecret}));
+                        auto out = std::make_shared<std::vector<std::uint8_t>>(relay::encode(a));
+                        asio::async_write(*sock, asio::buffer(*out), [this, gen, sock, out](std::error_code wec, std::size_t) {
+                            if (gen == relayGen && wec) relayLost("relay: " + wec.message());
+                        });
+                        break;
+                    }
                     case relay::Kind::RoomOpened:
                         reclaimId = msg->roomId;
                         reclaimSecret = msg->secret;

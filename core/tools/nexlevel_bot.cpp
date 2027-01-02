@@ -14,6 +14,7 @@
 #include <nexlevel/core/session/room_code.hpp>
 #include <nexlevel/core/net/local_address.hpp>
 #include <nexlevel/core/net/upnp.hpp>
+#include <nexlevel/core/relay/build_key.hpp>
 #include <nexlevel/core/relay/protocol.hpp>
 #include <nexlevel/core/relay/relay_server.hpp>
 
@@ -260,6 +261,9 @@ int runRelay(std::uint16_t port) {
 
 int main(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
+    if (const char* hex = std::getenv("NEXLEVEL_BUILD_KEY")) {  // relays for official builds only
+        if (auto key = nexlevel::relay::parseBuildKey(hex)) nexlevel::relay::setBuildKey(*key);
+    }
     if (argc >= 3 && std::string(argv[1]) == "join") return runJoin(argv[2], argc >= 4 ? std::atoi(argv[3]) : 300);
     if (argc >= 2 && std::string(argv[1]) == "host") return runHost(argc >= 3 ? std::atoi(argv[2]) : 300);
     if (argc >= 2 && std::string(argv[1]) == "relay") return runRelay(static_cast<std::uint16_t>(argc >= 3 ? std::atoi(argv[2]) : relay::kDefaultPort));

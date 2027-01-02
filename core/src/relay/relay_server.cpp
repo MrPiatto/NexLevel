@@ -1,12 +1,14 @@
 #include <nexlevel/core/relay/relay_server.hpp>
 
 #include <nexlevel/core/crypto/secure_channel.hpp>
+#include <nexlevel/core/relay/build_key.hpp>
 #include <nexlevel/core/relay/protocol.hpp>
 
 #include <asio.hpp>
 
 #include <atomic>
 #include <deque>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <thread>
@@ -40,6 +42,10 @@ struct RelayServer::Impl : std::enable_shared_from_this<RelayServer::Impl> {
     struct IpEntry {
         std::size_t conns = 0;
         std::deque<Clock::time_point> failures;
+        std::deque<Clock::time_point> forged;  // made-up keys
+        Clock::time_point minute{};            // new connections since then
+        std::size_t recent = 0;
+        bool quiet(Clock::time_point now) const { return failures.empty() && forged.empty() && now - minute > std::chrono::minutes(1); }
     };
     std::unordered_map<std::string, IpEntry> ips;  // io thread only
 
@@ -51,7 +57,7 @@ struct RelayServer::Impl : std::enable_shared_from_this<RelayServer::Impl> {
             auto i = impl.lock();
             if (!i) return;
             auto it = i->ips.find(ip);
-            if (it != i->ips.end() && it->second.conns > 0 && --it->second.conns == 0 && it->second.failures.empty()) i->ips.erase(it);
+            if (it != i->ips.end() && it->second.conns > 0 && --it->second.conns == 0 && it->second.quiet(Clock::now())) i->ips.erase(it);
         }
     };
     using SlotPtr = std::shared_ptr<IpSlot>;
@@ -116,7 +122,7 @@ struct RelayServer::Impl : std::enable_shared_from_this<RelayServer::Impl> {
     std::optional<asio::steady_timer> cleanupTimer;
     std::thread thread;
 
-    explicit Impl(Options o) : opt(o) {}
+    explicit Impl(Options o) : opt(std::move(o)) {}
 
     // Host control connection for one room.
     struct Control : std::enable_shared_from_this<Control> {
@@ -275,6 +281,41 @@ struct RelayServer::Impl : std::enable_shared_from_this<RelayServer::Impl> {
         if (it != ips.end()) it->second.failures.push_back(Clock::now());
     }
 
+    // Official builds only (opt.buildKeys): asks the other side to prove it has a key, then goes on with
+    // `then`. The caller's handshake timer keeps running meanwhile, so nobody can hold the line.
+    void gate(const SocketPtr& sock, const SlotPtr& slot, std::vector<std::uint8_t> request, std::function<void()> then) {
+        if (opt.buildKeys.empty()) { then(); return; }
+        struct Ask {
+            std::vector<std::uint8_t> request, question;
+            Nonce nonce{};
+            std::array<std::uint8_t, kHeaderSize + kProofSize> answer{};
+            std::function<void()> then;
+        };
+        auto ask = std::make_shared<Ask>();
+        ask->request = std::move(request);
+        ask->then = std::move(then);
+        if (!crypto::secureRandom(ask->nonce)) { closeSocket(*sock); return; }
+        Message q{Kind::Challenge};
+        q.proof = ask->nonce;
+        ask->question = encode(q);
+        asio::async_write(*sock, asio::buffer(ask->question), [this, sock, slot, ask](std::error_code ec, std::size_t) {
+            if (ec) return;
+            asio::async_read(*sock, asio::buffer(ask->answer), [this, sock, slot, ask](std::error_code rec, std::size_t) {
+                if (rec) { ++refused; return; }  // an older or copied mod hangs up here
+                std::span<const std::uint8_t> all(ask->answer);
+                auto m = decodeHeader(all.first(kHeaderSize)) == Kind::Prove ? decodeBody(Kind::Prove, all.subspan(kHeaderSize)) : std::nullopt;
+                if (!m || !checkProof(opt.buildKeys, kRelayPurpose, ask->nonce, ask->request, m->proof)) {
+                    ++refused;
+                    // A build without a key answers all zeros: only an invented key counts here.
+                    if (auto it = ips.find(slot->ip); m && m->proof != Proof{} && it != ips.end()) it->second.forged.push_back(Clock::now());
+                    sendError(sock, ErrorCode::NotOfficial);
+                    return;
+                }
+                ask->then();
+            });
+        });
+    }
+
     void acceptNext() {
         acceptor->async_accept([this](std::error_code ec, tcp::socket s) {
             if (!acceptor || !acceptor->is_open()) return;
@@ -289,6 +330,14 @@ struct RelayServer::Impl : std::enable_shared_from_this<RelayServer::Impl> {
         if (ec) { closeSocket(*sock); return; }
         const auto ip = remote.address().to_string();
         auto& entry = ips[ip];
+        const auto now = Clock::now();
+        if (now - entry.minute > std::chrono::minutes(1)) { entry.minute = now; entry.recent = 0; }
+        while (!entry.forged.empty() && now - entry.forged.front() > opt.forgedWindow) entry.forged.pop_front();
+        if (++entry.recent > opt.maxNewConnectionsPerIpPerMinute || entry.forged.size() >= opt.maxForgedPerIp) {
+            ++refused;
+            closeSocket(*sock);
+            return;
+        }
         if (entry.conns >= opt.maxConnectionsPerIp) { closeSocket(*sock); return; }
         ++entry.conns;
         auto slot = std::make_shared<IpSlot>(IpSlot{weak_from_this(), ip});
@@ -306,6 +355,7 @@ struct RelayServer::Impl : std::enable_shared_from_this<RelayServer::Impl> {
             if (rec) { hs->timer.cancel(); return; }
             auto kind = decodeHeader(hs->header);
             if (kind == Kind::ListRooms) {  // public rooms for the mod's main menu
+                gate(sock, slot, encode(Message{Kind::ListRooms}), [this, sock, hs] {
                 hs->timer.cancel();
                 std::vector<std::uint8_t> records;
                 std::uint16_t count = 0;
@@ -320,6 +370,7 @@ struct RelayServer::Impl : std::enable_shared_from_this<RelayServer::Impl> {
                 auto reply = std::make_shared<std::vector<std::uint8_t>>(encode(head));
                 reply->insert(reply->end(), records.begin(), records.end());
                 asio::async_write(*sock, asio::buffer(*reply), [sock, reply](std::error_code, std::size_t) { closeSocket(*sock); });
+                });
                 return;
             }
             if (kind == Kind::StatsRequest) {  // public counters for the mod's main menu
@@ -333,11 +384,12 @@ struct RelayServer::Impl : std::enable_shared_from_this<RelayServer::Impl> {
             }
             if (kind == Kind::Heartbeat) {  // "the mod is open" (anonymous, random id per game start)
                 const std::string ip = slot->ip;
-                asio::async_read(*sock, asio::buffer(hs->body.data(), 8), [this, sock, hs, ip](std::error_code bec, std::size_t) {
-                    hs->timer.cancel();
-                    if (bec) return;
+                asio::async_read(*sock, asio::buffer(hs->body.data(), 8), [this, sock, slot, hs, ip](std::error_code bec, std::size_t) {
+                    if (bec) { hs->timer.cancel(); return; }
                     auto msg = decodeBody(Kind::Heartbeat, std::span(hs->body.data(), 8));
-                    if (!msg) { closeSocket(*sock); return; }
+                    if (!msg) { hs->timer.cancel(); closeSocket(*sock); return; }
+                    gate(sock, slot, encode(*msg), [this, sock, hs, ip, msg] {
+                    hs->timer.cancel();
                     heartbeat(msg->instance, ip);
                     Message st{Kind::OnlineStats};
                     st.statRooms = static_cast<std::uint32_t>(roomCount.load());
@@ -345,6 +397,7 @@ struct RelayServer::Impl : std::enable_shared_from_this<RelayServer::Impl> {
                     st.statOnline = static_cast<std::uint32_t>(onlineCount.load());
                     auto reply = std::make_shared<std::vector<std::uint8_t>>(encode(st));
                     asio::async_write(*sock, asio::buffer(*reply), [sock, reply](std::error_code, std::size_t) { closeSocket(*sock); });
+                    });
                 });
                 return;
             }
@@ -361,17 +414,24 @@ struct RelayServer::Impl : std::enable_shared_from_this<RelayServer::Impl> {
             }
             const auto size = *bodySize(*kind);
             asio::async_read(*sock, asio::buffer(hs->body.data(), size), [this, sock, slot, hs, kind, size](std::error_code bec, std::size_t) {
-                hs->timer.cancel();
-                if (bec) return;
-                auto msg = decodeBody(*kind, std::span(hs->body.data(), size));
-                if (!msg) { closeSocket(*sock); return; }
-                switch (*kind) {
-                    case Kind::OpenRoom: openRoom(sock, slot, *msg); break;
-                    case Kind::Join: join(sock, slot, *msg); break;
-                    case Kind::Accept: accept(sock, slot, *msg); break;
-                    case Kind::JoinRequest: joinRequest(sock, slot, *msg); break;
-                    default: closeSocket(*sock); break;
+                auto msg = bec ? std::nullopt : decodeBody(*kind, std::span(hs->body.data(), size));
+                if (!msg) { hs->timer.cancel(); closeSocket(*sock); return; }
+                if (*kind == Kind::Accept) {  // carries its room's secret: only a host already let in has it
+                    hs->timer.cancel();
+                    accept(sock, slot, *msg);
+                    return;
                 }
+                std::vector<std::uint8_t> request(hs->header.begin(), hs->header.end());
+                request.insert(request.end(), hs->body.begin(), hs->body.begin() + static_cast<std::ptrdiff_t>(size));
+                gate(sock, slot, std::move(request), [this, sock, slot, hs, msg] {
+                    hs->timer.cancel();
+                    switch (msg->kind) {
+                        case Kind::OpenRoom: openRoom(sock, slot, *msg); break;
+                        case Kind::Join: join(sock, slot, *msg); break;
+                        case Kind::JoinRequest: joinRequest(sock, slot, *msg); break;
+                        default: closeSocket(*sock); break;
+                    }
+                });
             });
         });
     }
@@ -523,7 +583,9 @@ struct RelayServer::Impl : std::enable_shared_from_this<RelayServer::Impl> {
             for (auto it = ips.begin(); it != ips.end();) {
                 auto& f = it->second.failures;
                 while (!f.empty() && f.front() < cutoff) f.pop_front();
-                if (it->second.conns == 0 && f.empty()) it = ips.erase(it);
+                auto& g = it->second.forged;
+                while (!g.empty() && now - g.front() > opt.forgedWindow) g.pop_front();
+                if (it->second.conns == 0 && it->second.quiet(now)) it = ips.erase(it);
                 else ++it;
             }
             scheduleCleanup();
@@ -532,7 +594,7 @@ struct RelayServer::Impl : std::enable_shared_from_this<RelayServer::Impl> {
 };
 
 RelayServer::RelayServer() : RelayServer(Options{}) {}
-RelayServer::RelayServer(Options opts) : m(std::make_shared<Impl>(opts)) {}
+RelayServer::RelayServer(Options opts) : m(std::make_shared<Impl>(std::move(opts))) {}
 RelayServer::~RelayServer() { stop(); }
 
 std::optional<std::uint16_t> RelayServer::start(std::uint16_t port, bool loopbackOnly, std::string* error) {

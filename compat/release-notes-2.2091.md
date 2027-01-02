@@ -1,5 +1,7 @@
 # NexLevel 2.4 (Geometry Dash 2.2091)
 
+**v2.4.1:** update to keep using rooms and the community. Our servers now only work with the official NexLevel, so older versions stop connecting.
+
 - **Play the level while you're in a room**, and go back to the editor. Nothing is saved.
 - **Timelapse video** of your session, ready for TikTok and Shorts (Windows).
 - **Coins, a shop and 50 frames.** Coins are only earned, never sold, and everything is only for looks.
@@ -12,7 +14,7 @@
 
 **Install on Windows:** download `NexLevel-Installer.exe` below and open it. It isn't signed yet, so Windows may show a blue "Windows protected your PC" window: the code of the installer is in this repository. If you prefer to do it yourself, put `forg3studios.nexlevel-2.2091.geode` in `Geometry Dash/geode/mods`.
 
-Rooms work with players on v1.0.9 or newer. Zones and notes need the host on 2.4.
+Zones and notes need the host on 2.4.
 
 ## NexLevel 2.2
 

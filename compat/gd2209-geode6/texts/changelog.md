@@ -1,3 +1,6 @@
+# v2.4.1
+- **Update to keep using rooms and the community:** our servers now only work with the official NexLevel, so older versions stop connecting.
+
 # v2.4.0
 Happy New Year from NexLevel! Open the NexLevel menu: there are fireworks for you.
 - **New logo**, in the whole mod and on Discord, where your status now also has a button to our server.

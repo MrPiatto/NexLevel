@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import hmac
 import json
 import os
 import re
@@ -92,6 +93,12 @@ LIMITS = {
     "crash": (6, 3600), "appeal": (3, DAY), "code": (10, 3600), "buy": (60, 3600), "task": (120, 3600),
 }
 MAX_TASKS = 60
+# What mods without one of our keys are told (build_keys). BLOCKED also reaches players who just have an old
+# NexLevel, so it says how to get back in; DENIED is for who sends a made-up key.
+LOCKED_SINCE = (2, 4, 1)  # first version with a key
+BLOCKED = "This version is blocked. Get the official NexLevel on our GitHub. Copies can't use our servers, and attempts are recorded."
+DENIED = ("Access denied and recorded. Don't try it again: copies of NexLevel get reported. "
+          "If yours is the official one, update it.")
 # The Creators column until the owner changes it (Staff panel > Creators).
 CREATORS = {"line": "They make videos about NexLevel", "invite": True, "discord": "",
             "creators": [{"name": "KingZac", "handle": "kingzac6374", "account": 0, "pic": 0}]}
@@ -111,6 +118,8 @@ CREATE TABLE IF NOT EXISTS accounts (
     notify TEXT NOT NULL DEFAULT '{"requests":true,"replies":true,"applications":true}',
     rooms_hosted INTEGER NOT NULL DEFAULT 0, objects_placed INTEGER NOT NULL DEFAULT 0, collabs INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS intruders (account_id INTEGER NOT NULL, agent TEXT NOT NULL, forged INTEGER NOT NULL,
+    tries INTEGER NOT NULL, first INTEGER NOT NULL, last INTEGER NOT NULL, PRIMARY KEY (account_id, agent, forged));
 CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, account_id INTEGER NOT NULL, expires INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS recruit (
     id INTEGER PRIMARY KEY, author INTEGER NOT NULL, level_name TEXT NOT NULL, level_id INTEGER, info TEXT NOT NULL,
@@ -322,7 +331,7 @@ def argon_check(account_id: int, user_id: int, username: str, token: str):
 # ---------------------------------------------------------------- the service
 
 class Community:
-    def __init__(self, db_path: str, admins=(), words=(), verify=argon_check):
+    def __init__(self, db_path: str, admins=(), words=(), verify=argon_check, build_keys=()):
         self.db = sqlite3.connect(db_path, check_same_thread=False, isolation_level=None)
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA)
@@ -344,6 +353,7 @@ class Community:
                     "ALTER TABLE accounts ADD COLUMN muted_until INTEGER NOT NULL DEFAULT 0",
                     "ALTER TABLE accounts ADD COLUMN staff_note TEXT NOT NULL DEFAULT ''",
                     "ALTER TABLE sessions ADD COLUMN created INTEGER NOT NULL DEFAULT 0",
+                    "ALTER TABLE sessions ADD COLUMN build INTEGER NOT NULL DEFAULT 0",  # 1: opened by an official build
                     "ALTER TABLE accounts ADD COLUMN frames TEXT NOT NULL DEFAULT '[]'",
                     "ALTER TABLE recruit ADD COLUMN team_id INTEGER",  # made when the first applicant is accepted
                     "ALTER TABLE applications ADD COLUMN role TEXT NOT NULL DEFAULT ''",
@@ -366,6 +376,8 @@ class Community:
         self.admins = {int(a) for a in admins}
         self.filter = WordFilter(words)
         self.verify = verify
+        self.build_keys = tuple(build_keys)  # official builds only; empty: any mod may log in
+        self.nonces: dict[str, float] = {}  # login questions not answered yet -> when they run out
         self.hits: dict[tuple[int, str], list[float]] = {}
         self.pairs: dict[tuple[int, int], int] = {}  # two players in the same room -> last time it was seen
         self.presence: dict[int, dict] = {}  # account -> {"status", "level", "code", "at"} (memory only)
@@ -515,6 +527,40 @@ class Community:
                  account_id, kind, text, ref, now())
 
     # -- auth
+    def challenge(self):
+        """A random number the mod answers with its build key at login: good once, for five minutes."""
+        nonce, t = secrets.token_hex(16), time.time()
+        with self.lock:
+            if len(self.nonces) >= 20000:
+                self.nonces = {n: end for n, end in self.nonces.items() if end > t}
+            if len(self.nonces) >= 20000:
+                raise ApiError(503, "Try again in a few minutes")
+            self.nonces[nonce] = t + 300
+        return {"nonce": nonce}
+
+    def official(self, body, account_id: int, token: str) -> bool:
+        """The login comes from a build that has one of our keys (core/src/relay/build_key.cpp)."""
+        nonce, proof = str(body.get("nonce") or ""), str(body.get("proof") or "")
+        with self.lock:
+            end = self.nonces.pop(nonce, 0)
+        if end < time.time():
+            return False
+        data = b"nexlevel-login-1\0" + bytes.fromhex(nonce) + f"{account_id}:{token}".encode()
+        ok = False
+        for key in self.build_keys:
+            ok |= hmac.compare_digest(hashlib.blake2b(data, key=key, digest_size=16).hexdigest().encode(), proof.encode())
+        return ok
+
+    def intruder(self, account_id: int, forged: bool):
+        """Counts refused logins for 90 days. The account is only what the mod said, not checked: never ban on this alone."""
+        agent = re.sub(r"[^\w.\-/ ]", "", str(self.request.headers.get("User-Agent") or ""))[:40]
+        if self.one("SELECT COUNT(*) AS n FROM intruders")["n"] >= 20000:
+            return
+        self.run("""INSERT INTO intruders VALUES (?,?,?,1,?,?)
+                    ON CONFLICT(account_id, agent, forged) DO UPDATE SET tries=tries+1, last=excluded.last""",
+                 account_id, agent, int(forged), now(), now())
+        self.run("DELETE FROM intruders WHERE last<?", now() - 90 * DAY)
+
     def auth(self, body):
         try:
             account_id, user_id = int(body["account_id"]), int(body["user_id"])
@@ -523,6 +569,11 @@ class Community:
             raise ApiError(400, "Missing account data")
         if account_id <= 0:
             raise ApiError(400, "Log in to your Geometry Dash account first")
+        official = self.official(body, account_id, token)
+        if self.build_keys and not official:
+            forged = bool(str(body.get("proof") or "").strip("0"))
+            self.intruder(account_id, forged)
+            raise ApiError(403, DENIED if forged else BLOCKED, "denied" if forged else "update")
         checked = self.verify(account_id, user_id, username, token)
         if not checked:
             raise ApiError(401, "Your Geometry Dash account could not be verified")
@@ -541,8 +592,8 @@ class Community:
         session = secrets.token_urlsafe(32)
         if self.staff_role(account_id):  # one session at a time: a copied one stops working at the next login
             self.run("DELETE FROM sessions WHERE account_id=?", account_id)
-        self.run("INSERT INTO sessions(token_hash, account_id, expires, created) VALUES (?,?,?,?)",
-                 hash_token(session), account_id, now() + SESSION_TTL, now())
+        self.run("INSERT INTO sessions(token_hash, account_id, expires, created, build) VALUES (?,?,?,?,?)",
+                 hash_token(session), account_id, now() + SESSION_TTL, now(), int(official))
         self.request.viewer, self.request.fresh = account_id, True
         self.run("DELETE FROM sessions WHERE expires < ?", now())
         return {"session": session, "expires_in": SESSION_TTL, "profile": self.me(account_id)}
@@ -551,8 +602,10 @@ class Community:
         auth = headers.get("Authorization", "")
         if not auth.startswith("Bearer "):
             raise ApiError(401, "Log in first")
-        row = self.one("SELECT account_id, expires, created FROM sessions WHERE token_hash=?", hash_token(auth[7:].strip()))
+        row = self.one("SELECT account_id, expires, created, build FROM sessions WHERE token_hash=?", hash_token(auth[7:].strip()))
         if not row or row["expires"] < now():
+            raise ApiError(401, "Session expired, log in again")
+        if self.build_keys and not row["build"]:  # opened before the lock, or by another mod: log in again
             raise ApiError(401, "Session expired, log in again")
         acc = self.account(row["account_id"])
         if not acc or acc["banned"]:
@@ -2457,6 +2510,9 @@ class Community:
 
     # -- system notices (e.g. "server restart in 10 minutes"): shown to everyone running the mod
     def notice(self):
+        if self.build_keys and self.request.shows_rules and self.mod_version() < LOCKED_SINCE:
+            # An old or copied mod: it shows this once a day (each notice id is shown once).
+            return {"notice": {"id": 2_000_000_000 + now() // DAY, "text": BLOCKED, "created": now(), "expires": now() + DAY}}
         r = self.one("SELECT id, text, created, expires FROM notices WHERE expires>? ORDER BY id DESC LIMIT 1", now())
         return {"notice": dict(r) if r else None}
 
@@ -2591,6 +2647,7 @@ class Community:
             ("GET", r"/v1/admin/file/(\d+)", lambda m, b, p, h: self.admin_file(need(h), int(m[1]))),
             ("GET", r"/v1/admin/shop", lambda m, b, p, h: self.admin_shop(need(h))),
             ("POST", r"/v1/admin/coins", lambda m, b, p, h: self.admin_coins(need(h), b)),
+            ("GET", r"/v1/challenge", lambda m, b, p, h: self.challenge()),
             ("GET", r"/v1/health", lambda m, b, p, h: {"ok": True}),
         ]
 
@@ -2633,6 +2690,22 @@ class Community:
 
 MAX_BODY = 16 * 1024
 MAX_IMAGE_BODY = 600 * 1024  # POST /v1/image only (a base64 PNG)
+
+
+def read_build_keys(path: str):
+    """One key (64 hex digits) per line; # starts a comment. No file or no keys: open to any mod. A wrong line stops the server."""
+    if not path or not os.path.exists(path):
+        return []
+    keys = []
+    with open(path, encoding="ascii", errors="replace") as f:
+        for n, line in enumerate(f, 1):
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            if not re.fullmatch(r"[0-9a-fA-F]{64}", line):
+                raise SystemExit(f"{path}: line {n} is not a key (64 hex digits)")
+            keys.append(bytes.fromhex(line))
+    return keys
 
 
 def make_handler(service: Community):
@@ -2692,9 +2765,10 @@ def main():
     args = ap.parse_args()
     admins = [a for a in os.environ.get("NEXLEVEL_ADMINS", "").split(",") if a.strip()]
     words = WordFilter.from_file(os.environ.get("NEXLEVEL_WORDS", "")).words
-    service = Community(os.environ.get("NEXLEVEL_DB", "community.db"), admins=admins, words=words)
+    service = Community(os.environ.get("NEXLEVEL_DB", "community.db"), admins=admins, words=words,
+                        build_keys=read_build_keys(os.environ.get("NEXLEVEL_BUILD_KEYS", "")))
     httpd = ThreadingHTTPServer((args.host, args.port), make_handler(service))
-    print(f"NexLevel community server on {args.host}:{args.port}", flush=True)
+    print(f"NexLevel community server on {args.host}:{args.port} ({'official builds only' if service.build_keys else 'open to any mod'})", flush=True)
     httpd.serve_forever()
 
 

@@ -8,6 +8,8 @@
 #include "session_manager.hpp"
 #include "toast.hpp"
 
+#include <nexlevel/core/relay/build_key.hpp>
+
 #include <Geode/utils/web.hpp>
 #include <argon.hpp>
 
@@ -129,15 +131,24 @@ void finish(web::WebResponse& res, Callback const& cb, std::string const& used, 
     if (cb) cb(status, body);
 }
 
-// The server checks the Argon token and gives its own session.
-void loginWithToken(std::string const& token, int account, int userId, std::string const& name) {
-    auto body = matjson::makeObject({{"account_id", account}, {"user_id", userId}, {"username", name}, {"argon_token", token}});
+// The server checks the Argon token and gives its own session. nonce, proof: this is an official build.
+void sendLogin(std::string const& token, int account, int userId, std::string const& name, std::string const& nonce, std::string const& proof) {
+    auto body = matjson::makeObject({{"account_id", account}, {"user_id", userId}, {"username", name}, {"argon_token", token},
+                                     {"nonce", nonce}, {"proof", proof}});
     auto req = request();
     req.bodyJSON(body);
     keep(geode::async::spawn(req.post(std::string(kServerUrl) + "/v1/auth"), [account](web::WebResponse res) {
         auto json = res.json();
         if (!res.ok() || json.isErr()) {
             log::warn("NexLevel community: login refused (HTTP {})", res.code());
+            if (json.isOk()) {  // not an official build: say so, once per game start
+                const auto said = json.unwrap();
+                const auto code = said["code"].asString().unwrapOr("");
+                static bool told = false;
+                if ((code == "update" || code == "denied") && !std::exchange(told, true)) {
+                    toast(code == "denied" ? "Access denied" : "NexLevel", said["error"].asString().unwrapOr(""), ToastKind::Error);
+                }
+            }
             if (res.code() == 401) argon::clearToken();  // stale Argon token: a fresh one next time
             g_state = State::Failed;
             ++g_version;
@@ -159,6 +170,16 @@ void loginWithToken(std::string const& token, int account, int userId, std::stri
         ++g_version;
         log::info("NexLevel community: logged in as {}", g_username);
         settle(true);
+    }));
+}
+
+// First the server's question, answered with this build's key; then the login.
+void loginWithToken(std::string const& token, int account, int userId, std::string const& name) {
+    auto req = request();
+    keep(geode::async::spawn(req.get(std::string(kServerUrl) + "/v1/challenge"), [token, account, userId, name](web::WebResponse res) {
+        std::string nonce;
+        if (auto json = res.json(); res.ok() && json.isOk()) nonce = json.unwrap()["nonce"].asString().unwrapOr("");
+        sendLogin(token, account, userId, name, nonce, relay::proveLogin(nonce, std::to_string(account) + ":" + token));
     }));
 }
 

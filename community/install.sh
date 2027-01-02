@@ -32,6 +32,10 @@ if [ -d "$HERE/site" ]; then
 fi
 sudo chmod a+rx /opt/nexlevel
 [ -f /etc/nexlevel/words.txt ] || sudo touch /etc/nexlevel/words.txt
+# Keys of the official builds. Empty: any mod may connect (tools/lock.ps1 fills it).
+[ -f /etc/nexlevel/build-keys.txt ] || sudo touch /etc/nexlevel/build-keys.txt
+sudo chown root:nexlevel /etc/nexlevel/build-keys.txt
+sudo chmod 640 /etc/nexlevel/build-keys.txt
 sudo chown -R nexlevel:nexlevel /var/lib/nexlevel
 sudo chmod 750 /var/lib/nexlevel
 sudo cp "$HERE/nexlevel-community.service" /etc/systemd/system/nexlevel-community.service

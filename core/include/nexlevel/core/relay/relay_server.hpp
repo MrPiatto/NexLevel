@@ -1,11 +1,14 @@
 #pragma once
 // The Forg3 relay server (see relay/protocol.hpp). Runs its own network thread.
 // Used by the nexlevel_relay program and by the tests.
+#include <nexlevel/core/crypto/secure_channel.hpp>
+
 #include <chrono>
 #include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 #include <cstddef>
 
 namespace nexlevel::relay {
@@ -35,6 +38,12 @@ public:
         std::chrono::seconds onlineWindow{300};  // a game counts as online this long after its heartbeat
         std::size_t maxInstancesPerIp = 16;      // games counted per IP address (anti-inflation)
         std::size_t maxInstances = 500000;
+        // Official builds only: who connects must prove to have one of these keys (relay/build_key.hpp).
+        // Empty: open to everyone.
+        std::vector<crypto::Key32> buildKeys;
+        std::size_t maxForgedPerIp = 5;             // made-up keys from an address in forgedWindow: then it is ignored
+        std::chrono::seconds forgedWindow{900};
+        std::size_t maxNewConnectionsPerIpPerMinute = 600;  // floods (many players can share an address)
     };
 
     RelayServer();

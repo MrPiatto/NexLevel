@@ -2,6 +2,8 @@
 
 #include <nexlevel/core/bytes.hpp>
 
+#include "reply.hpp"
+
 namespace nexlevel::relay {
 
 const char* toString(ErrorCode e) noexcept {
@@ -11,6 +13,7 @@ const char* toString(ErrorCode e) noexcept {
         case ErrorCode::RelayBusy: return "relay busy";
         case ErrorCode::BadRequest: return "bad request";
         case ErrorCode::Timeout: return "host did not answer";
+        case ErrorCode::NotOfficial: return "only the official NexLevel can use this relay (update it)";
     }
     return "relay error";
 }
@@ -62,6 +65,8 @@ std::optional<std::size_t> bodySize(Kind k) noexcept {
         case Kind::JoinReply: return 3;
         case Kind::Heartbeat: return 8;
         case Kind::OnlineStats: return 12;
+        case Kind::Prove: return kProofSize;
+        case Kind::Challenge: return kNonceSize;
     }
     return std::nullopt;
 }
@@ -83,6 +88,7 @@ std::vector<std::uint8_t> encode(const Message& m) {
         case Kind::Heartbeat: w.u64(m.instance); break;
         case Kind::Announce: for (auto b : m.listing) w.u8(b); break;
         case Kind::RoomList: w.u16(m.count); break;
+        case Kind::Prove: case Kind::Challenge: for (auto b : m.proof) w.u8(b); break;
         case Kind::JoinRequest: w.u32(m.roomId); w.u32(m.accountId); putName(w, m.name); break;
         case Kind::JoinAsk: w.u32(m.stream); w.u32(m.accountId); putName(w, m.name); break;
         case Kind::JoinAnswer: w.u32(m.stream); w.u8(m.accepted ? 1 : 0); w.u16(m.accepted ? m.roomKey : 0); break;
@@ -115,7 +121,7 @@ std::optional<Message> decodeBody(Kind k, std::span<const std::uint8_t> body) {
         case Kind::Incoming: m.stream = r.u32(); break;
         case Kind::Error: {
             auto e = r.u8();
-            if (e < 1 || e > 5) return std::nullopt;
+            if (e < 1 || e > 6) return std::nullopt;
             m.error = static_cast<ErrorCode>(e);
             break;
         }
@@ -124,6 +130,7 @@ std::optional<Message> decodeBody(Kind k, std::span<const std::uint8_t> body) {
         case Kind::Heartbeat: m.instance = r.u64(); break;
         case Kind::Announce: for (auto& b : m.listing) b = r.u8(); break;
         case Kind::RoomList: m.count = r.u16(); break;
+        case Kind::Prove: case Kind::Challenge: for (auto& b : m.proof) b = r.u8(); break;
         case Kind::JoinRequest: m.roomId = r.u32(); m.accountId = r.u32(); m.name = getName(r); break;
         case Kind::JoinAsk: m.stream = r.u32(); m.accountId = r.u32(); m.name = getName(r); break;
         case Kind::JoinAnswer: {
@@ -202,7 +209,7 @@ std::optional<OnlineCounters> sendHeartbeat(const RelayEndpoint& relay, std::uin
     asio::io_context io;
     tcp::resolver resolver(io);
     tcp::socket socket(io);
-    std::array<std::uint8_t, kHeaderSize + 12> reply{};
+    std::array<std::uint8_t, 12> reply{};
     Message hb{Kind::Heartbeat};
     hb.instance = instance;
     const auto request = encode(hb);
@@ -212,11 +219,12 @@ std::optional<OnlineCounters> sendHeartbeat(const RelayEndpoint& relay, std::uin
             if (cec) return;
             asio::async_write(socket, asio::buffer(request), [&](std::error_code wec, std::size_t) {
                 if (wec) return;
-                asio::async_read(socket, asio::buffer(reply), [&](std::error_code rec, std::size_t) {
-                    if (rec) return;
-                    std::span<const std::uint8_t> all(reply);
-                    if (decodeHeader(all.first(kHeaderSize)) != Kind::OnlineStats) return;
-                    if (auto m = decodeBody(Kind::OnlineStats, all.subspan(kHeaderSize))) out = OnlineCounters{m->statRooms, m->statPlayers, m->statOnline};
+                readReply(socket, request, [&](std::error_code hec, std::optional<Kind> kind) {
+                    if (hec || kind != Kind::OnlineStats) return;
+                    asio::async_read(socket, asio::buffer(reply), [&](std::error_code rec, std::size_t) {
+                        if (rec) return;
+                        if (auto m = decodeBody(Kind::OnlineStats, reply)) out = OnlineCounters{m->statRooms, m->statPlayers, m->statOnline};
+                    });
                 });
             });
         });
@@ -327,7 +335,7 @@ std::vector<PublicRoom> listPublicRooms(const RelayEndpoint& relay, std::chrono:
     tcp::resolver resolver(io);
     tcp::socket socket(io);
     auto request = encode(Message{Kind::ListRooms});
-    std::array<std::uint8_t, kHeaderSize + 2> head{};
+    std::array<std::uint8_t, 2> head{};
     std::vector<std::uint8_t> records;
     resolver.async_resolve(relay.host, std::to_string(relay.port), [&](std::error_code ec, tcp::resolver::results_type results) {
         if (ec) return;
@@ -335,20 +343,21 @@ std::vector<PublicRoom> listPublicRooms(const RelayEndpoint& relay, std::chrono:
             if (cec) return;
             asio::async_write(socket, asio::buffer(request), [&](std::error_code wec, std::size_t) {
                 if (wec) return;
-                asio::async_read(socket, asio::buffer(head), [&](std::error_code rec, std::size_t) {
-                    if (rec) return;
-                    std::span<const std::uint8_t> h(head);
-                    if (decodeHeader(h.first(kHeaderSize)) != Kind::RoomList) return;
-                    auto m = decodeBody(Kind::RoomList, h.subspan(kHeaderSize));
-                    if (!m || m->count == 0 || m->count > 200) return;
-                    records.resize(static_cast<std::size_t>(m->count) * kListingRecordSize);
-                    asio::async_read(socket, asio::buffer(records), [&](std::error_code rec2, std::size_t) {
-                        if (rec2) return;
-                        for (std::size_t i = 0; i + kListingRecordSize <= records.size(); i += kListingRecordSize) {
-                            if (auto r = decodeListingRecord(std::span<const std::uint8_t>(records).subspan(i, kListingRecordSize))) {
-                                out.push_back(std::move(*r));
+                readReply(socket, request, [&](std::error_code hec, std::optional<Kind> kind) {
+                    if (hec || kind != Kind::RoomList) return;
+                    asio::async_read(socket, asio::buffer(head), [&](std::error_code rec, std::size_t) {
+                        if (rec) return;
+                        auto m = decodeBody(Kind::RoomList, head);
+                        if (!m || m->count == 0 || m->count > 200) return;
+                        records.resize(static_cast<std::size_t>(m->count) * kListingRecordSize);
+                        asio::async_read(socket, asio::buffer(records), [&](std::error_code rec2, std::size_t) {
+                            if (rec2) return;
+                            for (std::size_t i = 0; i + kListingRecordSize <= records.size(); i += kListingRecordSize) {
+                                if (auto r = decodeListingRecord(std::span<const std::uint8_t>(records).subspan(i, kListingRecordSize))) {
+                                    out.push_back(std::move(*r));
+                                }
                             }
-                        }
+                        });
                     });
                 });
             });
@@ -373,7 +382,6 @@ JoinRequestResult requestJoin(const RelayEndpoint& relay, std::uint32_t roomId, 
     req.accountId = accountId;
     req.name = name;
     auto request = encode(req);
-    std::array<std::uint8_t, kHeaderSize> head{};
     std::vector<std::uint8_t> body;
     resolver.async_resolve(relay.host, std::to_string(relay.port), [&](std::error_code ec, tcp::resolver::results_type results) {
         if (ec) return;
@@ -381,9 +389,8 @@ JoinRequestResult requestJoin(const RelayEndpoint& relay, std::uint32_t roomId, 
             if (cec) return;
             asio::async_write(socket, asio::buffer(request), [&](std::error_code wec, std::size_t) {
                 if (wec) return;
-                asio::async_read(socket, asio::buffer(head), [&](std::error_code rec, std::size_t) {
+                readReply(socket, request, [&](std::error_code rec, std::optional<Kind> kind) {
                     if (rec) { out.error = "the relay closed the request (older relay?)"; return; }
-                    auto kind = decodeHeader(head);
                     if (kind != Kind::JoinReply && kind != Kind::Error) return;
                     body.resize(*bodySize(*kind));
                     asio::async_read(socket, asio::buffer(body), [&, kind](std::error_code rec2, std::size_t) {

@@ -51,6 +51,41 @@ target_include_directories(${PROJECT_NAME} PRIVATE ${NEXLEVEL_MOD}/src)
 target_compile_definitions(${PROJECT_NAME} PRIVATE
     NEXLEVEL_TARGET=3
     NEXLEVEL_GEODE_MAJOR=6)
+# The key that tells the servers this is an official build (core: relay/build_key.hpp). From the environment
+# (GitHub secret NEXLEVEL_BUILD_KEY) or keys/build-key.txt; never in the repository. Without it the mod builds
+# and works, but not with our servers once they only take official builds.
+set(NEXLEVEL_KEY "$ENV{NEXLEVEL_BUILD_KEY}")
+set(NEXLEVEL_KEY_FILE ${NEXLEVEL_ROOT}/keys/build-key.txt)
+if (NOT NEXLEVEL_KEY AND EXISTS ${NEXLEVEL_KEY_FILE})
+    file(READ ${NEXLEVEL_KEY_FILE} NEXLEVEL_KEY)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${NEXLEVEL_KEY_FILE})
+endif()
+string(STRIP "${NEXLEVEL_KEY}" NEXLEVEL_KEY)
+string(TOLOWER "${NEXLEVEL_KEY}" NEXLEVEL_KEY)
+string(LENGTH "${NEXLEVEL_KEY}" NEXLEVEL_KEY_LENGTH)
+set(NEXLEVEL_KEY_A "0")
+set(NEXLEVEL_KEY_B "0")
+if (NEXLEVEL_KEY STREQUAL "")
+    message(WARNING "NexLevel: no build key (keys/build-key.txt). This build can't use the official servers when they are locked.")
+elseif (NOT NEXLEVEL_KEY_LENGTH EQUAL 64 OR NOT NEXLEVEL_KEY MATCHES "^[0-9a-f]+$")
+    message(FATAL_ERROR "NexLevel: the build key must be 64 hex digits")
+else()
+    # Split in two random-looking halves, so it can't be read straight from the file.
+    string(RANDOM LENGTH 64 ALPHABET "0123456789abcdef" NEXLEVEL_MASK)
+    set(NEXLEVEL_KEY_A "")
+    set(NEXLEVEL_KEY_B "")
+    foreach(i RANGE 0 62 2)
+        string(SUBSTRING "${NEXLEVEL_KEY}" ${i} 2 k)
+        string(SUBSTRING "${NEXLEVEL_MASK}" ${i} 2 r)
+        math(EXPR x "0x${k} ^ 0x${r}")
+        string(APPEND NEXLEVEL_KEY_A "${x},")
+        string(APPEND NEXLEVEL_KEY_B "0x${r},")
+    endforeach()
+    target_compile_definitions(${PROJECT_NAME} PRIVATE NEXLEVEL_HAS_BUILD_KEY)
+endif()
+file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/generated/nexlevel_build_key.inc
+    "const volatile std::uint8_t kPartA[] = {${NEXLEVEL_KEY_A}};\nconst volatile std::uint8_t kPartB[] = {${NEXLEVEL_KEY_B}};\n")
+target_include_directories(${PROJECT_NAME} PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated)
 # Only unused code is dropped (/OPT:REF); identical-code folding stays off: Geode hooks need distinct functions.
 if (WIN32)
     target_link_options(${PROJECT_NAME} PRIVATE "LINKER:/OPT:REF")

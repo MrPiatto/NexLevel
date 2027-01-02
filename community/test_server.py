@@ -1,3 +1,4 @@
+import hashlib
 import json
 import threading
 import time
@@ -54,6 +55,44 @@ class CommunityTest(unittest.TestCase):
         self.assertEqual(status, 401)
         status, data = c.call("POST", "/v1/auth", {"account_id": 0, "user_id": 1, "username": "x", "argon_token": "ok-0"})
         self.assertEqual(status, 400)
+
+    def test_official_builds_only(self):
+        key = bytes(range(32))
+        old = self.a.session  # from before the lock
+        self.svc.build_keys = (bytes(32), key)
+
+        def login(nonce, proof):
+            return Client(self.svc).call("POST", "/v1/auth", {"account_id": 2, "user_id": 1002, "username": "Ktusy",
+                                                              "argon_token": "ok-2", "nonce": nonce, "proof": proof})
+
+        def prove(nonce, k=key):
+            return hashlib.blake2b(b"nexlevel-login-1\0" + bytes.fromhex(nonce) + b"2:ok-2", key=k, digest_size=16).hexdigest()
+
+        self.assertEqual(prove("00112233445566778899aabbccddeeff"), "4684b14492fd3c6681bcdefc5175ad87")  # as in core/tests/test_relay.cpp
+        self.assertEqual(self.a.call("GET", "/v1/me")[0], 401)
+        status, data = Client(self.svc).call("POST", "/v1/auth", {"account_id": 2, "user_id": 1002, "username": "Ktusy", "argon_token": "ok-2"})
+        self.assertEqual((status, data["code"]), (403, "update"))
+        self.assertEqual(login(self.a.call("GET", "/v1/challenge")[1]["nonce"], "ab" * 16)[1]["code"], "denied")
+        seen = self.svc.q("SELECT forged, tries FROM intruders WHERE account_id=2 ORDER BY forged")
+        self.assertEqual([tuple(r) for r in seen], [(0, 1), (1, 1)])
+        # Old and copied mods are told in the game; the official one and the website are not.
+        n = Client(self.svc)  # v2.2.0
+        self.assertEqual(n.call("GET", "/v1/notice")[1]["notice"]["text"], server.BLOCKED)
+        for agent in ("NexLevel-mod/v2.4.1", "Mozilla/5.0"):
+            n.agent = agent
+            self.assertIsNone(n.call("GET", "/v1/notice")[1]["notice"])
+        ask = lambda: self.a.call("GET", "/v1/challenge")[1]["nonce"]
+        n = ask()
+        self.assertEqual(login(n, prove(n, b"x" * 32))[0], 403)  # wrong key
+        self.assertEqual(login(n, prove(n))[0], 403)  # that question is used up
+        self.assertEqual(login("00" * 16, prove("00" * 16))[0], 403)  # a question never asked
+        self.assertEqual(login("zz", "\u00e8")[0], 403)
+        n = ask()
+        status, data = login(n, prove(n))
+        self.assertEqual(status, 200, data)
+        self.assertEqual(login(n, prove(n))[0], 403)  # recorded and sent again
+        self.assertEqual(self.a.call("GET", "/v1/me", token=data["session"])[0], 200)
+        self.assertEqual(self.a.call("GET", "/v1/me", token=old)[0], 401)
 
     def test_forum_likes_and_reply_to(self):
         _, p = self.a.call("POST", "/v1/forum", {"category": "help", "title": "Glow?", "body": "how"})

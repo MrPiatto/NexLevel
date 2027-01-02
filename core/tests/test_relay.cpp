@@ -1,6 +1,7 @@
 // Forg3 relay: rooms reachable from any network through the relay server.
 #include "harness.hpp"
 
+#include <nexlevel/core/relay/build_key.hpp>
 #include <nexlevel/core/relay/protocol.hpp>
 #include <nexlevel/core/relay/relay_server.hpp>
 #include <nexlevel/core/session/client.hpp>
@@ -67,7 +68,9 @@ void testRelayCode() {
 }
 
 void testRelaySession() {
-    relay::RelayServer relayServer;
+    relay::RelayServer::Options many;
+    many.maxNewConnectionsPerIpPerMinute = 1000000;  // this test asks for the room list all the time
+    relay::RelayServer relayServer(many);
     std::string err;
     auto rport = relayServer.start(0, true, &err);
     CHECK(rport.has_value());
@@ -297,9 +300,123 @@ void testHeartbeat() {
     server.stop();
 }
 
+// A relay for official builds only. Before this runs no key is set: the same as an old or copied mod.
+void testOfficialOnly() {
+    using namespace std::chrono_literals;
+    const auto good = *relay::parseBuildKey("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f");
+    auto other = good;
+    other[0] ^= 1;
+    CHECK(!relay::parseBuildKey("xyz") && !relay::parseBuildKey(std::string(63, 'a')));
+    relay::RelayServer::Options opt;
+    opt.maxForgedPerIp = 1000;  // limits: testRelayLimits
+    opt.maxNewConnectionsPerIpPerMinute = 1000000;
+    opt.buildKeys = {other, good};  // two keys: the previous release still works
+    relay::RelayServer server(opt);
+    auto port = server.start(0, true);
+    CHECK(port.has_value());
+    if (!port) return;
+    const relay::RelayEndpoint ep{3, "test", "127.0.0.1", *port};
+
+    auto wrong = good;
+    wrong[31] ^= 1;
+    for (int round = 0; round < 2; ++round) {  // no key, then a wrong one
+        if (round == 1) relay::setBuildKey(wrong);
+        CHECK(!relay::sendHeartbeat(ep, 5, 1500ms));
+        auto r = relay::requestJoin(ep, 1, "X", 0, 1500ms);
+        CHECK(r.error.find("official") != std::string::npos);
+        SessionHost host(GameTarget::GD2208, "Copy");
+        CHECK(host.start(0, true));
+        host.startRelay("127.0.0.1", *port, 3);
+        CHECK(!waitFor([&] { host.pump(); }, [&] { return host.relayRoomId() != 0; }, 700));
+        CHECK(server.stats().rooms == 0 && server.stats().online == 0);
+    }
+
+    relay::setBuildKey(good);
+    auto hb = relay::sendHeartbeat(ep, 5, 1500ms);
+    CHECK(hb && hb->online == 1);
+    SessionHost host(GameTarget::GD2208, "Official");
+    CHECK(host.start(0, true));
+    host.startRelay("127.0.0.1", *port, 3);
+    CHECK(waitFor([&] { host.pump(); }, [&] { return host.relayRoomId() != 0; }, 5000));
+    host.setPublicListing(relay::encodeListing(true, 1, 8, host.roomKey(), "Official", "L", false, 11));
+    std::vector<relay::PublicRoom> rooms;
+    CHECK(waitFor([&] { host.pump(); rooms = relay::listPublicRooms(ep, 800ms); }, [&] { return rooms.size() == 1; }, 5000));
+    SessionClient c(GameTarget::GD2208, "Friend");
+    c.setRelayDirectory({ep});
+    c.setRelayServer("127.0.0.1", *port);
+    CHECK(c.connectCode(relayCode(host)));
+    CHECK(waitFor([&] { host.pump(); c.pump(); }, [&] { return c.state() == ClientState::Joined; }, 5000));
+
+    // A recorded answer is useless: the next question is different. An old mod just gets a question.
+    asio::io_context io;
+    std::array<std::uint8_t, relay::kHeaderSize + relay::kNonceSize> first{}, second{};
+    std::vector<std::uint8_t> recorded;
+    for (auto* q : {&first, &second}) {
+        asio::ip::tcp::socket s(io);
+        s.connect({asio::ip::make_address_v4("127.0.0.1"), *port});
+        const auto request = relay::encode(relay::Message{relay::Kind::OpenRoom});
+        asio::write(s, asio::buffer(request));
+        asio::read(s, asio::buffer(*q));
+        CHECK(relay::decodeHeader(std::span<const std::uint8_t>(*q).first(relay::kHeaderSize)) == relay::Kind::Challenge);
+        if (recorded.empty()) {
+            relay::Nonce n{};
+            std::copy(q->begin() + relay::kHeaderSize, q->end(), n.begin());
+            relay::Message a{relay::Kind::Prove};
+            a.proof = relay::proveRelay(n, request);
+            recorded = relay::encode(a);
+        }
+        asio::write(s, asio::buffer(recorded));
+        std::array<std::uint8_t, relay::kHeaderSize> reply{};
+        asio::read(s, asio::buffer(reply));
+        CHECK(relay::decodeHeader(reply) == (q == &first ? relay::Kind::RoomOpened : relay::Kind::Error));
+    }
+    CHECK(first != second);
+    // The same answer community/test_server.py expects from the Python side.
+    CHECK(relay::proveLogin("00112233445566778899aabbccddeeff", "2:ok-2") == "4684b14492fd3c6681bcdefc5175ad87");
+    c.disconnect();
+    server.stop();
+}
+
+// Made-up keys and floods: the address is ignored for a while.
+void testRelayLimits() {
+    using namespace std::chrono_literals;
+    const auto key = *relay::parseBuildKey(std::string(64, 'a'));
+    auto wrong = key;
+    wrong[0] ^= 1;
+    relay::RelayServer::Options opt;
+    opt.buildKeys = {key};
+    opt.maxForgedPerIp = 3;
+    opt.forgedWindow = 1s;
+    relay::RelayServer server(opt);
+    auto port = server.start(0, true);
+    CHECK(port.has_value());
+    if (!port) return;
+    const relay::RelayEndpoint ep{3, "test", "127.0.0.1", *port};
+    relay::setBuildKey(wrong);
+    for (int i = 0; i < 3; ++i) relay::sendHeartbeat(ep, 7, 1000ms);
+    relay::setBuildKey(key);
+    CHECK(!relay::sendHeartbeat(ep, 7, 1000ms));  // ignored, even with the right key
+    std::this_thread::sleep_for(1200ms);
+    CHECK(relay::sendHeartbeat(ep, 7, 1000ms));  // over
+    server.stop();
+
+    relay::RelayServer::Options few;
+    few.maxNewConnectionsPerIpPerMinute = 4;
+    relay::RelayServer flooded(few);
+    auto port2 = flooded.start(0, true);
+    CHECK(port2.has_value());
+    if (!port2) return;
+    const relay::RelayEndpoint ep2{3, "test", "127.0.0.1", *port2};
+    for (int i = 0; i < 4; ++i) CHECK(relay::sendHeartbeat(ep2, 7, 1000ms));
+    CHECK(!relay::sendHeartbeat(ep2, 7, 1000ms));
+    flooded.stop();
+}
+
 void runRelayTests() {
     testHeartbeat();
     testRelayCode();
     testRelaySession();
     testRelayErrors();
+    testOfficialOnly();  // last: it sets this process's key
+    testRelayLimits();
 }
